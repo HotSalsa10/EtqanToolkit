@@ -79,6 +79,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f6", PreviousRegion, ws),
         // Last in the Esc order (DESIGN §8): when nothing closer used it.
         KeyBinding::new("escape", FocusDrawing, ws),
+        // The keyboard's Menu key, like Shift+F10 (gpui-kit binds that one).
+        KeyBinding::new("menu", gpui_kit::component::menu::ShowContextMenu, ws),
         KeyBinding::new("ctrl-o", OpenDrawing, ws),
         KeyBinding::new("ctrl-w", CloseDrawing, ws),
         KeyBinding::new("ctrl-=", ZoomIn, ws),
@@ -91,8 +93,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-j", ToggleIssuesPanel, ws),
         KeyBinding::new("ctrl-m", ToggleAllPanels, ws),
         KeyBinding::new("ctrl-z", Undo, ws),
-        KeyBinding::new("ctrl-y", Redo, ws),
+        // Both redo; the later binding is the one menus show, and Windows
+        // users expect Ctrl+Y.
         KeyBinding::new("ctrl-shift-z", Redo, ws),
+        KeyBinding::new("ctrl-y", Redo, ws),
         KeyBinding::new("left", PanLeft, canvas),
         KeyBinding::new("right", PanRight, canvas),
         KeyBinding::new("up", PanUp, canvas),

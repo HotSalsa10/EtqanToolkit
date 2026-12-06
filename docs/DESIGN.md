@@ -276,7 +276,13 @@ Key: `[o]`/`[ ]` layer on/off, `#` colour swatch, `F` frozen in the drawing (rea
 
 ### 6.5 Menus, undo, saving, files
 
-- Context menus: 10–12 items at most, in order of use; separators between groups; destructive items last; unavailable items disabled, not hidden. They open at the pointer, or at the focus with Shift+F10 or the Menu key. [NN/g; GNOME]
+- Context menus: 10–12 items at most, in order of use; separators between groups; destructive items last; unavailable items disabled, not hidden. They open at the pointer, or at the focus with Shift+F10 or the Menu key. M0 has two:
+  - **Drawing:** Zoom to main content, Zoom extents, Previous view, Next view | Undo, Redo, Unisolate layers.
+  - **Layer row:** Turn layer off (or on), Isolate layer, Unisolate layers | Undo, Redo.
+  - **Behaviour:** right-clicking a row selects it first, as in Explorer. Availability comes from the app's state, because gpui-kit builds a menu before the click's changes are drawn.
+  - **Known gap:** from the keyboard, the menu opens at the bottom-left of the drawing or the list, not at the row. gpui-kit lists can't open a row's menu yet; only its tree can, and that is crate-internal.
+
+  [NN/g; GNOME]
 - Undo: M0 covers layer visibility; M1 covers every model change (confirm, reject, reclassify, boundaries, overrides), with a visible history. View history stays separate. [NN/g heuristic 3; research inference]
 - Confirmation dialogs only for irreversible loss: overwriting an existing Excel file, discarding reviewed work. The title names the decision, the button names the result ("Replace file"), and Cancel is the default. Everything else is undoable. [NN/g; gpui-kit; MS Win32]
 - Saving: M0 restores the last session on launch (drawing, view, layers, layout). M1 autosaves the project continuously (about 1 s debounce), writes atomically with a backup, uses a versioned format and restores after a crash without prompts. Ctrl+S flushes and shows "Saved". [VS Code; Zed; PlanSwift reviews; research inference]

@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 use etk_drawing::Drawing;
 use etk_viewer::{Region, Workspace, persist};
 use gpui_kit::component::{GlobalState, WindowExt as _, menu::AppMenuBar};
-use gpui_kit::test::{ClickOptions, TestWindowExt};
+use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Menu, MenuItem, MouseButton, ScrollDelta, TestAppContext,
-    Window, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Menu, MenuItem, MouseButton, Role, ScrollDelta,
+    TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 
 /// A 1,000 × 1,000 plan of 400 short lines, plus one stray line far away
@@ -321,6 +321,90 @@ fn the_drawing_shows_keyboard_focus_but_not_after_a_click(cx: &mut TestAppContex
         window.press("right", cx);
         window.render_frame(cx);
         assert!(window.try_find("canvas-focus-ring").is_some(), "the ring returns with the next key");
+    })
+    .unwrap();
+}
+
+/// The open menu's items, with "(off)" after the disabled ones.
+fn menu_items(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::MenuItem)
+        .iter()
+        .map(|e| {
+            let label = e.label().unwrap_or_default();
+            if e.disabled() == Some(true) { format!("{label} (off)") } else { label.to_string() }
+        })
+        .collect()
+}
+
+/// Settle after a key or click that opens or runs a menu item: menus are
+/// built and actions run after the event returns.
+fn settle(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+#[gpui_kit::test]
+fn right_click_menus_offer_what_applies_where_you_click(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| window.right_click("drawing-canvas", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            menu_items(window),
+            [
+                "Zoom to main content",
+                "Zoom extents",
+                "Previous view (off)",
+                "Next view (off)",
+                "Undo (off)",
+                "Redo (off)",
+                "Unisolate layers (off)",
+            ],
+            "nothing to go back to, undo or unisolate yet"
+        );
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let z: f64 = zoom(window).trim_end_matches('%').parse().unwrap();
+        assert!(z < 5.0, "the menu ran Zoom extents, zoom is {z}%");
+        assert!(menu_items(window).is_empty(), "running an item closes the menu");
+        // Layer 1 (Furniture) is the first row; right-clicking the second row
+        // (Walls, layer 0) selects it and offers its commands.
+        window.right_click(("layer", 0usize), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            menu_items(window),
+            ["Turn layer off", "Isolate layer", "Unisolate layers (off)", "Undo (off)", "Redo (off)"]
+        );
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(ws.read(cx).is_layer_on(0, cx), Some(true), "the right-clicked layer stays on");
+        assert_eq!(ws.read(cx).is_layer_on(1, cx), Some(false), "every other layer is off");
+        // From the keyboard: Shift+F10 opens the drawing's menu, which now
+        // offers going back and unisolating.
+        window.press("escape", cx);
+        window.press("shift-f10", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let items = menu_items(window);
+        assert!(items.contains(&"Previous view".to_string()), "{items:?}");
+        assert!(items.contains(&"Unisolate layers".to_string()), "{items:?}");
+        assert!(items.contains(&"Undo".to_string()), "{items:?}");
     })
     .unwrap();
 }

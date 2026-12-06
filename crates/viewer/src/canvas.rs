@@ -227,6 +227,17 @@ impl DrawingCanvas {
         self.zoom_to(r, cx);
     }
 
+    /// Whether Previous view has somewhere to go: an earlier view, or the
+    /// last recorded one if the view moved since.
+    pub fn can_go_back(&self) -> bool {
+        let moved = self.view().is_some_and(|v| self.history.get(self.history_ix) != Some(&v));
+        self.history_ix > 0 || (moved && !self.history.is_empty())
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.history_ix + 1 < self.history.len()
+    }
+
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         self.record_view();
         if self.history_ix > 0 {

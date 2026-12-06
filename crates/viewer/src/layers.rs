@@ -132,6 +132,20 @@ impl ListDelegate for LayerList {
         cx.notify();
     }
 
+    /// A right-click selects the row, so its menu acts on that layer (as in
+    /// Explorer). Deferred: the list itself is busy until this returns; the
+    /// menu is built after it.
+    fn set_right_clicked_index(
+        &mut self,
+        ix: Option<IndexPath>,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) {
+        if let Some(ix) = ix {
+            cx.defer_in(window, move |list, window, cx| list.set_selected_index(Some(ix), window, cx));
+        }
+    }
+
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
         div().p_3().text_sm().text_color(cx.theme().muted_foreground).child("No layers match the filter")
     }

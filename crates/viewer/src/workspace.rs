@@ -16,7 +16,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::{List, ListState},
-    menu::AppMenuBar,
+    menu::{AppMenuBar, ContextMenuExt as _, PopupMenu},
     progress::Progress,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     tab::{Tab, TabBar},
@@ -597,6 +597,45 @@ impl Workspace {
         self.open.as_ref().is_some_and(|o| f(o.doc.read(cx)))
     }
 
+    fn canvas_state(&self, cx: &App, f: impl FnOnce(&DrawingCanvas) -> bool) -> bool {
+        self.open.as_ref().is_some_and(|o| f(o.canvas.read(cx)))
+    }
+
+    /// Right-click on the drawing (DESIGN §8): view commands, then layer
+    /// state. Names and shortcuts as in the menu bar; unavailable items are
+    /// disabled, not hidden. Built from state, not from the last frame: the
+    /// menu is built before the click's changes are drawn.
+    fn drawing_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let Some(open) = &self.open else { return menu };
+        let (canvas, doc) = (open.canvas.read(cx), open.doc.read(cx));
+        menu.menu("Zoom to main content", Box::new(ZoomToContent))
+            .menu("Zoom extents", Box::new(ZoomExtents))
+            .menu_with_disabled("Previous view", Box::new(PreviousView), !canvas.can_go_back())
+            .menu_with_disabled("Next view", Box::new(NextView), !canvas.can_go_forward())
+            .separator()
+            .menu_with_disabled("Undo", Box::new(Undo), !doc.has_undo())
+            .menu_with_disabled("Redo", Box::new(Redo), !doc.has_redo())
+            .menu_with_disabled("Unisolate layers", Box::new(UnisolateLayers), !doc.is_isolated())
+    }
+
+    /// Right-click on a layer row, which selects it: that layer's commands.
+    fn layer_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let Some(open) = &self.open else { return menu };
+        let doc = open.doc.read(cx);
+        let layer = self.selected_layer(cx);
+        let on = layer.and_then(|l| doc.visible().get(l).copied());
+        menu.menu_with_disabled(
+            if on == Some(false) { "Turn layer on" } else { "Turn layer off" },
+            Box::new(ToggleSelectedLayer),
+            layer.is_none(),
+        )
+        .menu_with_disabled("Isolate layer", Box::new(IsolateLayer), layer.is_none())
+        .menu_with_disabled("Unisolate layers", Box::new(UnisolateLayers), !doc.is_isolated())
+        .separator()
+        .menu_with_disabled("Undo", Box::new(Undo), !doc.has_undo())
+        .menu_with_disabled("Redo", Box::new(Redo), !doc.has_redo())
+    }
+
     fn selected_layer(&self, cx: &App) -> Option<usize> {
         self.open.as_ref()?.layers.read(cx).delegate().selected_layer()
     }
@@ -688,8 +727,12 @@ impl Render for Workspace {
                         cx.listener(|ws, _: &ZoomToContent, _, cx| ws.with_canvas(cx, |c, cx| c.zoom_to_content(cx))),
                     )
                     .on_action(cx.listener(|ws, _: &ZoomExtents, _, cx| ws.with_canvas(cx, |c, cx| c.zoom_extents(cx))))
-                    .on_action(cx.listener(|ws, _: &PreviousView, _, cx| ws.with_canvas(cx, |c, cx| c.go_back(cx))))
-                    .on_action(cx.listener(|ws, _: &NextView, _, cx| ws.with_canvas(cx, |c, cx| c.go_forward(cx))))
+            })
+            .when(self.canvas_state(cx, |c| c.can_go_back()), |this| {
+                this.on_action(cx.listener(|ws, _: &PreviousView, _, cx| ws.with_canvas(cx, |c, cx| c.go_back(cx))))
+            })
+            .when(self.canvas_state(cx, |c| c.can_go_forward()), |this| {
+                this.on_action(cx.listener(|ws, _: &NextView, _, cx| ws.with_canvas(cx, |c, cx| c.go_forward(cx))))
             })
             .when(self.doc_state(cx, |d| d.has_undo()), |this| {
                 this.on_action(cx.listener(|ws, _: &Undo, _, cx| ws.with_doc(cx, |d, cx| d.undo(cx))))
@@ -881,12 +924,20 @@ impl Workspace {
                 })
                 .child(
                     div()
+                        .id("layer-list")
                         .flex_1()
                         .min_h_0()
                         .relative()
                         .child(List::new(&open.layers).small().search_placeholder("Filter layers"))
                         .when(keyboard_focused(&open.layers, window, cx), |this| {
                             this.child(focus_ring("layers-focus-ring", theme.ring))
+                        })
+                        .context_menu({
+                            let ws = cx.weak_entity();
+                            move |menu, _, cx| match ws.upgrade() {
+                                Some(ws) => ws.read(cx).layer_menu(menu, cx),
+                                None => menu,
+                            }
                         }),
                 )
                 .child(
@@ -954,7 +1005,15 @@ impl Workspace {
             .when_some(banner, |this, (icon, text, about_issues)| {
                 this.child(self.render_banner(icon, text, about_issues, cx))
             })
-            .child(div().flex_1().min_h_0().child(open.canvas.clone()))
+            .child({
+                let ws = cx.weak_entity();
+                div().id("drawing-area").flex_1().min_h_0().child(open.canvas.clone()).context_menu(
+                    move |menu, _, cx| match ws.upgrade() {
+                        Some(ws) => ws.read(cx).drawing_menu(menu, cx),
+                        None => menu,
+                    },
+                )
+            })
             .into_any_element()
     }
 
