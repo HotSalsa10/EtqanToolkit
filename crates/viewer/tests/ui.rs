@@ -643,3 +643,21 @@ fn the_status_bar_zoom_opens_the_zoom_commands(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn the_title_shows_the_full_path_on_hover(cx: &mut TestAppContext) {
+    let (handle, _) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("title-path").is_none(), "no tooltip before hovering");
+        window.hover("window-title", cx);
+    })
+    .unwrap();
+    // Tooltips wait half a second.
+    cx.executor().advance_clock(Duration::from_millis(600));
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let tip = window.try_find("title-path").expect("the tooltip shows");
+        assert_eq!(tip.label().map(|l| l.to_string()), Some(plan_path().display().to_string()));
+    })
+    .unwrap();
+}

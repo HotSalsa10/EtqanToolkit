@@ -20,12 +20,13 @@ use gpui_kit::component::{
     progress::Progress,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     tab::{Tab, TabBar},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -658,9 +659,13 @@ impl Workspace {
         self.open.as_ref()?.layers.read(cx).delegate().selected_layer()
     }
 
+    /// The drawing the title names: the one opening, else the one open.
+    fn shown_path(&self) -> Option<&PathBuf> {
+        self.opening.as_ref().map(|o| &o.path).or(self.open.as_ref().map(|o| &o.path))
+    }
+
     fn sync_title(&mut self, window: &mut Window) {
-        let path = self.opening.as_ref().map(|o| &o.path).or(self.open.as_ref().map(|o| &o.path));
-        let title: SharedString = match path {
+        let title: SharedString = match self.shown_path() {
             Some(p) => format!("{} - {APP_NAME}", file_name(p)).into(),
             None => APP_NAME.into(),
         };
@@ -823,12 +828,28 @@ impl Workspace {
                 )
                 .child(
                     div()
+                        .id("window-title")
+                        .test_support()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(self.window_title.clone()),
+                        .child(self.window_title.clone())
+                        // Which "plan.dwg"? The folder tells drawings with
+                        // the same name apart. Hovering does not stop the
+                        // title from dragging the window (on Windows the
+                        // caption area still gets pointer moves).
+                        .when_some(self.shown_path().cloned(), |title, path| {
+                            let path: SharedString = path.display().to_string().into();
+                            title.tooltip(move |window, cx| {
+                                let path = path.clone();
+                                Tooltip::element(move |_, _| {
+                                    div().id("title-path").test_support().aria_label(path.clone()).child(path.clone())
+                                })
+                                .build(window, cx)
+                            })
+                        }),
                 ),
         )
     }
