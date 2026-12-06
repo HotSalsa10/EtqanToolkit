@@ -16,16 +16,16 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::{List, ListState},
-    menu::{AppMenuBar, ContextMenuExt as _, PopupMenu},
+    menu::{AppMenuBar, ContextMenuExt as _, DropdownMenu as _, PopupMenu},
     progress::Progress,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
+    Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -611,15 +611,29 @@ impl Workspace {
     /// menu is built before the click's changes are drawn.
     fn drawing_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
         let Some(open) = &self.open else { return menu };
-        let (canvas, doc) = (open.canvas.read(cx), open.doc.read(cx));
-        menu.menu("Zoom to main content", Box::new(ZoomToContent))
-            .menu("Zoom extents", Box::new(ZoomExtents))
-            .menu_with_disabled("Previous view", Box::new(PreviousView), !canvas.can_go_back())
-            .menu_with_disabled("Next view", Box::new(NextView), !canvas.can_go_forward())
+        let doc = open.doc.read(cx);
+        self.view_items(menu, cx)
             .separator()
             .menu_with_disabled("Undo", Box::new(Undo), !doc.has_undo())
             .menu_with_disabled("Redo", Box::new(Redo), !doc.has_redo())
             .menu_with_disabled("Unisolate layers", Box::new(UnisolateLayers), !doc.is_isolated())
+    }
+
+    /// The view commands both drawing menus share, with Previous and Next
+    /// view greyed when there is nowhere to go.
+    fn view_items(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let Some(open) = &self.open else { return menu };
+        let canvas = open.canvas.read(cx);
+        menu.menu("Zoom to main content", Box::new(ZoomToContent))
+            .menu("Zoom extents", Box::new(ZoomExtents))
+            .menu_with_disabled("Previous view", Box::new(PreviousView), !canvas.can_go_back())
+            .menu_with_disabled("Next view", Box::new(NextView), !canvas.can_go_forward())
+    }
+
+    /// Click on the zoom in the status bar: the zoom commands.
+    fn zoom_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let menu = menu.menu("Zoom in", Box::new(ZoomIn)).menu("Zoom out", Box::new(ZoomOut)).separator();
+        self.view_items(menu, cx)
     }
 
     /// Right-click on a layer row, which selects it: that layer's commands.
@@ -1320,7 +1334,21 @@ impl Workspace {
             right = right.child(unit);
             if let Some(z) = canvas.zoom_percent() {
                 let zoom: SharedString = format!("{}%", number(z, if z < 10.0 { 1 } else { 0 })).into();
-                right = right.child(div().id("status-zoom").test_support().aria_label(zoom.clone()).child(zoom));
+                let ws = cx.entity().downgrade();
+                right = right.child(
+                    Button::new("status-zoom")
+                        .ghost()
+                        .xsmall()
+                        .label(zoom)
+                        // The number alone does not say what 100% is.
+                        .tooltip("Zoom (100% is the view the drawing opened at)")
+                        // Opens above, right-aligned; closing gives focus
+                        // back to what had it (usually the drawing).
+                        .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| match ws.upgrade() {
+                            Some(ws) => ws.read(cx).zoom_menu(menu, cx),
+                            None => menu,
+                        }),
+                );
             }
         }
         if let Some(opening) = self.opening.as_ref().filter(|o| o.shown) {

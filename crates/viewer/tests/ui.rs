@@ -605,3 +605,41 @@ fn the_shortcut_sheet_fits_the_smallest_window(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn the_status_bar_zoom_opens_the_zoom_commands(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    let before = cx.update_window(handle, |_, window, _| zoom(window)).unwrap();
+    cx.update_window(handle, |_, window, cx| window.click("status-zoom", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            menu_items(window),
+            [
+                "Zoom in",
+                "Zoom out",
+                "Zoom to main content",
+                "Zoom extents",
+                "Previous view (off)",
+                "Next view (off)",
+            ]
+        );
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(menu_items(window).is_empty(), "the menu closed");
+        assert_ne!(zoom(window), before, "a zoom command ran");
+        assert_eq!(region(&ws, window, cx), Some(Region::Drawing), "the drawing has the keyboard again");
+        window.click("status-zoom", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let items = menu_items(window);
+        assert!(items.contains(&"Previous view".to_string()), "there is a view to go back to: {items:?}");
+    })
+    .unwrap();
+}
