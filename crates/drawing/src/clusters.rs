@@ -79,15 +79,8 @@ pub fn find(boxes: &[[f64; 4]], bounds: Rect) -> Vec<Cluster> {
 /// without small strays. Falls back to the largest island, then to `bounds`.
 pub fn content(clusters: &[Cluster], total: usize, bounds: Rect) -> Rect {
     let min_items = (total as f64 * 0.005).ceil() as usize;
-    let r = clusters
-        .iter()
-        .filter(|c| c.items >= min_items.max(1))
-        .fold(Rect::EMPTY, |r, c| r.union(&c.bounds));
-    if !r.is_empty() {
-        r
-    } else {
-        clusters.first().map(|c| c.bounds).unwrap_or(bounds)
-    }
+    let r = clusters.iter().filter(|c| c.items >= min_items.max(1)).fold(Rect::EMPTY, |r, c| r.union(&c.bounds));
+    if !r.is_empty() { r } else { clusters.first().map(|c| c.bounds).unwrap_or(bounds) }
 }
 
 #[cfg(test)]

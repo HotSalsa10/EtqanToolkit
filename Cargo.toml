@@ -10,6 +10,13 @@ publish = false
 [workspace.dependencies]
 etk-drawing = { path = "crates/drawing" }
 etk-viewport = { path = "crates/viewport" }
+etk-viewer = { path = "crates/viewer" }
+gpui-kit = "0.12"
+futures = "0.3"
+# Same major version as GPUI uses; tiles are handed to GPUI as image frames.
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+serde_json = "1"
 # `render` gives us acadrust's display compiler (it also pulls wgpu, which we don't call).
 acadrust = { version = "0.6.9", features = ["render"] }
 geo-index = "0.4"

@@ -84,7 +84,7 @@ One neutral ramp per theme, tinted to the AutoCAD canvas hue (about 255°, very 
 | panel: docks | #1B1E23 | #F4F7FB | |
 | raised: table header, inputs, tool strip | #22262B | #EDF0F4 | |
 | popover and menu surface | #292D32 | #F9FCFF | plus border and shadow (§4.3); light value is a proposal |
-| hover | #292D32 | #E7EAED | |
+| hover | #292D32 | #E7EAED | equals the popover surface, so the current item in menus, the palette and lists uses the row selection fill (gpui-kit `accent`) |
 | pressed, neutral selected | #30343A | #DFE1E5 | |
 | border-subtle: separators, row lines | #353A3F | #D6D9DD | |
 | border: panel edges, controls | #44484E | #C6C9CD | |
@@ -186,7 +186,7 @@ Key: `[o]`/`[ ]` layer on/off, `#` colour swatch, `F` frozen in the drawing (rea
 - Title bar: gpui-kit TitleBar, 32 px, with the menu bar inside. It keeps every system behaviour: all empty space drags, double-click maximises, right-click opens the system menu, caption buttons always visible, dimmed when inactive. Title "<drawing> - Etqan Toolkit", full path in a tooltip. Alt/F10 access keys and Snap layouts: to verify in gpui-kit. [MS Fluent title bar; MS Win32]
 - Menus: File (Open drawing…, Open recent, Close, Settings…, Exit), Edit (Undo, Redo), View (zoom commands, Go to sheet…, panels, Reset layout, Theme, Canvas background), Help (Keyboard shortcuts, What's new, About).
 - Left dock: Layers and Sheets tabs (§6.3). Bottom dock: Issues, hidden until opened. [ADR-0001; research inference]
-- Status bar, left: issues count (hidden at 0), running job (label, bar, Cancel), selection count. Right: cursor X and Y, units ("mm" from the drawing, or "Unitless"), zoom as % of the main-content view (click for zoom commands). Segments are separated by space, not middle dots. [NN/g heuristic 1; research inference; proposal]
+- Status bar, left: issues count (hidden at 0), running job (label, bar, Cancel), selection count. Right: cursor X and Y, units ("mm" from the drawing, or "Unitless"), zoom as % of the view the drawing opened at (click for zoom commands). Model space has no natural 100%, and a saved view can be hundreds of times smaller than the main content (D01: 97,662%), so the opening view is the reference; panels and window size never change the number. Segments are separated by space, not middle dots. [NN/g heuristic 1; research inference; proposal]
 
 ### 5.2 M1 additions
 

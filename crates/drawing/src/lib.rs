@@ -124,11 +124,23 @@ impl Layer {
 /// Analytic stroke piece in drawing units, projected onto the plan (z dropped).
 #[derive(Clone, Copy, Debug)]
 pub enum Seg {
-    Line { a: [f64; 2], b: [f64; 2] },
+    Line {
+        a: [f64; 2],
+        b: [f64; 2],
+    },
     /// `c + u·cos t + v·sin t` for `t` in `[start, start + sweep]`.
-    Arc { c: [f64; 2], u: [f64; 2], v: [f64; 2], start: f64, sweep: f64 },
+    Arc {
+        c: [f64; 2],
+        u: [f64; 2],
+        v: [f64; 2],
+        start: f64,
+        sweep: f64,
+    },
     /// Rational cubic Bézier; weights of 1 are an ordinary cubic.
-    Cubic { p: [[f64; 2]; 4], w: [f64; 4] },
+    Cubic {
+        p: [[f64; 2]; 4],
+        w: [f64; 4],
+    },
 }
 
 /// Per-stroke flag bits.
@@ -167,6 +179,17 @@ pub struct Strokes {
 }
 
 impl Strokes {
+    fn shrink_to_fit(&mut self) {
+        self.layer.shrink_to_fit();
+        self.rgba.shrink_to_fit();
+        self.flags.shrink_to_fit();
+        self.source.shrink_to_fit();
+        self.pt_off.shrink_to_fit();
+        self.points.shrink_to_fit();
+        self.seg_off.shrink_to_fit();
+        self.segs.shrink_to_fit();
+    }
+
     pub fn len(&self) -> usize {
         self.layer.len()
     }
@@ -194,6 +217,15 @@ pub struct Fills {
 }
 
 impl Fills {
+    fn shrink_to_fit(&mut self) {
+        self.layer.shrink_to_fit();
+        self.rgba.shrink_to_fit();
+        self.aci7.shrink_to_fit();
+        self.source.shrink_to_fit();
+        self.tri_off.shrink_to_fit();
+        self.tris.shrink_to_fit();
+    }
+
     pub fn len(&self) -> usize {
         self.layer.len()
     }
@@ -279,6 +311,71 @@ impl Drawing {
     pub fn initial_view(&self) -> Rect {
         self.saved_view.unwrap_or(self.content)
     }
+
+    /// A drawing made of polylines, `(layer, points)`, for tests and
+    /// examples that must not depend on private DWG files. Each layer is
+    /// `(name, rgb)`.
+    pub fn from_polylines(layers: &[(&str, [u8; 3])], lines: &[(u16, Vec<[f64; 2]>)]) -> Drawing {
+        let layers: Vec<Layer> = layers
+            .iter()
+            .map(|(name, rgb)| Layer {
+                name: name.to_string(),
+                rgb: *rgb,
+                aci7: false,
+                off: false,
+                frozen: false,
+                locked: false,
+                items: 0,
+            })
+            .collect();
+        let mut drawing = Drawing {
+            path: PathBuf::from("synthetic.dwg"),
+            units: 4,
+            layers,
+            fills: Fills::default(),
+            strokes: Strokes::default(),
+            sources: Vec::new(),
+            insert_paths: Vec::new(),
+            item_size: Vec::new(),
+            index: None,
+            bounds: Rect::EMPTY,
+            saved_view: None,
+            clusters: Vec::new(),
+            content: Rect::EMPTY,
+            report: Report::default(),
+            timings: Timings::default(),
+        };
+        let mut boxes = Vec::with_capacity(lines.len());
+        let s = &mut drawing.strokes;
+        s.pt_off.push(0);
+        s.seg_off.push(0);
+        for (layer, points) in lines {
+            let mut r = Rect::EMPTY;
+            points.iter().for_each(|p| r.include(*p));
+            let [cr, cg, cb] = drawing.layers[*layer as usize].rgb;
+            s.layer.push(*layer);
+            s.rgba.push([cr, cg, cb, 255]);
+            s.flags.push(0);
+            s.source.push(0);
+            s.points.extend_from_slice(points);
+            s.pt_off.push(s.points.len() as u32);
+            s.seg_off.push(s.segs.len() as u32);
+            drawing.layers[*layer as usize].items += 1;
+            drawing.bounds = drawing.bounds.union(&r);
+            drawing.item_size.push(r.width().max(r.height()) as f32);
+            boxes.push([r.min[0], r.min[1], r.max[0], r.max[1]]);
+        }
+        if !boxes.is_empty() {
+            let mut b = RTreeBuilder::<f64>::new(boxes.len() as u32);
+            for bx in &boxes {
+                b.add(bx[0], bx[1], bx[2], bx[3]);
+            }
+            drawing.index = Some(b.finish::<HilbertSort>());
+        }
+        drawing.clusters = clusters::find(&boxes, drawing.bounds);
+        drawing.content = clusters::content(&drawing.clusters, boxes.len(), drawing.bounds);
+        drawing
+    }
 }
 
 fn ms(t: Instant) -> f64 {
@@ -300,7 +397,10 @@ fn source_id(r: &acadrust::render::EntityRef, sources: &mut Vec<Source>, insert_
     if let Some(last) = sources.last() {
         // The last source's insert path is the tail of `insert_paths`.
         let tail = &insert_paths[last.path_start as usize..];
-        if last.handle == handle && tail.len() == r.insert_path.len() && tail.iter().zip(&r.insert_path).all(|(a, b)| *a == u64::from(*b)) {
+        if last.handle == handle
+            && tail.len() == r.insert_path.len()
+            && tail.iter().zip(&r.insert_path).all(|(a, b)| *a == u64::from(*b))
+        {
             return (sources.len() - 1) as u32;
         }
     }
@@ -328,14 +428,10 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     // 1. Read. The lean options skip bytes kept only for a byte-exact re-save.
     report_progress(Stage::Reading, 0.0);
     let t = Instant::now();
-    let read_opts = DwgReadOptions::default()
-        .without_roundtrip_data()
-        .with_deferred_solid_reference_point();
+    let read_opts = DwgReadOptions::default().without_roundtrip_data().with_deferred_solid_reference_point();
     let mut reader = DwgReader::from_file_with_options(path, read_opts)?;
     if let Some(p) = opts.progress.clone() {
-        reader.set_progress_callback(Arc::new(move |permille: u16| {
-            p(Stage::Reading, f32::from(permille) / 1000.0)
-        }));
+        reader.set_progress_callback(Arc::new(move |permille: u16| p(Stage::Reading, f32::from(permille) / 1000.0)));
     }
     let mut doc = reader.read()?;
     let read_ms = ms(t);
@@ -363,24 +459,20 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
         l.thaw();
     }
     let units = doc.header.insertion_units;
-    let saved_view = doc
-        .vports
-        .iter()
-        .find(|v| v.name.eq_ignore_ascii_case("*Active"))
-        .and_then(|v| {
-            let plan = v.view_direction.x.abs() < 1e-9
-                && v.view_direction.y.abs() < 1e-9
-                && v.view_direction.z > 0.0
-                && v.view_twist.abs() < 1e-9;
-            let h = v.view_height;
-            let w = h * v.aspect_ratio;
-            if !plan || !(h > 0.0 && h.is_finite() && w > 0.0 && w.is_finite()) {
-                return None;
-            }
-            // The view centre is in display coordinates, whose origin is the view target.
-            let c = [v.view_target.x + v.view_center.x, v.view_target.y + v.view_center.y];
-            Some(Rect::new([c[0] - w / 2.0, c[1] - h / 2.0], [c[0] + w / 2.0, c[1] + h / 2.0]))
-        });
+    let saved_view = doc.vports.iter().find(|v| v.name.eq_ignore_ascii_case("*Active")).and_then(|v| {
+        let plan = v.view_direction.x.abs() < 1e-9
+            && v.view_direction.y.abs() < 1e-9
+            && v.view_direction.z > 0.0
+            && v.view_twist.abs() < 1e-9;
+        let h = v.view_height;
+        let w = h * v.aspect_ratio;
+        if !plan || !(h > 0.0 && h.is_finite() && w > 0.0 && w.is_finite()) {
+            return None;
+        }
+        // The view centre is in display coordinates, whose origin is the view target.
+        let c = [v.view_target.x + v.view_center.x, v.view_target.y + v.view_center.y];
+        Some(Rect::new([c[0] - w / 2.0, c[1] - h / 2.0], [c[0] + w / 2.0, c[1] + h / 2.0]))
+    });
 
     check_cancel()?;
     report_progress(Stage::Compiling, 0.0);
@@ -526,7 +618,12 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     }
 
     // 4. Report what could not be shown.
-    let mut report = Report { infinite_lines, ttf_text_runs: scene.glyphs.len(), images: scene.pictures.len(), ..Default::default() };
+    let mut report = Report {
+        infinite_lines,
+        ttf_text_runs: scene.glyphs.len(),
+        images: scene.pictures.len(),
+        ..Default::default()
+    };
     let mut stand_ins: BTreeMap<String, usize> = BTreeMap::new();
     for f in &scene.fallbacks {
         *stand_ins.entry(f.kind.clone()).or_default() += 1;
@@ -574,6 +671,12 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     let index_ms = ms(t);
     report_progress(Stage::Indexing, 1.0);
 
+    // Growth left up to half of each big buffer unused (D01: 110 MB of points).
+    strokes.shrink_to_fit();
+    fills.shrink_to_fit();
+    sources.shrink_to_fit();
+    insert_paths.shrink_to_fit();
+    item_size.shrink_to_fit();
     Ok(Drawing {
         path: path.to_path_buf(),
         units,

@@ -26,8 +26,10 @@ pub struct CanvasStyle {
 
 impl CanvasStyle {
     /// AutoCAD's default dark model-space background (RGB 33, 40, 48).
-    pub const DARK: CanvasStyle = CanvasStyle { background: [33, 40, 48], aci7: [255, 255, 255], stand_in_opacity: 0.35, hairline: true };
-    pub const LIGHT: CanvasStyle = CanvasStyle { background: [255, 255, 255], aci7: [0, 0, 0], stand_in_opacity: 0.35, hairline: true };
+    pub const DARK: CanvasStyle =
+        CanvasStyle { background: [33, 40, 48], aci7: [255, 255, 255], stand_in_opacity: 0.35, hairline: true };
+    pub const LIGHT: CanvasStyle =
+        CanvasStyle { background: [255, 255, 255], aci7: [0, 0, 0], stand_in_opacity: 0.35, hairline: true };
 }
 
 /// A tile on the grid of one scale.
@@ -320,7 +322,8 @@ fn emit_seg(seg: &Seg, to_px: &impl Fn([f64; 2]) -> (f32, f32), pb: &mut PathBui
 /// image (premultiplied, opaque). Used by the CLI and tests; the app keeps
 /// tiles separate so it can cache them.
 pub fn render_view(d: &Drawing, cam: &Camera, visible: &[bool], style: &CanvasStyle) -> Vec<u8> {
-    let tiles: Vec<(TileKey, Pixmap)> = cam.tiles().into_par_iter().map(|k| (k, render_tile(d, k, visible, style))).collect();
+    let tiles: Vec<(TileKey, Pixmap)> =
+        cam.tiles().into_par_iter().map(|k| (k, render_tile(d, k, visible, style))).collect();
     let (w, h) = (cam.width as i64, cam.height as i64);
     let mut out = vec![0u8; (w * h * 4) as usize];
     let (ox, oy) = cam.origin_px();

@@ -1,0 +1,26 @@
+//! The drawing viewer: open a DWG, look around it, turn layers on and off.
+//!
+//! [`Workspace`] is the window's content. It owns the open drawing and
+//! composes the canvas, the Layers and Sheets panel, the Issues panel and the
+//! status bar. The shell (`etk-app`) owns the window, theme and menus.
+
+mod actions;
+mod canvas;
+mod document;
+mod format;
+mod issues;
+mod layers;
+mod palette;
+mod sheets;
+mod tiles;
+mod workspace;
+
+pub use actions::*;
+pub use workspace::{APP_NAME, Workspace};
+
+use gpui_kit::App;
+
+/// Register key bindings. Call before building menus, so menus show shortcuts.
+pub fn init(cx: &mut App) {
+    actions::bind_keys(cx);
+}

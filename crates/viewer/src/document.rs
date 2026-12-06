@@ -1,0 +1,199 @@
+//! An open drawing and the work of opening one.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use etk_drawing::{Drawing, LoadOptions, Stage};
+use futures::channel::mpsc;
+use gpui_kit::{Context, SharedString};
+
+/// What the loading thread reports.
+pub(crate) enum LoadEvent {
+    Progress(Stage, f32),
+    Done(anyhow::Result<Drawing>),
+}
+
+/// Open `path` on its own thread. Progress and the result arrive on the
+/// returned channel. Setting `cancel` stops at the next stage boundary.
+pub(crate) fn start_load(path: PathBuf, cancel: Arc<AtomicBool>) -> mpsc::UnboundedReceiver<LoadEvent> {
+    let (tx, rx) = mpsc::unbounded();
+    let progress_tx = tx.clone();
+    let opts = LoadOptions {
+        font_dirs: font_dirs(),
+        progress: Some(Arc::new(move |stage, fraction| {
+            let _ = progress_tx.unbounded_send(LoadEvent::Progress(stage, fraction));
+        })),
+        cancel: Some(cancel),
+    };
+    let spawned = std::thread::Builder::new().name("open-drawing".into()).spawn(move || {
+        let result = etk_drawing::load(&path, &opts);
+        let _ = tx.unbounded_send(LoadEvent::Done(result));
+        // Loading frees about four times what the drawing keeps (D01: 2.4 GB
+        // peak, ~0.5 GB kept). That memory belongs to this thread's mimalloc
+        // heap; return it to the system before the thread ends. A no-op if the
+        // app uses another allocator.
+        unsafe { libmimalloc_sys::mi_collect(true) };
+    });
+    if let Err(e) = spawned {
+        // The channel's other sender was moved into the failed closure and
+        // dropped, so report through a fresh channel.
+        let (tx, rx) = mpsc::unbounded();
+        let _ = tx.unbounded_send(LoadEvent::Done(Err(anyhow::anyhow!("could not start loading: {e}"))));
+        return rx;
+    }
+    rx
+}
+
+/// Folders that may hold the SHX fonts drawings use: `ETK_FONT_DIRS`
+/// (separated like PATH), then AutoCAD's Fonts folders on Windows.
+fn font_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> =
+        std::env::var_os("ETK_FONT_DIRS").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
+    if cfg!(windows) {
+        for root in ["C:\\Program Files\\Autodesk", "C:\\Program Files (x86)\\Autodesk"] {
+            let Ok(entries) = std::fs::read_dir(root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let fonts = entry.path().join("Fonts");
+                if entry.file_name().to_string_lossy().starts_with("AutoCAD") && fonts.is_dir() {
+                    dirs.push(fonts);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// Overall progress (0–1) from a stage and its fraction. Weights follow
+/// measured times on the large benchmark drawings (ADR-0001): reading about a
+/// third, preparing geometry about half, indexing the rest.
+pub(crate) fn overall_progress(stage: Stage, fraction: f32) -> f32 {
+    let (start, end) = match stage {
+        Stage::Reading => (0.0, 0.3),
+        Stage::Compiling => (0.3, 0.9),
+        Stage::Indexing => (0.9, 1.0),
+    };
+    // A finished stage lands exactly on the next one's start, so rounding never moves the bar back.
+    let p = if fraction >= 1.0 { end } else { start + (end - start) * fraction.max(0.0) };
+    p.min(0.99)
+}
+
+/// The stage names shown while opening (docs/DESIGN.md §10).
+pub(crate) const STAGES: [(Stage, &str); 3] =
+    [(Stage::Reading, "Reading file"), (Stage::Compiling, "Preparing geometry"), (Stage::Indexing, "Finishing")];
+
+pub(crate) fn file_name(path: &Path) -> SharedString {
+    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string()).into()
+}
+
+/// An open drawing and the user's view state that belongs to it: which
+/// layers are on. Layer changes never touch the DWG; they are undoable.
+pub struct DrawingDoc {
+    drawing: Arc<Drawing>,
+    visible: Arc<Vec<bool>>,
+    undo: Vec<Arc<Vec<bool>>>,
+    redo: Vec<Arc<Vec<bool>>>,
+    /// Visibility before Isolate, restored by Unisolate.
+    before_isolate: Option<Arc<Vec<bool>>>,
+}
+
+impl DrawingDoc {
+    pub(crate) fn new(drawing: Drawing) -> Self {
+        // Layers off or frozen in the DWG start off, so the drawing looks as its author left it.
+        let visible = Arc::new(drawing.layers.iter().map(|l| l.visible_in_file()).collect());
+        Self { drawing: Arc::new(drawing), visible, undo: Vec::new(), redo: Vec::new(), before_isolate: None }
+    }
+
+    pub fn drawing(&self) -> &Arc<Drawing> {
+        &self.drawing
+    }
+
+    pub fn visible(&self) -> &Arc<Vec<bool>> {
+        &self.visible
+    }
+
+    pub fn has_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn has_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn is_isolated(&self) -> bool {
+        self.before_isolate.is_some()
+    }
+
+    fn apply(&mut self, next: Vec<bool>, cx: &mut Context<Self>) {
+        if next == *self.visible {
+            return;
+        }
+        self.undo.push(self.visible.clone());
+        self.redo.clear();
+        self.visible = Arc::new(next);
+        cx.notify();
+    }
+
+    pub fn toggle_layer(&mut self, layer: usize, cx: &mut Context<Self>) {
+        let mut next = (*self.visible).clone();
+        if let Some(v) = next.get_mut(layer) {
+            *v = !*v;
+            self.apply(next, cx);
+        }
+    }
+
+    /// Turn every layer off except `layers` (AutoCAD LAYISO, off mode).
+    pub fn isolate(&mut self, layers: &[usize], cx: &mut Context<Self>) {
+        if layers.is_empty() {
+            return;
+        }
+        let saved = self.before_isolate.clone().unwrap_or_else(|| self.visible.clone());
+        let next = (0..self.visible.len()).map(|i| layers.contains(&i)).collect();
+        self.apply(next, cx);
+        self.before_isolate = Some(saved);
+    }
+
+    /// Restore the layers exactly as they were before Isolate (LAYUNISO).
+    pub fn unisolate(&mut self, cx: &mut Context<Self>) {
+        if let Some(saved) = self.before_isolate.take() {
+            self.apply((*saved).clone(), cx);
+            cx.notify();
+        }
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.visible, prev));
+            self.before_isolate = None;
+            cx.notify();
+        }
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.visible, next));
+            self.before_isolate = None;
+            cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_only_moves_forward_through_the_stages_and_never_reaches_100() {
+        let mut last = -1.0;
+        for (stage, _) in STAGES {
+            for f in [0.0, 0.5, 1.0] {
+                let p = overall_progress(stage, f);
+                assert!(p >= last, "{stage:?} {f}: {p} < {last}");
+                assert!(p < 1.0);
+                last = p;
+            }
+        }
+    }
+}

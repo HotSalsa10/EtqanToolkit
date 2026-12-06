@@ -49,13 +49,17 @@ fn every_sample_opens_with_geometry_layers_and_a_usable_view() {
 fn acadrust_and_cadkit_agree_on_model_space_entity_counts() {
     for path in samples() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let ours = acadrust::DwgReader::from_file_with_options(&path, acadrust::DwgReadOptions::default().without_roundtrip_data())
-            .and_then(|mut r| r.read())
-            .unwrap_or_else(|e| panic!("{name}: acadrust: {e}"))
-            .model_space_entities()
-            .count();
+        let ours = acadrust::DwgReader::from_file_with_options(
+            &path,
+            acadrust::DwgReadOptions::default().without_roundtrip_data(),
+        )
+        .and_then(|mut r| r.read())
+        .unwrap_or_else(|e| panic!("{name}: acadrust: {e}"))
+        .model_space_entities()
+        .count();
         let theirs = cadkit::open(&path).unwrap_or_else(|e| panic!("{name}: cadkit: {e}"));
-        let theirs = theirs.models.iter().find(|m| m.name.eq_ignore_ascii_case("Model")).map(|m| m.entities.len()).unwrap_or(0);
+        let theirs =
+            theirs.models.iter().find(|m| m.name.eq_ignore_ascii_case("Model")).map(|m| m.entities.len()).unwrap_or(0);
         assert_eq!(ours, theirs, "{name}: acadrust and cadkit disagree on model-space entities");
     }
 }

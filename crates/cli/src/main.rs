@@ -17,7 +17,9 @@ fn main() -> anyhow::Result<()> {
         Some("info") => info(args.get(1).context("usage: etk info <file.dwg>")?),
         Some("render") => render(&args[1..]),
         _ => {
-            eprintln!("usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N] [--size WxH] [--light] [--wide-lines] [--repeat N]");
+            eprintln!(
+                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N] [--size WxH] [--light] [--wide-lines] [--repeat N]"
+            );
             std::process::exit(2);
         }
     }
@@ -78,7 +80,10 @@ fn info(path: &str) -> anyhow::Result<()> {
     if !rep.other_skipped.is_empty() {
         println!("other skipped: {:?}", rep.other_skipped);
     }
-    println!("not drawn yet: {} TrueType text runs, {} images, {} rays/xlines", rep.ttf_text_runs, rep.images, rep.infinite_lines);
+    println!(
+        "not drawn yet: {} TrueType text runs, {} images, {} rays/xlines",
+        rep.ttf_text_runs, rep.images, rep.infinite_lines
+    );
     Ok(())
 }
 

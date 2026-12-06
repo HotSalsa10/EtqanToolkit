@@ -39,6 +39,18 @@ tiny-skia vs vello_cpu (same scene, same frame): single-thread full frame 747 vs
 
 Plan: extract what we need, drop the acadrust document, then convert the Scene to a compact model and drop it. Steady state should be a few hundred MB.
 
+**Measured in the app (6 Dec 2026, Linux, RSS after opening):** with the default allocator D01 stayed at 2,064 MB although its model is about 560 MB: `malloc_trim` after loading dropped a probe from 1,992 to 620 MB, so the rest was freed memory the allocator kept. Fixes: shrink the model's buffers when loading ends (D01 points: 256 MB allocated for 146 MB used), use **mimalloc** as the global allocator, and call `mi_collect(true)` on the loading thread before it ends (its heap owns the freed memory; mimalloc alone, without the collect, still held 2,033 MB). Result:
+
+| App state | RSS |
+|---|---|
+| Empty window | 140 MB |
+| D11 (small) open | 312 MB |
+| D07 open | 567 MB |
+| D13 open | 620 MB |
+| D01 open | 884 MB (was 2,064) |
+
+Loading still peaks at about 2.4 GB on D01 and D13, because the acadrust document and the compiled Scene coexist. Next: profile the ~170 MB the app adds even for small drawings, and load in a child process (see the rkyv cache plan), which also keeps a crashing file from taking the app down.
+
 ## Known gaps found by the benchmark
 
 - **Open time** for the two 42–44 MB files is ~3.5 s (compile is single-threaded). Fixes: rkyv cache for re-open; parallel compile (upstream contribution to acadrust).
