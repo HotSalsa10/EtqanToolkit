@@ -1,5 +1,8 @@
 //! Etqan Toolkit: the window, theme and menus around the drawing viewer.
 
+// No console window behind the app on Windows (kept in debug builds for logs).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 // mimalloc returns memory to the system after a drawing opens: loading the
 // largest office drawing peaks at ~2.4 GB, of which only the compact model stays.
 #[global_allocator]

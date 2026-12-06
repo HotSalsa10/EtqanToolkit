@@ -1,0 +1,35 @@
+# Builds the app on GitHub's Windows machines after every push to main, to try
+# on a Windows PC: open the run under Actions and download
+# "etqan-toolkit-windows" from its Artifacts. The tests run after the upload,
+# so a Windows-only test failure still leaves an app to try.
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p etk-app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: etqan-toolkit-windows
+          path: target/release/etqan-toolkit.exe
+          if-no-files-found: error
+      - name: Test
+        run: cargo test --release --locked --workspace
