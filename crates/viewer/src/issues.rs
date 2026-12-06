@@ -31,20 +31,14 @@ pub(crate) fn issues(d: &Drawing) -> Vec<Issue> {
     let r = &d.report;
     let mut out = Vec::new();
     for font in &r.missing_fonts {
-        let texts = plural(font.texts, "text", "texts");
-        out.push(match &font.unreadable {
-            None => Issue {
-                effect: Effect::Approximate,
-                title: format!("SHX font {} not found", font.name),
-                consequence: format!("{texts} drawn in a stand-in font"),
-                path: None,
-            },
-            Some(path) => Issue {
-                effect: Effect::Approximate,
-                title: format!("SHX font {} can't be read", font.name),
-                consequence: format!("{texts} drawn in a stand-in font"),
-                path: Some(path.display().to_string()),
-            },
+        let kind = if font.truetype { "TrueType font" } else { "SHX font" };
+        let why = if font.unreadable.is_some() { "can't be read" } else { "not found" };
+        let instead = font.stand_in.as_deref().unwrap_or("a stand-in font");
+        out.push(Issue {
+            effect: Effect::Approximate,
+            title: format!("{kind} {} {why}", font.name),
+            consequence: format!("{} drawn in {instead}", plural(font.texts, "text", "texts")),
+            path: font.unreadable.as_ref().map(|p| p.display().to_string()),
         });
     }
     if r.missing_xrefs > 0 {
@@ -68,14 +62,6 @@ pub(crate) fn issues(d: &Drawing) -> Vec<Issue> {
             effect: Effect::Approximate,
             title: format!("{} {}", count(*n), kind_label(kind, *n)),
             consequence: "Drawn as stand-ins, not their real pattern".into(),
-            path: None,
-        });
-    }
-    if r.truetype_texts > 0 {
-        out.push(Issue {
-            effect: Effect::Approximate,
-            title: plural(r.truetype_texts, "text in a TrueType font", "texts in TrueType fonts"),
-            consequence: "Drawn in a stand-in font for now; Arabic in them doesn't show".into(),
             path: None,
         });
     }
@@ -118,8 +104,11 @@ pub(crate) fn issues(d: &Drawing) -> Vec<Issue> {
 pub(crate) fn summary(d: &Drawing) -> Option<String> {
     let r = &d.report;
     let mut parts = Vec::new();
-    if !r.missing_fonts.is_empty() {
-        parts.push(plural(r.missing_fonts.len(), "SHX font", "SHX fonts"));
+    let shx = r.missing_fonts.iter().filter(|f| !f.truetype).count();
+    if shx == r.missing_fonts.len() && shx > 0 {
+        parts.push(plural(shx, "SHX font", "SHX fonts"));
+    } else if !r.missing_fonts.is_empty() {
+        parts.push(plural(r.missing_fonts.len(), "font", "fonts"));
     }
     if r.missing_xrefs > 0 {
         parts.push(plural(r.missing_xrefs, "external reference", "external references"));
@@ -139,14 +128,13 @@ pub(crate) fn summary(d: &Drawing) -> Option<String> {
     };
     let many = r.missing_fonts.len() + r.missing_xrefs + r.missing_images.len() > 1;
     let verb = if many { "are" } else { "is" };
-    // Fonts alone: say what they change. Old Arabic fonts draw Arabic
+    // Fonts alone: say what they change. Old Arabic SHX fonts draw Arabic
     // letters for Latin keys, so without the font those keys show.
     if r.missing_xrefs == 0 && r.missing_images.is_empty() {
         let texts: usize = r.missing_fonts.iter().map(|f| f.texts).sum();
         let texts = plural(texts, "text uses", "texts use");
-        return Some(format!(
-            "{missing} {verb} missing, so {texts} a stand-in font; Arabic may show as Latin letters."
-        ));
+        let arabic = if shx > 0 { "; Arabic may show as Latin letters" } else { "" };
+        return Some(format!("{missing} {verb} missing, so {texts} a stand-in font{arabic}."));
     }
     Some(format!("{missing} {verb} missing."))
 }
@@ -187,7 +175,13 @@ mod tests {
         let mut d = Drawing::from_polylines(&[("0", [255, 255, 255])], &[(0, vec![[0.0, 0.0], [1.0, 1.0]])]);
         d.report.missing_fonts = fonts
             .iter()
-            .map(|(name, texts)| etk_drawing::MissingFont { name: name.to_string(), texts: *texts, unreadable: None })
+            .map(|(name, texts)| etk_drawing::MissingFont {
+                name: name.to_string(),
+                texts: *texts,
+                truetype: !name.ends_with(".shx"),
+                stand_in: (!name.ends_with(".shx")).then(|| "Arial".to_string()),
+                ..Default::default()
+            })
             .collect();
         d
     }
@@ -212,5 +206,22 @@ mod tests {
         assert_eq!(issues(&d)[0].title, "SHX font bigfont.shx can't be read");
         assert_eq!(issues(&d)[0].path.as_deref(), Some("/fonts/bigfont.shx"));
         assert!(fonts_missing(&d), "another folder may have a copy that can be read");
+    }
+
+    #[test]
+    fn missing_truetype_fonts_name_the_font_drawn_instead() {
+        let d = with_fonts(&[("Montserrat", 51), ("xarb.shx", 3)]);
+        assert_eq!(
+            summary(&d).unwrap(),
+            "2 fonts are missing, so 54 texts use a stand-in font; Arabic may show as Latin letters."
+        );
+        let found = issues(&d);
+        assert_eq!(found[0].title, "TrueType font Montserrat not found");
+        assert_eq!(found[0].consequence, "51 texts drawn in Arial");
+        assert_eq!(found[1].title, "SHX font xarb.shx not found");
+
+        let d = with_fonts(&[("arial.ttf", 2)]);
+        assert_eq!(summary(&d).unwrap(), "1 font is missing, so 2 texts use a stand-in font.");
+        assert!(fonts_missing(&d), "a fonts folder can have TrueType fonts too");
     }
 }

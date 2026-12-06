@@ -19,9 +19,9 @@ acadrust 0.6.9 had three problems with these fonts:
 
 - **We find fonts ourselves** (`crates/drawing/src/fonts.rs`). For each text style naming an SHX file, we look it up in the font folders and their subfolders, three levels down, ignoring letter case as Windows does. The first folder that has it wins. Styles naming a .ttf, .otf or .pfb file count as TrueType.
 - **We draw each glyph ourselves** (`crates/drawing/src/shx.rs`). We read both layouts (classic and Unicode, whose sub-shape numbers are two bytes). Each glyph is drawn following AutoCAD's shape specification, with ezdxf's reader (MIT) as the reference for arcs and the direction byte (sign and magnitude). It is written back as plain straight moves on a grid of about 1,000 steps per capital height: codes 1, 2, 3 and 9, which acadrust draws correctly. Positions are rounded from exact values, so errors don't add up. The result goes to acadrust as `CompileOptions::font_files`.
-- **Folders are never given to acadrust.** It would also find the TrueType files, and since we don't draw TrueType text yet, that text would disappear.
+- **Folders are never given to acadrust.** It would also find the TrueType files, which we find and draw ourselves (ADR-0004).
 - **Big fonts are not read** (neither acadrust nor ezdxf reads them). A style that needs one is listed as "can't be read".
-- **The report** lists each missing SHX font with the number of texts drawn in a stand-in font, most first, and counts TrueType texts separately.
+- **The report** lists each missing SHX font with the number of texts drawn in a stand-in font, most first. Missing TrueType fonts are listed the same way (ADR-0004).
 
 ## Evidence
 
@@ -34,6 +34,6 @@ acadrust 0.6.9 had three problems with these fonts:
 
 ## Known gaps
 
-- **TrueType text** (about 78% of all text) is still drawn in the stand-in font, and its Arabic doesn't show at all. Next item: draw TrueType glyphs, with Arabic shaping and right-to-left order.
-- **"%%%"** (AutoCAD's code for one "%") shows as three per-cent signs in single-line text; acadrust handles these codes only in multi-line text.
+- ~~**TrueType text** (about 78% of all text) is still drawn in the stand-in font, and its Arabic doesn't show at all.~~ Done: ADR-0004.
+- **"%%%"** (AutoCAD's code for one "%") shows as three per-cent signs in single-line SHX text; acadrust handles these codes only in multi-line text. TrueType text handles them (ADR-0004).
 - **Upstream:** the three acadrust problems above are worth reporting, with these fonts' structure as examples.

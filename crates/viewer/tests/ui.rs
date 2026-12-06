@@ -666,8 +666,8 @@ fn the_title_shows_the_full_path_on_hover(cx: &mut TestAppContext) {
 fn plan_missing_fonts() -> Drawing {
     let mut drawing = plan();
     drawing.report.missing_fonts = vec![
-        MissingFont { name: "xarb.shx".into(), texts: 28, unreadable: None },
-        MissingFont { name: "romans.shx".into(), texts: 2, unreadable: None },
+        MissingFont { name: "xarb.shx".into(), texts: 28, ..Default::default() },
+        MissingFont { name: "romans.shx".into(), texts: 2, ..Default::default() },
     ];
     drawing
 }

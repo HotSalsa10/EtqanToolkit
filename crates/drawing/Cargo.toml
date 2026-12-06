@@ -9,6 +9,10 @@ publish.workspace = true
 acadrust.workspace = true
 geo-index.workspace = true
 anyhow.workspace = true
+harfrust.workspace = true
+skrifa.workspace = true
+unicode-bidi.workspace = true
+fontdb.workspace = true
 
 [dev-dependencies]
 cadkit.workspace = true

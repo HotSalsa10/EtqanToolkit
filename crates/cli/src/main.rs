@@ -2,13 +2,13 @@
 //!
 //! ```text
 //! etk info <file.dwg>              (fonts: ETK_FONT_DIRS, separated like PATH)
-//! etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N] [--size 1920x1080] [--light] [--wide-lines] [--repeat N]
+//! etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size 1920x1080] [--light] [--wide-lines] [--repeat N]
 //! ```
 
 use std::time::Instant;
 
 use anyhow::{Context, bail};
-use etk_drawing::{Drawing, LoadOptions, load};
+use etk_drawing::{Drawing, LoadOptions, Rect, load};
 use etk_viewport::{Camera, CanvasStyle, file_visibility, render_view};
 
 fn main() -> anyhow::Result<()> {
@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
         Some("render") => render(&args[1..]),
         _ => {
             eprintln!(
-                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N] [--size WxH] [--light] [--wide-lines] [--repeat N]"
+                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]"
             );
             std::process::exit(2);
         }
@@ -44,13 +44,16 @@ fn info(path: &str) -> anyhow::Result<()> {
         t.index_ms
     );
     println!(
-        "units {} | {} layers | {} fills, {} strokes ({} points, {} curve pieces) | {} sources",
+        "units {} | {} layers | {} fills, {} strokes ({} points, {} curve pieces), {} texts ({} glyphs, {} shapes) | {} sources",
         d.units,
         d.layers.len(),
         d.fills.len(),
         d.strokes.len(),
         d.strokes.points.len(),
         d.strokes.segs.len(),
+        d.texts.len(),
+        d.texts.glyphs.len(),
+        d.texts.outlines.len(),
         d.sources.len()
     );
     let r = |r: etk_drawing::Rect| format!("{:.1},{:.1} → {:.1},{:.1}", r.min[0], r.min[1], r.max[0], r.max[1]);
@@ -78,15 +81,14 @@ fn info(path: &str) -> anyhow::Result<()> {
     }
     for f in &rep.missing_fonts {
         let why = if f.unreadable.is_some() { "can't be read" } else { "not found" };
-        println!("font {}: {why}, {} texts in a stand-in font", f.name, f.texts);
+        let instead = f.stand_in.as_deref().unwrap_or("a stand-in font");
+        let texts = if f.texts == 1 { "text" } else { "texts" };
+        println!("font {}: {why}, {} {texts} in {instead}", f.name, f.texts);
     }
     if !rep.other_skipped.is_empty() {
         println!("other skipped: {:?}", rep.other_skipped);
     }
-    println!(
-        "not drawn yet: {} texts in TrueType fonts (stand-in font), {} images, {} rays/xlines",
-        rep.truetype_texts, rep.images, rep.infinite_lines
-    );
+    println!("not drawn yet: {} images, {} rays/xlines", rep.images, rep.infinite_lines);
     Ok(())
 }
 
@@ -119,6 +121,11 @@ fn render(args: &[String]) -> anyhow::Result<()> {
         "content" => d.content,
         "extents" => d.bounds,
         v if v.starts_with("cluster:") => d.clusters.get(v[8..].parse::<usize>()?).context("no such island")?.bounds,
+        v if v.starts_with("rect:") => {
+            let n: Vec<f64> = v[5..].split(',').map(str::parse).collect::<Result<_, _>>()?;
+            let [x0, y0, x1, y1] = n[..] else { bail!("rect:x0,y0,x1,y1") };
+            Rect::new([x0, y0], [x1, y1])
+        }
         other => bail!("unknown view {other}"),
     };
     let cam = Camera::fit(rect, w, h);

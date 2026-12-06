@@ -56,7 +56,7 @@ Loading still peaks at about 2.4 GB on D01 and D13, because the acadrust documen
 - **Open time** for the two 42–44 MB files is ~3.5 s (compile is single-threaded). Fixes: rkyv cache for re-open; parallel compile (upstream contribution to acadrust).
 - **Zoom extents is useless on some files** (stray objects or mixed scales). The viewer needs a "zoom to main content" that finds clusters, plus a list of clusters (sheets, plans) to jump between.
 - **Hatch fallbacks:** 3–884 hatches per file are drawn as stand-ins (e.g. 884 in D05). Check which hatch kinds fail; fix upstream or in our importer.
-- **Fonts:** ~~all text in these drawings is SHX~~ — wrong, most text is TrueType; see ADR-0003. Without the office's SHX files, acadrust draws its own stroke font, so Arabic SHX text shows as keyboard-mapped Latin. acadrust also can't read or draw real SHX files correctly; ADR-0003 covers how we find and draw them.
+- **Fonts:** ~~all text in these drawings is SHX~~ — wrong, most text is TrueType; see ADR-0003. Without the office's SHX files, acadrust draws its own stroke font, so Arabic SHX text shows as keyboard-mapped Latin. acadrust also can't read or draw real SHX files correctly; ADR-0003 covers how we find and draw them. acadrust doesn't draw TrueType text at all; ADR-0004 covers that.
 - **Missing references:** unresolved xrefs and images that point to other people's folders are skipped and should be listed to the user.
 
 ## Spatial index benchmark (build once / 200 viewport queries, 1/32 of extents each)

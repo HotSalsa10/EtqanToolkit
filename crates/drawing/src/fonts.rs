@@ -5,24 +5,34 @@
 //! So we find each SHX font ourselves, in the given folders and ignoring
 //! letter case as Windows does, redraw it in a form acadrust reads, and hand
 //! it over as bytes.
-//! Folders are never given to acadrust: it would also pick up TrueType files,
-//! which we don't draw yet, and that text would vanish.
+//! TrueType text we set ourselves ([`crate::text`]). acadrust 0.6.9 finds a
+//! TrueType font only as a file with the exact name a style gives, so we
+//! give it a folder holding a file under each of those names (ADR-0004).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use acadrust::CadDocument;
 use acadrust::entities::EntityType;
 
-/// An SHX font that text needs but that couldn't be used.
-#[derive(Clone, Debug, PartialEq, Eq)]
+use crate::faces::Finder;
+use crate::text::Typesetter;
+
+/// A font that text needs but that couldn't be used.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MissingFont {
-    /// The file name the drawing asks for: "xarb.shx".
+    /// The font the drawing asks for: "xarb.shx", "arial.ttf", "Montserrat".
     pub name: String,
     /// Texts drawn in a stand-in font because of it.
     pub texts: usize,
     /// Found here, but not in a format we can read.
     pub unreadable: Option<PathBuf>,
+    /// A TrueType (or other outline) font rather than SHX.
+    pub truetype: bool,
+    /// The font drawn instead, for TrueType: "Arial". `None` is acadrust's
+    /// simple stroke font.
+    pub stand_in: Option<String>,
 }
 
 pub(crate) struct Fonts {
@@ -30,8 +40,62 @@ pub(crate) struct Fonts {
     pub files: Vec<(String, Vec<u8>)>,
     /// Most texts first.
     pub missing: Vec<MissingFont>,
-    /// Texts whose style uses a TrueType (or PostScript) font.
-    pub truetype_texts: usize,
+    /// For acadrust: a file under each name a TrueType style asks for.
+    pub names: Option<NamesDir>,
+    /// The font each file in `names` stands for, by lower-case file name:
+    /// a font number in `typesetter`.
+    pub truetype: HashMap<String, usize>,
+    pub typesetter: Typesetter,
+}
+
+/// A folder of our own in the temporary folder, deleted when dropped.
+pub(crate) struct NamesDir(PathBuf);
+
+impl NamesDir {
+    fn new() -> Option<NamesDir> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("etk-font-names-{}-{n}", std::process::id()));
+        // Left over from a run that crashed with the same process id.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(NamesDir(dir))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Put `font` here as `name`: a link where the system allows, a copy
+    /// otherwise. acadrust reads it only for the widths of words that
+    /// follow a change of formatting in multi-line text.
+    fn place(&self, name: &str, font: &Path) -> bool {
+        let to = self.0.join(name);
+        if to.exists() {
+            return true;
+        }
+        #[cfg(unix)]
+        if std::os::unix::fs::symlink(font, &to).is_ok() {
+            return true;
+        }
+        std::fs::hard_link(font, &to).is_ok() || std::fs::copy(font, &to).is_ok()
+    }
+}
+
+impl Drop for NamesDir {
+    fn drop(&mut self) {
+        // Holds only the links and copies `place` made.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The file acadrust 0.6.9 looks for when a style asks for `name`: the name
+/// itself if it ends in .ttf, otherwise the name with .ttf added (it accepts
+/// no other extension). `None` if no file can have that name here.
+fn names_file(name: &str) -> Option<String> {
+    let base = Path::new(name).file_name()?.to_str()?;
+    let file = if base.to_ascii_lowercase().ends_with(".ttf") { base.to_string() } else { format!("{base}.ttf") };
+    (!file.starts_with('.')).then_some(file)
 }
 
 /// Subfolders searched below each font folder, so choosing
@@ -74,14 +138,20 @@ fn face(font_file: &str, true_type_font: &str) -> Face {
 /// Every .shx file in `dirs` and below, by lower-case name; the
 /// first folder that has a name wins.
 pub fn index(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
+    walk(dirs).0
+}
+
+/// The .shx files in `dirs` and below, as [`index`], and the TrueType ones.
+fn walk(dirs: &[PathBuf]) -> (HashMap<String, PathBuf>, Vec<PathBuf>) {
     let mut found = HashMap::new();
+    let mut outline = Vec::new();
     let mut visited = 0;
     for dir in dirs {
         let mut stack = vec![(dir.clone(), 0)];
         while let Some((dir, depth)) = stack.pop() {
             visited += 1;
             if visited > FOLDERS_MAX {
-                return found;
+                return (found, outline);
             }
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             let mut subdirs = Vec::new();
@@ -97,6 +167,8 @@ pub fn index(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
                 let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
                 if name.ends_with(".shx") {
                     found.entry(name).or_insert(path);
+                } else if [".ttf", ".otf", ".ttc"].iter().any(|ext| name.ends_with(ext)) {
+                    outline.push(path);
                 }
             }
             // Visit subfolders in name order, the first one first.
@@ -104,15 +176,19 @@ pub fn index(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
             stack.extend(subdirs.into_iter().rev().map(|d| (d, depth + 1)));
         }
     }
-    found
+    (found, outline)
 }
 
 /// The names of `missing` fonts that `dir` has.
 pub fn found_in(dir: &Path, missing: &[MissingFont]) -> Vec<String> {
-    let found = index(&[dir.to_path_buf()]);
+    let (shx, outline) = walk(&[dir.to_path_buf()]);
+    let local = if missing.iter().any(|m| m.truetype) { Some(Finder::local_only(&outline)) } else { None };
     missing
         .iter()
-        .filter(|m| candidates(&m.name).iter().any(|c| found.contains_key(&c.to_ascii_lowercase())))
+        .filter(|m| match &local {
+            Some(local) if m.truetype => local.has(&m.name),
+            _ => candidates(&m.name).iter().any(|c| shx.contains_key(&c.to_ascii_lowercase())),
+        })
         .map(|m| m.name.clone())
         .collect()
 }
@@ -142,8 +218,14 @@ fn texts_per_style(doc: &CadDocument) -> HashMap<String, usize> {
 
 pub(crate) fn resolve(doc: &CadDocument, dirs: &[PathBuf]) -> Fonts {
     let texts = texts_per_style(doc);
-    let on_disk = index(dirs);
-    let mut fonts = Fonts { files: Vec::new(), missing: Vec::new(), truetype_texts: 0 };
+    let (on_disk, outline) = walk(dirs);
+    let mut fonts = Fonts {
+        files: Vec::new(),
+        missing: Vec::new(),
+        names: None,
+        truetype: HashMap::new(),
+        typesetter: Typesetter::new(Finder::new(&outline)),
+    };
     // Per font file (lower case): what became of it, and its texts.
     let mut missing: BTreeMap<String, MissingFont> = BTreeMap::new();
     let mut loaded: HashMap<String, Option<Vec<u8>>> = HashMap::new();
@@ -154,7 +236,7 @@ pub(crate) fn resolve(doc: &CadDocument, dirs: &[PathBuf]) -> Fonts {
         let names = match face(&style.font_file, &style.true_type_font) {
             Face::Shx(names) => names,
             Face::TrueType => {
-                fonts.truetype_texts += n;
+                truetype(&mut fonts, &mut missing, &style.font_file, &style.true_type_font, n);
                 continue;
             }
             Face::None => continue,
@@ -175,17 +257,67 @@ pub(crate) fn resolve(doc: &CadDocument, dirs: &[PathBuf]) -> Fonts {
             None if n > 0 => {
                 let entry = missing.entry(names[0].to_ascii_lowercase()).or_insert_with(|| MissingFont {
                     name: names[0].clone(),
-                    texts: 0,
                     unreadable: path.cloned(),
+                    ..Default::default()
                 });
                 entry.texts += n;
             }
             None => {}
         }
     }
-    fonts.missing = missing.into_values().collect();
+    // A font no text uses changes nothing the user can see.
+    fonts.missing = missing.into_values().filter(|m| m.texts > 0).collect();
     fonts.missing.sort_by(|a, b| b.texts.cmp(&a.texts).then_with(|| a.name.cmp(&b.name)));
     fonts
+}
+
+/// Find the TrueType font of a style that names `file` and `family`, or a
+/// stand-in, and put it where acadrust will look.
+fn truetype(fonts: &mut Fonts, missing: &mut BTreeMap<String, MissingFont>, file: &str, family: &str, n: usize) {
+    let (file, family) = (file.trim(), family.trim());
+    // acadrust looks for the file first, then the family.
+    let asked = if file.is_empty() { family } else { file };
+    let Some(name) = names_file(asked) else { return };
+    let key = name.to_ascii_lowercase();
+    // Another style asks for the same font.
+    if fonts.truetype.contains_key(&key) || missing.contains_key(&key) {
+        if let Some(m) = missing.get_mut(&key) {
+            m.texts += n;
+        }
+        return;
+    }
+    let ts = &mut fonts.typesetter;
+    let found = ts.finder().find(file, family);
+    let (font, path) = match found.as_ref().and_then(|face| Some((ts.font(face)?, face.path.clone()))) {
+        Some(ok) => ok,
+        None => {
+            let stand_in = ts.finder().stand_in();
+            let font = stand_in.as_ref().and_then(|face| Some((ts.font(face)?, face.path.clone())));
+            // Named after the file, as the drawing gives it, or the family.
+            let shown = file.rsplit(['\\', '/']).next().filter(|f| !f.is_empty()).unwrap_or(family);
+            missing.insert(
+                key.clone(),
+                MissingFont {
+                    name: shown.to_string(),
+                    texts: n,
+                    unreadable: found.map(|f| f.path),
+                    truetype: true,
+                    stand_in: font.as_ref().and(stand_in.map(|f| f.family)),
+                },
+            );
+            // Nothing at all to draw with: acadrust's stroke font stays.
+            let Some(font) = font else { return };
+            font
+        }
+    };
+    if fonts.names.is_none() {
+        fonts.names = NamesDir::new();
+    }
+    if let Some(names) = &fonts.names
+        && names.place(&name, &path)
+    {
+        fonts.truetype.insert(key, font);
+    }
 }
 
 /// A font file's bytes in a layout acadrust reads, or `None` if it isn't a
@@ -213,6 +345,15 @@ mod tests {
     }
 
     #[test]
+    fn truetype_names_become_the_files_acadrust_looks_for() {
+        assert_eq!(names_file("arial.ttf").as_deref(), Some("arial.ttf"));
+        assert_eq!(names_file("ARIALN.TTF").as_deref(), Some("ARIALN.TTF"));
+        assert_eq!(names_file("Sakkal Majalla").as_deref(), Some("Sakkal Majalla.ttf"));
+        assert_eq!(names_file("font.otf").as_deref(), Some("font.otf.ttf"), "it takes .ttf only");
+        assert_eq!(names_file(""), None);
+    }
+
+    #[test]
     fn fonts_are_found_in_subfolders_whatever_their_case() {
         let root = std::env::temp_dir().join(format!("etk-fonts-{}", std::process::id()));
         let fonts = root.join("AutoCAD 2024").join("Fonts");
@@ -220,7 +361,7 @@ mod tests {
         std::fs::write(fonts.join("XARB.SHX"), b"not read here").unwrap();
         let found = index(std::slice::from_ref(&root));
         assert_eq!(found.get("xarb.shx"), Some(&fonts.join("XARB.SHX")));
-        let missing = |name: &str| MissingFont { name: name.into(), texts: 1, unreadable: None };
+        let missing = |name: &str| MissingFont { name: name.into(), texts: 1, ..Default::default() };
         assert_eq!(found_in(&root, &[missing("xarb.shx"), missing("jadid.shx")]), vec!["xarb.shx".to_string()]);
         std::fs::remove_dir_all(&root).unwrap();
     }

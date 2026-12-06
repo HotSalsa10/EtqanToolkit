@@ -2,12 +2,15 @@
 //!
 //! acadrust reads the file and compiles a display list (layer colours,
 //! linetypes, block inserts, hatch patterns and SHX text already resolved).
-//! We copy that list into flat arrays, index it, and drop acadrust's much
-//! larger document. See `docs/decisions/0001-dwg-reading-and-rendering.md`.
+//! We copy that list into flat arrays, set TrueType text ourselves, index it,
+//! and drop acadrust's much larger document. See
+//! `docs/decisions/0001-dwg-reading-and-rendering.md`.
 
 mod clusters;
+mod faces;
 pub mod fonts;
 mod shx;
+mod text;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -15,14 +18,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use acadrust::render::{CompileOptions, Curve, DrawPath, compile};
+use acadrust::render::{CompileOptions, Curve, DrawPath, EntityRef, compile};
 use acadrust::types::Vector3;
-use acadrust::{DwgReadOptions, DwgReader};
+use acadrust::{CadDocument, DwgReadOptions, DwgReader};
 use geo_index::rtree::sort::HilbertSort;
 use geo_index::rtree::{RTree, RTreeBuilder};
 
 pub use clusters::Cluster;
 pub use fonts::MissingFont;
+pub use text::{Glyph, Outline, Verb};
 
 /// Axis-aligned rectangle in drawing units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,9 +88,9 @@ pub type Progress = Arc<dyn Fn(Stage, f32) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct LoadOptions {
-    /// Folders searched, with their subfolders, for the SHX fonts text
-    /// uses; for example AutoCAD's Fonts folder. The first one that has a
-    /// font wins.
+    /// Folders searched, with their subfolders, for the fonts text uses;
+    /// for example AutoCAD's Fonts folder. The first one that has a font
+    /// wins; TrueType fonts installed on this PC come after them.
     pub font_dirs: Vec<PathBuf>,
     pub progress: Option<Progress>,
     /// Set to stop loading. Checked between stages, so a stop takes effect
@@ -242,6 +246,51 @@ impl Fills {
     }
 }
 
+/// Texts in TrueType fonts, as glyph outlines.
+#[derive(Default)]
+pub struct Texts {
+    pub layer: Vec<u16>,
+    pub rgba: Vec<[u8; 4]>,
+    pub aci7: Vec<bool>,
+    pub source: Vec<u32>,
+    /// Maps the em units of text `i`'s glyphs to drawing units, see [`to_drawing`].
+    pub xf: Vec<[f64; 6]>,
+    /// `glyphs[glyph_off[i]..glyph_off[i + 1]]` are the glyphs of text `i`.
+    pub glyph_off: Vec<u32>,
+    pub glyphs: Vec<Glyph>,
+    /// Shared by every glyph that uses them.
+    pub outlines: Vec<Outline>,
+}
+
+impl Texts {
+    fn shrink_to_fit(&mut self) {
+        self.layer.shrink_to_fit();
+        self.rgba.shrink_to_fit();
+        self.aci7.shrink_to_fit();
+        self.source.shrink_to_fit();
+        self.xf.shrink_to_fit();
+        self.glyph_off.shrink_to_fit();
+        self.glyphs.shrink_to_fit();
+        self.outlines.shrink_to_fit();
+    }
+
+    pub fn len(&self) -> usize {
+        self.layer.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.layer.is_empty()
+    }
+    pub fn glyphs(&self, i: usize) -> &[Glyph] {
+        &self.glyphs[self.glyph_off[i] as usize..self.glyph_off[i + 1] as usize]
+    }
+}
+
+/// A point in em units of a text to drawing units, with that text's
+/// `[a, b, c, d, e, f]`: x' = a·x + c·y + e, y' = b·x + d·y + f.
+pub fn to_drawing(xf: &[f64; 6], p: [f64; 2]) -> [f64; 2] {
+    [xf[0] * p[0] + xf[2] * p[1] + xf[4], xf[1] * p[0] + xf[3] * p[1] + xf[5]]
+}
+
 /// What could not be shown, so the user can be told plainly.
 #[derive(Default, Debug, Clone)]
 pub struct Report {
@@ -249,13 +298,10 @@ pub struct Report {
     pub stand_ins: Vec<(String, usize)>,
     pub missing_xrefs: usize,
     pub missing_images: Vec<String>,
-    /// SHX fonts text needs that weren't found or can't be read, most texts first.
+    /// Fonts text needs that weren't found or can't be read, most texts first.
     pub missing_fonts: Vec<MissingFont>,
     /// Other skipped entities as ("Kind: reason", count).
     pub other_skipped: Vec<(String, usize)>,
-    /// Texts in TrueType fonts, drawn in a stand-in font until TrueType
-    /// drawing lands; Arabic in them doesn't show.
-    pub truetype_texts: usize,
     /// Raster images are not drawn yet.
     pub images: usize,
     /// Rays and construction lines are not drawn yet.
@@ -278,8 +324,8 @@ impl Timings {
 
 /// A loaded drawing, ready to draw.
 ///
-/// Items are numbered fills first, then strokes, so drawing items in
-/// ascending order puts lines on top of solid fills.
+/// Items are numbered fills first, then strokes, then texts, so drawing
+/// items in ascending order puts lines on top of solid fills and text on top.
 pub struct Drawing {
     pub path: PathBuf,
     /// `$INSUNITS`: 0 unitless, 1 inches, 4 millimetres, 5 centimetres, 6 metres.
@@ -287,6 +333,7 @@ pub struct Drawing {
     pub layers: Vec<Layer>,
     pub fills: Fills,
     pub strokes: Strokes,
+    pub texts: Texts,
     pub sources: Vec<Source>,
     pub insert_paths: Vec<u64>,
     /// Largest side of each item's box in drawing units, used to draw
@@ -313,6 +360,10 @@ impl Drawing {
     /// Item id of stroke `i`.
     pub fn stroke_item(&self, i: usize) -> usize {
         self.fills.len() + i
+    }
+    /// Item id of text `i`.
+    pub fn text_item(&self, i: usize) -> usize {
+        self.fills.len() + self.strokes.len() + i
     }
     /// The view to show when the drawing opens: the saved view if there is
     /// one, otherwise the main content.
@@ -342,6 +393,7 @@ impl Drawing {
             layers,
             fills: Fills::default(),
             strokes: Strokes::default(),
+            texts: Texts::default(),
             sources: Vec::new(),
             insert_paths: Vec::new(),
             item_size: Vec::new(),
@@ -417,6 +469,18 @@ fn source_id(r: &acadrust::render::EntityRef, sources: &mut Vec<Source>, insert_
     (sources.len() - 1) as u32
 }
 
+/// The layer an entity is drawn on: its own, or for one on layer 0 in a
+/// block, the layer of the insert that holds it (as acadrust's strokes).
+fn drawn_layer(doc: &CadDocument, source: &EntityRef) -> String {
+    let layer = |h| doc.get_entity(h).map(|e| e.common().layer.clone()).unwrap_or_default();
+    let on_zero = |l: &str| l.is_empty() || l == "0";
+    let own = layer(source.handle);
+    if !on_zero(&own) {
+        return own;
+    }
+    source.insert_path.iter().rev().map(|h| layer(*h)).find(|l| !on_zero(l)).unwrap_or_else(|| "0".to_string())
+}
+
 /// Open a DWG file.
 pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawing> {
     let path = path.as_ref();
@@ -488,9 +552,17 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     check_cancel()?;
     report_progress(Stage::Compiling, 0.0);
     let t = Instant::now();
-    let fonts = fonts::resolve(&doc, &opts.font_dirs);
-    let compile_opts = CompileOptions { font_files: fonts.files, ..Default::default() };
+    text::unescape_all(&mut doc);
+    let fonts::Fonts { files, missing: missing_fonts, names, truetype, mut typesetter } =
+        fonts::resolve(&doc, &opts.font_dirs);
+    let compile_opts = CompileOptions {
+        font_files: files,
+        font_dirs: names.iter().map(|n| n.path().to_path_buf()).collect(),
+        ..Default::default()
+    };
     let scene = compile(&doc, &compile_opts);
+    drop(names);
+    let text_layers: Vec<String> = scene.glyphs.iter().map(|g| drawn_layer(&doc, &g.source)).collect();
     let compile_ms = ms(t);
     drop(doc);
     check_cancel()?;
@@ -629,14 +701,56 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
         push_box(r, &mut boxes, &mut item_size);
     }
 
+    // Texts in TrueType fonts, set by us (acadrust gives only where they go).
+    let mut texts = Texts::default();
+    texts.glyph_off.push(0);
+    let mut unset = 0usize;
+    for (run, layer) in scene.glyphs.iter().zip(&text_layers) {
+        let font = run.font_path.file_name().and_then(|n| truetype.get(&n.to_string_lossy().to_ascii_lowercase()));
+        let Some(&font) = font else {
+            unset += 1;
+            continue;
+        };
+        let line = typesetter.line(font, &text::plain(&run.text));
+        let at = text::Run {
+            anchor: xy(run.anchor),
+            axis_x: xy(run.axis_x),
+            axis_y: xy(run.axis_y),
+            height: run.height,
+            width_factor: run.width_factor,
+            horizontal: run.horizontal,
+            vertical: run.vertical,
+            oblique: run.oblique,
+            backward: run.backward,
+            upside_down: run.upside_down,
+        };
+        let Some(xf) = text::place(&at, &line).filter(|_| !line.glyphs.is_empty()) else { continue };
+        let mut r = Rect::EMPTY;
+        for g in &line.glyphs {
+            let [x0, y0, x1, y1] = typesetter.outlines[g.outline as usize].bounds.map(f64::from);
+            let [ax, ay] = g.at.map(f64::from);
+            for p in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
+                r.include(to_drawing(&xf, [p[0] + ax, p[1] + ay]));
+            }
+        }
+        if r.is_empty() || !finite(r.min) || !finite(r.max) {
+            continue;
+        }
+        let li = layer_of(layer, &mut layers);
+        layers[li as usize].items += 1;
+        texts.layer.push(li);
+        texts.rgba.push(rgba(run.rgb, run.opacity));
+        texts.aci7.push(run.aci7);
+        texts.source.push(source_id(&run.source, &mut sources, &mut insert_paths));
+        texts.xf.push(xf);
+        texts.glyphs.extend_from_slice(&line.glyphs);
+        texts.glyph_off.push(texts.glyphs.len() as u32);
+        push_box(r, &mut boxes, &mut item_size);
+    }
+    texts.outlines = std::mem::take(&mut typesetter.outlines);
+
     // 4. Report what could not be shown.
-    let mut report = Report {
-        infinite_lines,
-        missing_fonts: fonts.missing,
-        truetype_texts: fonts.truetype_texts,
-        images: scene.pictures.len(),
-        ..Default::default()
-    };
+    let mut report = Report { infinite_lines, missing_fonts, images: scene.pictures.len(), ..Default::default() };
     let mut stand_ins: BTreeMap<String, usize> = BTreeMap::new();
     for f in &scene.fallbacks {
         *stand_ins.entry(f.kind.clone()).or_default() += 1;
@@ -655,6 +769,9 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
         } else {
             *other.entry(format!("{}: {}", s.kind, reason)).or_default() += 1;
         }
+    }
+    if unset > 0 {
+        other.insert("Text: its TrueType font can't be read".to_string(), unset);
     }
     report.other_skipped = other.into_iter().collect();
     drop(scene);
@@ -682,6 +799,7 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     // Growth left up to half of each big buffer unused (D01: 110 MB of points).
     strokes.shrink_to_fit();
     fills.shrink_to_fit();
+    texts.shrink_to_fit();
     sources.shrink_to_fit();
     insert_paths.shrink_to_fit();
     item_size.shrink_to_fit();
@@ -691,6 +809,7 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
         layers,
         fills,
         strokes,
+        texts,
         sources,
         insert_paths,
         item_size,

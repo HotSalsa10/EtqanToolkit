@@ -4,7 +4,7 @@
 //! panning reuses every tile already drawn and only new edges are rendered.
 //! Tiles are independent, so they render in parallel.
 
-use etk_drawing::{Drawing, Rect, Seg, flags};
+use etk_drawing::{Drawing, Rect, Seg, Verb, flags, to_drawing};
 use geo_index::rtree::RTreeIndex;
 use rayon::prelude::*;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
@@ -179,15 +179,20 @@ pub fn render_tile(d: &Drawing, key: TileKey, visible: &[bool], style: &CanvasSt
     let mut paint = Paint { anti_alias: true, ..Default::default() };
     let stroke = tiny_skia::Stroke { width: if style.hairline { 0.0 } else { 1.0 }, ..Default::default() };
     let nf = d.fills.len();
+    // Texts come after strokes.
+    let nt = nf + d.strokes.len();
 
     for id in hits {
         let id = id as usize;
         let (layer, mut rgba, aci7, fl) = if id < nf {
             (d.fills.layer[id], d.fills.rgba[id], d.fills.aci7[id], 0u8)
-        } else {
+        } else if id < nt {
             let i = id - nf;
             let fl = d.strokes.flags[i];
             (d.strokes.layer[i], d.strokes.rgba[i], fl & flags::ACI7 != 0, fl)
+        } else {
+            let i = id - nt;
+            (d.texts.layer[i], d.texts.rgba[i], d.texts.aci7[i], 0u8)
         };
         if !visible.get(layer as usize).copied().unwrap_or(true) {
             continue;
@@ -202,9 +207,17 @@ pub fn render_tile(d: &Drawing, key: TileKey, visible: &[bool], style: &CanvasSt
 
         // Smaller than a pixel: write one pixel instead of calling the rasteriser.
         if (d.item_size[id] as f64) * s < 1.0 {
-            let p = if id < nf { d.fills.tris(id).first() } else { d.strokes.points(id - nf).first() };
+            let p = if id < nf {
+                d.fills.tris(id).first().copied()
+            } else if id < nt {
+                d.strokes.points(id - nf).first().copied()
+            } else {
+                // The start of the text's baseline.
+                let xf = &d.texts.xf[id - nt];
+                Some([xf[4], xf[5]])
+            };
             if let Some(p) = p {
-                let (x, y) = to_px(*p);
+                let (x, y) = to_px(p);
                 if x >= 0.0 && y >= 0.0 && x < TILE as f32 && y < TILE as f32 && rgba[3] == 255 {
                     let o = ((y as u32 * TILE + x as u32) * 4) as usize;
                     pm.data_mut()[o..o + 4].copy_from_slice(&[rgba[0], rgba[1], rgba[2], 255]);
@@ -214,6 +227,44 @@ pub fn render_tile(d: &Drawing, key: TileKey, visible: &[bool], style: &CanvasSt
         }
 
         let mut pb = PathBuilder::new();
+        if id >= nt {
+            let i = id - nt;
+            let xf = &d.texts.xf[i];
+            for g in d.texts.glyphs(i) {
+                let o = &d.texts.outlines[g.outline as usize];
+                let at = |k: usize| {
+                    let p = o.points[k];
+                    to_px(to_drawing(xf, [f64::from(p[0]) + f64::from(g.at[0]), f64::from(p[1]) + f64::from(g.at[1])]))
+                };
+                let mut k = 0;
+                for verb in &o.verbs {
+                    match verb {
+                        Verb::Move => pb.move_to(at(k).0, at(k).1),
+                        Verb::Line => pb.line_to(at(k).0, at(k).1),
+                        Verb::Quad => {
+                            let (c, e) = (at(k), at(k + 1));
+                            pb.quad_to(c.0, c.1, e.0, e.1);
+                        }
+                        Verb::Cubic => {
+                            let (c1, c2, e) = (at(k), at(k + 1), at(k + 2));
+                            pb.cubic_to(c1.0, c1.1, c2.0, c2.1, e.0, e.1);
+                        }
+                        Verb::Close => pb.close(),
+                    }
+                    k += match verb {
+                        Verb::Move | Verb::Line => 1,
+                        Verb::Quad => 2,
+                        Verb::Cubic => 3,
+                        Verb::Close => 0,
+                    };
+                }
+            }
+            // TrueType contours wind both ways: holes are the non-zero rule's.
+            if let Some(path) = pb.finish() {
+                pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            continue;
+        }
         if id < nf {
             for tri in d.fills.tris(id).chunks_exact(3) {
                 let (a, mut b, mut c) = (to_px(tri[0]), to_px(tri[1]), to_px(tri[2]));

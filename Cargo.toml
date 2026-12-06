@@ -25,6 +25,11 @@ rayon = "1"
 png = "0.18"
 anyhow = "1"
 cadkit = "0.5"
+# TrueType text: the versions GPUI already builds, so nothing new to compile.
+harfrust = "0.12"
+skrifa = "0.44"
+unicode-bidi = "0.3.18"
+fontdb = "0.24"
 
 # acadrust's compile step is ~20x slower unoptimised; keep dependencies fast in dev builds.
 [profile.dev.package."*"]

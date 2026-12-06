@@ -37,7 +37,8 @@ fn every_sample_opens_with_geometry_layers_and_a_usable_view() {
         assert!(!d.content.is_empty(), "{name}: empty content box");
         let v = d.initial_view();
         assert!(v.intersects(&d.bounds), "{name}: initial view misses the drawing");
-        assert_eq!(d.item_size.len(), d.fills.len() + d.strokes.len(), "{name}: item tables out of step");
+        let items = d.fills.len() + d.strokes.len() + d.texts.len();
+        assert_eq!(d.item_size.len(), items, "{name}: item tables out of step");
         let per_layer: u32 = d.layers.iter().map(|l| l.items).sum();
         assert_eq!(per_layer as usize, d.item_count(), "{name}: layer item counts don't add up");
         eprintln!("{name}: {} items, {} layers, open {:.0} ms", d.item_count(), d.layers.len(), d.timings.total_ms());
