@@ -1,0 +1,15 @@
+[package]
+name = "etk-drawing"
+description = "Load a DWG into a compact model the viewport can draw fast"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+acadrust.workspace = true
+geo-index.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+cadkit.workspace = true
+acadrust.workspace = true

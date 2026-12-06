@@ -1,0 +1,12 @@
+[package]
+name = "etk-viewport"
+description = "Draw a Drawing into 256-pixel tiles"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+etk-drawing.workspace = true
+geo-index.workspace = true
+tiny-skia.workspace = true
+rayon.workspace = true

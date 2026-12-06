@@ -1,0 +1,132 @@
+//! `etk`: test the engine on real drawings from the command line.
+//!
+//! ```text
+//! etk info <file.dwg>
+//! etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N] [--size 1920x1080] [--light] [--wide-lines] [--repeat N]
+//! ```
+
+use std::time::Instant;
+
+use anyhow::{Context, bail};
+use etk_drawing::{Drawing, LoadOptions, load};
+use etk_viewport::{Camera, CanvasStyle, file_visibility, render_view};
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("info") => info(args.get(1).context("usage: etk info <file.dwg>")?),
+        Some("render") => render(&args[1..]),
+        _ => {
+            eprintln!("usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N] [--size WxH] [--light] [--wide-lines] [--repeat N]");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn open(path: &str) -> anyhow::Result<Drawing> {
+    load(path, &LoadOptions::default()).with_context(|| format!("could not open {path}"))
+}
+
+fn info(path: &str) -> anyhow::Result<()> {
+    let d = open(path)?;
+    let t = d.timings;
+    println!("{}", d.path.display());
+    println!(
+        "open {:.0} ms (read {:.0}, compile {:.0}, build {:.0}, index {:.0})",
+        t.total_ms(),
+        t.read_ms,
+        t.compile_ms,
+        t.build_ms,
+        t.index_ms
+    );
+    println!(
+        "units {} | {} layers | {} fills, {} strokes ({} points, {} curve pieces) | {} sources",
+        d.units,
+        d.layers.len(),
+        d.fills.len(),
+        d.strokes.len(),
+        d.strokes.points.len(),
+        d.strokes.segs.len(),
+        d.sources.len()
+    );
+    let r = |r: etk_drawing::Rect| format!("{:.1},{:.1} → {:.1},{:.1}", r.min[0], r.min[1], r.max[0], r.max[1]);
+    println!("bounds  {}", r(d.bounds));
+    println!("content {}", r(d.content));
+    match d.saved_view {
+        Some(v) => println!("saved view {}", r(v)),
+        None => println!("saved view: none usable"),
+    }
+    println!("islands: {}", d.clusters.len());
+    for (i, c) in d.clusters.iter().take(6).enumerate() {
+        println!("  {i}: {} items, {}", c.items, r(c.bounds));
+    }
+    let hidden = d.layers.iter().filter(|l| !l.visible_in_file()).count();
+    println!("layers hidden in file: {hidden}");
+    let rep = &d.report;
+    if !rep.stand_ins.is_empty() {
+        println!("drawn as stand-ins: {:?}", rep.stand_ins);
+    }
+    if rep.missing_xrefs > 0 {
+        println!("missing xrefs: {}", rep.missing_xrefs);
+    }
+    if !rep.missing_images.is_empty() {
+        println!("missing images: {}", rep.missing_images.len());
+    }
+    if !rep.missing_fonts.is_empty() {
+        println!("missing fonts: {:?}", rep.missing_fonts);
+    }
+    if !rep.other_skipped.is_empty() {
+        println!("other skipped: {:?}", rep.other_skipped);
+    }
+    println!("not drawn yet: {} TrueType text runs, {} images, {} rays/xlines", rep.ttf_text_runs, rep.images, rep.infinite_lines);
+    Ok(())
+}
+
+fn render(args: &[String]) -> anyhow::Result<()> {
+    let (Some(input), Some(output)) = (args.first(), args.get(1)) else {
+        bail!("usage: etk render <file.dwg> <out.png> [options]");
+    };
+    let mut view = "saved".to_string();
+    let (mut w, mut h) = (1920u32, 1080u32);
+    let mut style = CanvasStyle::DARK;
+    let mut repeat = 1usize;
+    let mut it = args[2..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--view" => view = it.next().context("--view needs a value")?.clone(),
+            "--size" => {
+                let v = it.next().context("--size needs WxH")?;
+                let (a, b) = v.split_once('x').context("--size needs WxH")?;
+                (w, h) = (a.parse()?, b.parse()?);
+            }
+            "--light" => style = CanvasStyle::LIGHT,
+            "--wide-lines" => style.hairline = false,
+            "--repeat" => repeat = it.next().context("--repeat needs N")?.parse()?,
+            other => bail!("unknown option {other}"),
+        }
+    }
+    let d = open(input)?;
+    let rect = match view.as_str() {
+        "saved" => d.initial_view(),
+        "content" => d.content,
+        "extents" => d.bounds,
+        v if v.starts_with("cluster:") => d.clusters.get(v[8..].parse::<usize>()?).context("no such island")?.bounds,
+        other => bail!("unknown view {other}"),
+    };
+    let cam = Camera::fit(rect, w, h);
+    let visible = file_visibility(&d);
+    let mut best = f64::MAX;
+    let mut img = Vec::new();
+    for _ in 0..repeat.max(1) {
+        let t = Instant::now();
+        img = render_view(&d, &cam, &visible, &style);
+        best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!("open {:.0} ms | render {}x{} ({view}) {:.1} ms (best of {repeat})", d.timings.total_ms(), w, h, best);
+    let file = std::fs::File::create(output).with_context(|| format!("could not write {output}"))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(&img)?;
+    Ok(())
+}

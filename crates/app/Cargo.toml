@@ -1,0 +1,16 @@
+[package]
+name = "etk-app"
+description = "The desktop app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "eng-toolkit"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.12"
+etk-drawing.workspace = true
+etk-viewport.workspace = true
+anyhow.workspace = true

@@ -1,0 +1,401 @@
+# Design spec
+
+Status: binding, v1, reviewed 6 Dec 2026. Applies to every UI change in this repo, by people and AI agents.
+Sources: four private research notes on desktop usability, CAD take-off UX, visual design and anti-slop craft (kept outside the repo), gpui-kit's design guide (`gpui-kit-design-guides`) and [ADR-0001](decisions/0001-dwg-reading-and-rendering.md).
+
+## 1. How to use this file
+
+- Read it before any UI change; finish with the review checklist (§12) and keep its screenshots with the change (commit message or review note). A rule changes only by editing this file in the same PR, with the reason. Code that disagrees with it is a bug.
+- AI agents also load gpui-kit's design guide. Before writing code, state the primary task, state owner, component composition and keyboard path. Never infer a GPUI API from React/shadcn examples. [gpui-kit]
+- When sources conflict, the higher level wins:
+  1. Platform and AutoCAD conventions users rely on (muscle memory), and correctness: accessibility floor, data safety, honest numbers.
+  2. gpui-kit's design guide.
+  3. General craft: NN/g, Zed, Fluent/Win32 display guidance, anti-slop catalogues.
+  4. Taste.
+- Tags: [source] ends each rule. [research inference] = an inference already in the notes; [proposal] = a decision first made here; [computed] = calculated from the notes' values. "(test)" = check in a real window before relying on it. "to verify" = a fact our research does not contain. Pixel values are rendered sizes at interface size 14 and 100% Windows scaling; code uses tokens and rem helpers, not these literals (§4.3).
+
+## 2. Product principles
+
+1. **The drawing is the hero.** The canvas gets all spare space; chrome stays neutral so layer colours and room fills carry the colour. Distinctiveness is spent once, on the plan↔quantities link (M1). [gpui-kit; Impeccable; research inference]
+2. **AutoCAD muscle memory wins.** Mouse, selection, layer and Esc behaviour match AutoCAD; a reversed gesture is wrong on every use. [Autodesk; NN/g Jakob's law]
+3. **Every number traces to geometry.** Any quantity can show its source on the plan; any room on the plan finds its row. [Bluebeam; Excel trace; research inference]
+4. **Automation proposes, the engineer confirms.** Detected results are suggestions until confirmed; unclear cases are flagged, never guessed. [HAX G2, G9, G10; OpenTakeoff]
+5. **Never lose work; never touch the DWG.** Source drawings are read-only; our own state saves continuously and survives a crash. [PlanSwift reviews; VS Code; Zed]
+6. **Instant, honest feedback.** Every input reacts within 100 ms; pan and zoom never wait for rendering; progress never lies. [NN/g; Zed; MS Win32]
+7. **Say what is missing.** Missing fonts, xrefs, images, stand-in hatches and unreadable text are listed, never silently substituted. [ADR-0001; Autodesk]
+
+## 3. Anti-slop rules
+
+| Don't | Do instead | Source |
+|---|---|---|
+| Ship gpui-kit's default theme (shadcn look: neutral-950 background, white "primary" button, Tailwind palette, 16 px text) | Own theme JSON with every key set from §4.2; no Tailwind colour names | [research inference; gpui-kit] |
+| "Engineering costume": near-black with one acid-green or amber accent, monospace labels, blueprint grid behind panels, terminal or instrument chrome | Neutral blue-grey chrome taken from the AutoCAD canvas; a grid only on the canvas, and only if it is real | [Anthropic; Impeccable] |
+| Second-order tells: tracked ALL-CAPS headers, "A · B · C" meta strings, "WORD — fragment" labels, 01/02/03 numbering, "→" on buttons, one coloured word in a heading | Sentence case, plain labels, separate status segments | [Anthropic; Hallmark] |
+| Home dashboard, stat tiles, big-number cards, sparklines, progress rings | Open on the work (empty state or last drawing); counts as plain text in the status bar or panel headers | [Anthropic; Impeccable; OpenAI] |
+| Gradients (gpui-kit tokens accept them), glow, glass, blur, orbs, purple or indigo | Flat token colours | [Anthropic; OpenAI; Hallmark] |
+| Identical rounded cards, cards in cards, a shadow on every panel, a coloured side bar marking selection | Flush docked regions, background steps, one hairline per seam; selection on the item's own surface | [gpui-kit; Impeccable] |
+| Emoji, Unicode glyphs or mixed sets as icons; sparkles, "AI", magic-wand or robot icons | Lucide only (§4.4); name the function: "Detect rooms", "Suggested" | [gpui-kit; NN/g sparkles] |
+| Chirpy, vague or prompt-leaking copy ("Seamless", "Let's get started", "Oops!", text describing the UI); invented, demo or lorem numbers | §9; real office drawings and real quantities with units | [f42gh; HN tells; OpenAI; Hallmark] |
+| Fade-up panels, count-up numbers, hover lift, animated pan or zoom | No motion on frequent or keyboard actions; 150–250 ms elsewhere; honour reduced motion | [Emil; Impeccable; gpui-kit] |
+| "Generic quiet": grey on grey, one weight, nothing decided | Colour where it does work: drawing data, room types, selection, status | [Impeccable] |
+
+Web advice that does **not** apply here:
+
+| Web advice | Here | Why |
+|---|---|---|
+| "Avoid Inter/system fonts; pick a distinctive face" | Platform UI font, one family | A branding rule; product UI follows the platform [MS Fluent; gpui-kit] |
+| "One orchestrated page-load animation" | None; the app opens into the task | [Impeccable operate] |
+| "Start with lots of whitespace" | Density by task; compact tables | [gpui-kit; MS compact sizing] |
+| "Lucide is worn; avoid it" | Lucide, used consistently | gpui-kit ships it; one family matters more [research inference] |
+| "Card radius 12–16 px", "Title Case buttons" | 4 / 8 / 0 px radii; sentence case | [MS Fluent; OpenAI] |
+| "Limit dark slate/blue-grey palettes" (OpenAI) | Kept | The canvas colour is AutoCAD's default, a convention, not a mood [Autodesk] |
+
+## 4. Visual system
+
+### 4.1 Typography
+
+**UI font: the platform font.** Windows: Segoe UI Variable, falling back to Segoe UI (also Windows' Arabic UI font). Linux dev builds bundle Selawik, which Microsoft publishes as metric-compatible with Segoe UI, so dev screenshots keep Windows line breaks and truncation. [MS Fluent; gpui-kit]
+- Not Inter: JetBrains, Blender and Linear bundle it so every OS renders alike, but our users are on Windows only, and both higher-ranked sources (Microsoft, gpui-kit) say platform font. Inter is also generic-SaaS default type, and Blender saw small-size blur. [research]
+- Plan B, if Segoe UI Variable fails its tests: bundle Inter 4.x (OFL) with `tnum`.
+- Conflict: the research report preferred bundling Inter (or IBM Plex Sans) for identical rendering everywhere. Decision: platform font, because our users are Windows-only and both higher-ranked sources say so; Inter gets a side-by-side test in a real window (§13 q8). [decision]
+- Tests (test): `tnum` with Segoe UI Variable in GPUI (type 0000 over 1111); 12 and 14 px at 100% and 150%; optical sizing; what `.SystemUIFont` resolves to; GPUI font fallback for Arabic; Selawik's licence and `tnum`.
+- Monospace: gpui-kit's platform resolver (Cascadia Mono on Windows), 13/20, only for entity handles, DXF codes and typed command input; never labels, headers or numbers. [gpui-kit; Impeccable]
+
+**Base size: 14 px.** Set `Theme.font_size` = 14, so rem = 14 (gpui-kit default 16). It matches the Windows body ramp and gpui-kit's 12/14/16 steps. JetBrains uses 13 with Inter, but at rem 13 the smaller text steps of compact components would likely fall under 12 px (test). Setting "Interface size": 14 (default) or 16; everything scales with rem. [MS Fluent; gpui-kit; JetBrains]
+
+| Style | Size/line | Weight | Use |
+|---|---|---|---|
+| caption | 12/16 | 400 | status bar, column headers, tooltips, shortcut hints, secondary metadata |
+| body | 14/20 | 400 | default: menus, inputs, buttons, table cells, layer names |
+| body-strong | 14/20 | 600 | panel titles, totals row |
+| title | 20/28 | 600 | dialog titles, empty-state heading |
+| mono | 13/20 | 400 | handles, DXF codes, command input |
+
+- Nothing under 12 px. Semibold only at 14 px or more. No bold (700), italic, light weights or letter-spacing. Every size is relative to rem; never hard-code one. [MS Fluent; OpenAI; JetBrains]
+- `tnum` on every number that changes or is compared: table numbers, totals, coordinates, zoom, counts, progress, number inputs. [gpui-kit; Butterick]
+
+### 4.2 Colour
+
+One neutral ramp per theme, tinted to the AutoCAD canvas hue (about 255°, very low chroma). Hex values are computed proposals from the visual-design note; tune them on real drawings. [research inference] (test)
+
+| Role | Dark | Light | Note |
+|---|---|---|---|
+| frame: title bar, status bar, gutters | #14171C | #E7EAED | |
+| panel: docks | #1B1E23 | #F4F7FB | |
+| raised: table header, inputs, tool strip | #22262B | #EDF0F4 | |
+| popover and menu surface | #292D32 | #F9FCFF | plus border and shadow (§4.3); light value is a proposal |
+| hover | #292D32 | #E7EAED | |
+| pressed, neutral selected | #30343A | #DFE1E5 | |
+| border-subtle: separators, row lines | #353A3F | #D6D9DD | |
+| border: panel edges, controls | #44484E | #C6C9CD | |
+| border-strong: inputs, focusable outlines | #696E74 | #82878C | ≥3:1 |
+| icon-muted, disabled | #7C8187 | #909296 | |
+| placeholder | #8E9399 | #5A5E63 | light #73787D fails 4.5:1 |
+| text-secondary | #B5B8BB | #5A5E63 | |
+| text-primary | #E7EAED | #1C2024 | |
+
+**Accent: one blue**, only for selection, focus, the default commit button and active tools: AutoCAD's window selection is blue, and the room palette has no medium blue. Never decoration, headings or room colours. Status colours never decorate either: always with an icon or text, backgrounds at 12–16% alpha of the same hue, and most badges stay neutral. [Autodesk; Tol; Impeccable; gpui-kit]
+
+| Accent and status | Dark | Light | Rule |
+|---|---|---|---|
+| accent text, icon, focus ring (2 px) | #5FA7FF | #1F68BC | |
+| accent fill (primary button, white text) | #2171CC | #1570D1 | |
+| row selection fill | #213957 | #D0E1F4 | |
+| success | #5BBD74 | #0A7E3A | |
+| warning | #F2AF48 | #A96B00 | light: icons and fills only; text in text-primary |
+| danger | #FD736D | #B63132 | |
+| info | #43B4D4 | #007694 | rare; most notices stay neutral |
+
+**Default: dark UI with the AutoCAD dark canvas.** The engineers look at AutoCAD's dark model space all day, and chrome tinted to the canvas recedes. This follows the use scene, not the category (Impeccable); confirm it with the engineers (§13). The light theme ships too. UI theme and canvas background are separate settings: dark UI pairs with the dark canvas, light UI with white, until the user changes either. [Autodesk; research inference; proposal]
+
+Canvas tokens live in an app-level canvas theme in the same JSON; gpui-kit's ThemeColor has no canvas roles. [research inference]
+
+| Token | Value | Source |
+|---|---|---|
+| background | #212830 (AutoCAD's 33,40,48); options black and white. Some Autodesk pages call black the default | [Autodesk] |
+| ACI 7 | white on dark and black canvases, black on white; the same rule for room labels and our text overlays | [Autodesk] |
+| other ACI and true colours | drawn exactly as stored, never themed; ACI 8/9 RGB values to verify | [research inference] |
+| selection | entity keeps its colour, +1 px; 1 px keyline #000000 at 80% (white canvas: #FFFFFF at 90%); 3 px glow #5FA7FF at 60–70% (white canvas: #1F68BC) | [computed; Autodesk glow] (test) |
+| pre-selection (hover) | +1 px and a 2 px accent glow at 35–40% | [research inference] (test) |
+| window box (drag left→right) | blue, solid 1 px edge, light fill | [Autodesk] |
+| crossing box (drag right→left) | green, dashed 1 px edge, light fill; own token, starts at #5BBD74 | [Autodesk; proposal] |
+
+- No single highlight colour reaches even 1.5:1 against all of ACI 1–9 and the canvas, so selection is always two-tone. The dark keyline + #5FA7FF glow pair keeps at least one tone at 3.46:1 or more against every ACI 1–9 colour and the canvas (worst case: pure-blue layers, where the glow carries it). That passes the 3:1 floor for graphics; a pure black/white pair would reach 5.25:1 but loses the AutoCAD-blue cue. Figures are at full opacity; recheck at the real glow alpha [computed; WCAG 1.4.11] (test). GPUI draws overlays over the CPU tiles [ADR-0001]; if its paths cannot blur, draw the glow as a wider translucent stroke, and check the cost on large selections (test).
+
+**Room palette (M1): Paul Tol Muted.** It is colour-blind safe and has no medium blue or clear red, so selection and errors keep theirs: #CC6677 #332288 #DDCC77 #117733 #88CCEE #882255 #44AA99 #999933 #AA4499; unassigned #DDDDDD. [Tol]
+- Fill at 35% alpha. Outline 1.5 px in the type colour, shifted in lightness until it reaches 3:1 against the canvas: as stored, 4 colours fail on #212830 (#332288 1.2:1, #882255 1.7, #117733 2.6, #AA4499 2.8) and 4 fail on white (#DDCC77, #88CCEE, #44AA99, #DDDDDD). [computed; WCAG 1.4.11; proposal] (test)
+- Every room is labelled: name, then area on a second line, in the ACI 7 colour with a 2 px halo in the canvas colour (5.7:1 or more on dark fills, 10:1 or more on white). [computed; Okabe–Ito: label on the graphic]
+- More than 9 types reuse colours with a hatch; colour alone fails past about 9 [Tol]. Room colours appear in chrome only as the swatch beside a type name; status colours never fill rooms; gpui-kit's `chart_1..5` are unused. Run a colour-vision simulation on every palette change. [research inference]
+
+**Revision diff (later):** AutoCAD DWG Compare colours: green = only in the newer drawing, red = only in the older, grey = unchanged. Always add + / − / Δ text, a line-style difference and a legend, and let users change the colours. This keeps AutoCAD familiarity while the extra cues serve the 1 in 12 men with red–green colour blindness. Autodesk's 2019 help reverses the colours: check the office's AutoCAD version. [Autodesk; WCAG 1.4.1; NEI]
+
+### 4.3 Space, shape, depth, density, icons
+
+- Spacing: gpui-kit tokens chosen by relationship, never literals (nominal px): `xxs` 2 optical correction; `xs` 4 parts of one control; `sm` 8 related controls, dialog buttons; `md` 12 one content group; `lg` 16 groups in a section, panel padding; `xl` 24 sections in an inspector or dialog; `xxl` 32 region boundaries, empty-state space. Pair < group < section; equal relationships use the same token. [gpui-kit]
+- No 6 px half-step (a research proposal): gpui-kit only supports a custom spacing scale if the app owns the whole snapshot. [gpui-kit]
+- No `px(...)` in layout code except audited cases: 1-device-pixel hairlines, the 32 px title bar, canvas geometry, hit tolerance, tile bitmaps. [gpui-kit]
+- Radius: 0 for docked panel edges, the canvas, bars, touching parts and maximised windows. 4 (`radius`) for buttons, inputs, row backplates, tooltips. 8 (`radius_lg`) for menus, popovers, dialogs, notifications. Never above 8. Nested: inner = max(0, outer − gap). [MS Fluent geometry; gpui-kit]
+- Separation: background steps first, then one 1 px border-subtle where similar values meet; each hairline has one owner. No islands-style gaps (4–8 px lost per seam). [gpui-kit; Linear; JetBrains]
+- Elevation: window, docks and canvas are flat. Menus, popovers, tooltips and notifications get the popover surface, a border and a small shadow; dialogs a stronger shadow; nothing else. Panels dock; only transient things float. [gpui-kit; Figma UI3 reversal]
+- Density: compact (`Size::Small`) for the tool strip, menus, lists, tables, the issues list and the status bar. Standard (`Medium`) for dialogs, settings, banners and empty-state actions. Never `XSmall`, never a whole-app override. [gpui-kit; MS compact sizing]
+- Heights: rows 2 rem (28 px) in tables and in layer, sheet and issue lists, headers the same as rows; panel header and tab bar 28; status bar 24; title bar 32 (fixed). Rows scale with interface size. Pointer targets at least 24×24 px, layer toggles included. [research inference; Carbon; MS Fluent; WCAG 2.5.8] (test)
+- Icons: Lucide (bundled with gpui-kit) only, 16 px in chrome, 20 px in the M1 canvas tool strip. Monochrome text-secondary, text-primary on hover, accent for an active tool or toggled state; status colours only on status glyphs. Custom domain icons (room, wall, door, boundary, detect) follow Lucide's 24 grid and 2 px round strokes. [gpui-kit; JetBrains; Lucide]
+- gpui-kit sizes icons to the text by default (14 px here). Compare 14 and 16 px at 100% scaling; if soft, size chrome icons to 16 px or switch the whole set to Fluent System Icons. Never mix sets. (test)
+- Icon-only buttons only for frequent, familiar commands, with an accessible name and a tooltip giving name and shortcut. Rare, destructive or ambiguous commands get text labels. [NN/g; gpui-kit; Figma]
+
+### 4.4 Numbers in tables
+
+| Rule | Value | Source |
+|---|---|---|
+| Alignment | numbers and their headers right-aligned; names and IDs left | [gpui-kit; GOV.UK] |
+| Figures | `tnum` on; with fixed decimals this aligns decimal points | [gpui-kit; Butterick] |
+| Decimals | fixed per column: m² 2, m 2, counts 0, % 1 | [research proposal] |
+| Units | in the header ("Net area (m²)"), never in cells; one unit per column | [research proposal] |
+| Thousands | comma grouping: 12,345.67 (office practice to verify) | [research proposal] |
+| Signs | deltas always signed; minus is U+2212 | [research proposal] |
+| Missing | "—" for not applicable; a computing state while working, never 0 | [research proposal; NN/g] |
+| Totals | body-strong, border-strong line above, sticky | [research proposal] |
+| Zebra rows | on for the wide quantities table (many columns, eyes track across); off in narrow lists such as Layers | [research report] (test) |
+| Precision | store full precision, round only for display; the header or export states the rule | [CostX; research inference] |
+| Coordinates | drawing units; decimals by unit: mm 0, cm 1, m 3 | [proposal] |
+
+## 5. Layout
+
+### 5.1 M0 window
+
+```
++---------------------------------------------------------------------------+
+| [ic] File  Edit  View  Help     plan-A102.dwg - Etqan Toolkit [_] [ ] [X] |
++-----------------+---------------------------------------------------------+
+| Layers  Sheets  | [!] 3 SHX fonts and 1 xref are missing.  Show issues    |
+| [Filter layers] |     Choose fonts folder…                          [x]   |
+| [o] # 0         +---------------------------------------------------------+
+| [o] # A-WALL    |                                                         |
+| [ ] # A-FURN  F |                   canvas (#212830)                      |
+| [o] # A-TEXT    |             256 px tiles + GPUI overlays                |
+| …               |                                                         |
++-----------------+---------------------------------------------------------+
+| Issues (4): bottom dock, hidden until opened (Ctrl+J)                     |
++---------------------------------------------------------------------------+
+| [!] 4 issues  Opening… [====    ] Cancel    X 12,345  Y 8,901  mm  64%    |
++---------------------------------------------------------------------------+
+```
+Key: `[o]`/`[ ]` layer on/off, `#` colour swatch, `F` frozen in the drawing (read-only). The banner shows only for partial drawings.
+
+- No toolbar in M0: the few view commands live in menus, the context menu, keys and the status bar, and a toolbar would take 32 px of canvas height. [proposal; gpui-kit "do less"]
+- Title bar: gpui-kit TitleBar, 32 px, with the menu bar inside. It keeps every system behaviour: all empty space drags, double-click maximises, right-click opens the system menu, caption buttons always visible, dimmed when inactive. Title "<drawing> - Etqan Toolkit", full path in a tooltip. Alt/F10 access keys and Snap layouts: to verify in gpui-kit. [MS Fluent title bar; MS Win32]
+- Menus: File (Open drawing…, Open recent, Close, Settings…, Exit), Edit (Undo, Redo), View (zoom commands, Go to sheet…, panels, Reset layout, Theme, Canvas background), Help (Keyboard shortcuts, What's new, About).
+- Left dock: Layers and Sheets tabs (§6.3). Bottom dock: Issues, hidden until opened. [ADR-0001; research inference]
+- Status bar, left: issues count (hidden at 0), running job (label, bar, Cancel), selection count. Right: cursor X and Y, units ("mm" from the drawing, or "Unitless"), zoom as % of the main-content view (click for zoom commands). Segments are separated by space, not middle dots. [NN/g heuristic 1; research inference; proposal]
+
+### 5.2 M1 additions
+
+```
++---------------------------------------------------------------------------+
+| [ic] File  Edit  View  Rooms  Help  A102.dwg - Etqan Toolkit [_] [ ] [X]  |
++-----------------+------------------------------------+--------------------+
+| Layers  Sheets  | [sel] [+room] [bnd]  Detect rooms… | Inspector          |
+| Room types      +------------------------------------+ Office 3           |
+| [o] # A-WALL  W |                                    | Confirmed          |
+| [o] # A-DOOR  D |  rooms filled by type, labelled:   | Net area 24.50 m²  |
+| [ ] # A-FURN  - |            Office 3                | Why: closed by 2   |
+| …               |            24.50 m²                | temporary lines    |
++-----------------+------------------------------------+--------------------+
+| Quantities  Issues (4)   All|Needs review|Confirmed    Export to Excel…   |
+| Ref    Name      Type    Level  Net area (m²)  Perimeter (m)  Status      |
+| R-012  Office 3  Office  GF             24.50          20.10  Confirmed   |
+| R-013  WC 1      WC      GF              3.20           7.40  Suggested   |
+| Confirmed total                      1,234.50   Pending: 25 rooms         |
++---------------------------------------------------------------------------+
+| [!] 4 issues  87 confirmed, 25 to review  1 selected  X 12,345  mm  64%   |
++---------------------------------------------------------------------------+
+```
+- Left dock adds Room types (swatch, name, count, total, "to review" badge). Layers gains a detection-role column (W wall, D door, window, - ignore). [research inference]
+- Right dock: Inspector (Ctrl+1, AutoCAD's Properties key) with status, provenance (§8) and Confirm, Reject, Reclassify. Bottom dock: Quantities across the full width (wide tables need width) next to Issues, with a segmented status filter. [Autodesk; research inference; OpenAI]
+- Canvas tool strip (32 px, top of canvas): Select, Add room, Boundary as icon buttons, "Detect rooms…" as a labelled button. Status bar adds review counts and save state ("Saving…", then "Saved"). [research inference]
+
+### 5.3 Sizes, persistence, narrowing
+
+| Region | Min | Default | Max | Source |
+|---|---|---|---|---|
+| Window | 960×600 | maximised on first run; restored size about 75% of the work area | — | [MS Win32: restored size not near-maximised; proposal] |
+| Left dock | 200 | 280 | 480 | [Zed panels 240–360; proposal] |
+| Right dock (M1) | 240 | 320 | 480 | [proposal] |
+| Bottom dock | tabs, header and 3 rows | 280 (M1); hidden (M0) | 60% of window height | [proposal] |
+| Canvas | 400×300 | all remaining space | — | [gpui-kit; proposal] |
+
+- Persist per user: window placement (monitor, size, position, maximised; checked against current monitors, else moved or reset), dock layout (gpui-kit Dock serialises), theme, canvas background, interface size, recent files. Per drawing: last view and layer visibility. Clamp restored splits to the window. Wayland: size and maximised state only. "Reset layout" in View and the palette. [MS Win32; gpui-kit; Wayland; JetBrains] (test)
+- Narrowing, in order: docks shrink to their minimum; the right dock hides; the left dock hides; the bottom dock hides before the canvas drops under 300 px high; the status bar drops zoom, then coordinates (progress, issues and units stay). Hidden docks return when space returns; their toggles always work. [gpui-kit; MS LOB]
+
+## 6. Interaction
+
+### 6.1 Canvas navigation (AutoCAD-exact)
+
+| Input | Action | Source |
+|---|---|---|
+| Wheel forward / back | zoom in / out at the cursor | [Autodesk] |
+| Zoom step | "Zoom speed" setting like ZOOMFACTOR, default matched side by side to AutoCAD at 60; "Reverse wheel" like ZOOMWHEEL | [Autodesk] (test) |
+| Hold wheel and drag | pan; grab cursor while dragging | [Autodesk; gpui-kit] |
+| Double-click wheel, or Ctrl+0 | zoom to main content (double-click within the OS double-click time) | [ADR-0001; Autodesk; MS Fluent] |
+| Right-click | context menu | [Autodesk] |
+| Arrows / Ctrl+arrows | pan 10% / 2% of the view | [research inference; MS Win32] (test) |
+| Ctrl+= or Ctrl+Plus / Ctrl+- | zoom in / out at the view centre | [MS Fluent] |
+| Alt+Left / Alt+Right | previous / next view | [Autodesk view history; proposal for the keys] |
+| Touchpad | scroll acts as the wheel; pinch zooms at the cursor | [proposal] (test) |
+
+- First open of a drawing shows the view saved in the DWG (AutoCAD's `*Active` viewport), as AutoCAD does; if it is missing or misses the geometry, main content. Reopening restores our last view for that drawing. [Autodesk; ADR-0001]
+- Conflict: in AutoCAD, double-click wheel means zoom extents. Here it means zoom to main content, because stray objects and mixed scales make extents useless on some office drawings. "Zoom extents" stays in View, the context menu and the palette. [ADR-0001]
+- View changes are instant (AutoCAD's VTDURATION default of 750 ms is far past the 0.1 s limit) and go into a view history, never the undo stack; an accidental double-click is one Alt+Left away. [Autodesk; Emil; NN/g]
+- Canvas cursor: crosshair; the size engineers expect from AutoCAD is to verify. [proposal]
+
+### 6.2 Selection (rules fixed now; ships when the canvas needs it, M1 at the latest)
+
+- Click adds an object; Shift+click removes it (AutoCAD PICKADD = 2, the reverse of Windows). Pick tolerance is in screen pixels, scaled with DPI (test). [Autodesk; research inference]
+- Drag left→right = window (objects fully inside). Drag right→left = crossing (anything touched). Shift during either removes. Click–click and press–drag both draw boxes; AutoCAD's press–drag lasso is not built (§13). [Autodesk]
+- Esc, in order: close the topmost overlay; cancel the current drag or tool; clear the selection; return focus to the canvas. [gpui-kit; MS Win32; JetBrains]
+- Selection count shows in the status bar; Ctrl+A selects all visible objects. Lists and tables keep Windows rules (Shift = range, Ctrl = toggle); only the canvas uses AutoCAD's. [research inference; MS Fluent; proposal; AutoCAD's own layer dialog behaviour to verify]
+
+### 6.3 Layers and sheets
+
+- Row: on/off toggle (24×24), colour swatch (the DWG colour as data, ACI 7 per canvas), name, then read-only frozen and locked icons with tooltips ("Frozen in the drawing"). [Autodesk; research inference]
+- One visibility toggle, in AutoCAD's words: On and Off. Layers that are off or frozen in the DWG load off, so the drawing looks as its author left it; turning one on changes only our view. Locked layers draw normally. [Autodesk; research inference]
+- Isolate (selected rows, or the layers of selected objects) turns every other layer off. Unisolate restores the exact previous state. One behaviour only: no lock-and-fade mode. While active, the panel header shows "2 layers isolated" and Unisolate. [Autodesk LAYISO/LAYUNISO; Autodesk support]
+- Filter field on top (Ctrl+F when the panel has focus); natural sort by name; Space toggles the selected rows. Layer changes never write the DWG; they are undoable (Ctrl+Z) and remembered per drawing. [MS Fluent; proposal]
+- Sheets lists the content clusters in model space: name ("Sheet 3" until titles are read) and object count, ordered top to bottom, then left to right. Stray objects come last as one row, "Stray objects (12)". Enter or double-click zooms to a sheet; "Go to sheet…" (Ctrl+G) finds one by keyboard. The sheet in view is highlighted while panning. Which clusters count as main content is the detector's job: test it on all 13 benchmark drawings, including the one with 91% of its objects in a tiny cluster (test). [ADR-0001; proposal]
+
+### 6.4 Commands, palette, shortcuts
+
+- Every command is a GPUI Action with one name, reachable from a menu and the palette. Nothing is shortcut-only or context-menu-only. [MS Win32; NN/g; gpui-kit]
+- Palette: Ctrl+Shift+P; fuzzy search; "Category: Command" names identical to menu labels; shortcut on the right; recent first; AutoCAD aliases as synonyms (LA, LAYISO, LAYUNISO, Z E); no emoji. [VS Code; JetBrains; research inference]
+- Shortcuts appear in menus, tooltips ("Zoom to main content (Ctrl+0)"), context menus, the palette and a searchable sheet (Ctrl+?). Win32 says to leave them out of context menus; we show them for learning, since that rule is a display preference, not a habit. [MS Fluent; NN/g; GNOME; Figma]
+- Keep standard keys: Ctrl+N/O/S/W/P/Z/Y/X/C/V/A/F/H, F1, F2, F5, F6/Shift+F6, Shift+F10, Esc, Ctrl+0/+/−. Accept both Ctrl+Y and Ctrl+Shift+Z for redo. [MS Fluent; GNOME]
+- AutoCAD keys keep AutoCAD meanings: Ctrl+1 Inspector (Properties); Ctrl+9 reserved for a command box; F3 reserved for snap in the canvas (find-next elsewhere); F8 reserved for ortho. Don't bind Ctrl+L. [Autodesk]
+- New keys only for frequent commands, from Win32's free set: Ctrl+G/J/K/M/R/T, Ctrl+digit, F7/F9/F12, Shift+F-keys, Alt+F-keys except F4; Ctrl+Shift+letter for less frequent ones. Never Alt+letter, Ctrl+Alt (AltGr), the Windows key, three modifiers, locale-specific characters (@ $ { } [ ] \ ~ | ^ ' < >) or Ctrl+Q. No single-letter keys in M0–M1: typing in the canvas is kept for a possible AutoCAD-style command box. [MS Win32; GNOME; research inference]
+- Bindings are scoped by context (Workspace, Canvas, Table, TextInput) and live in a user-editable keymap. Every shortcut must work with the Arabic keyboard layout active (test). [Zed; MS scoped accelerators]
+- New bindings in M0–M1: Ctrl+Shift+P palette; Ctrl+0 main content; Alt+Left/Right view history; Ctrl+G go to sheet; Ctrl+Shift+L layers dock; Ctrl+J bottom dock; Ctrl+M hide or show all docks; Ctrl+, settings; Ctrl+? shortcut sheet; M1: Ctrl+1 inspector, Ctrl+Shift+E export to Excel. [proposal; research inference; GNOME]
+
+### 6.5 Menus, undo, saving, files
+
+- Context menus: 10–12 items at most, in order of use; separators between groups; destructive items last; unavailable items disabled, not hidden. They open at the pointer, or at the focus with Shift+F10 or the Menu key. [NN/g; GNOME]
+- Undo: M0 covers layer visibility; M1 covers every model change (confirm, reject, reclassify, boundaries, overrides), with a visible history. View history stays separate. [NN/g heuristic 3; research inference]
+- Confirmation dialogs only for irreversible loss: overwriting an existing Excel file, discarding reviewed work. The title names the decision, the button names the result ("Replace file"), and Cancel is the default. Everything else is undoable. [NN/g; gpui-kit; MS Win32]
+- Saving: M0 restores the last session on launch (drawing, view, layers, layout). M1 autosaves the project continuously (about 1 s debounce), writes atomically with a backup, uses a versioned format and restores after a crash without prompts. Ctrl+S flushes and shows "Saved". [VS Code; Zed; PlanSwift reviews; research inference]
+- Files: a .dwg dropped anywhere opens, and the window shows the drop-target state while a valid file hovers; other files get "Only .dwg files can be opened"; with several, open the first and say so. Recent files: the last 10, in File > Open recent and the empty state, with name, folder (full path in a tooltip) and last opened (relative under a week, then the date); missing ones show "Not found" with "Remove from list". [research inference; Emil; proposal]
+- Notifications: one at a time, only for results that aren't otherwise visible ("Exported to BOQ-A102.xlsx", Show in folder); they never take focus. Tooltips: the first one is delayed, neighbours open at once. Arrow cursor on controls; pointing hand only for real links. [VS Code; MS Win32; gpui-kit; Vercel; Emil]
+
+## 7. Performance and feedback budgets
+
+| Situation | Budget | Source |
+|---|---|---|
+| Pan/zoom frame | ≤8.3 ms at 120 Hz; never over 16.7 ms | [Zed] |
+| Pan/zoom vs rendering | never wait: transform cached tiles at once, render sharp tiles off-thread, swap them in place without fades | [ADR-0001; research inference; gpui-kit] |
+| Sharp view after input stops | ≤100 ms (measured: full redraw 28–79 ms, zoomed 2–23 ms) | [ADR-0001; NN/g] |
+| Uncovered area while panning or zooming out | low-res overview tiles of the whole drawing, else plain canvas colour; no spinner, no checkerboard | [ADR-0001; proposal] |
+| Discrete input (click, toggle, menu, key) | visible reaction ≤100 ms | [NN/g] |
+| Background work | nothing under 300 ms; then a status-bar label and bar, shown at least 500 ms | [Vercel; MS Win32] |
+| 2–10 s (the two largest drawings open in ~3.5 s; others under 2 s) | named stages, determinate bar, Cancel | [MS Win32; NN/g; ADR-0001] |
+| Over 10 s | add % and time remaining, updated at least every 5 s | [NN/g; MS Win32] |
+| Over 2 min | runs in the background; notify when done | [MS Win32] |
+
+- Progress is honest: determinate whenever stages or counts are known (stage weights from measured times), starts at 33% or less, only moves forward, never shows 100% before done, and stops moving when work stalls. The button says "Cancel" when stopping restores the previous state, "Stop" when partial results remain. [MS Win32]
+- UI thread: nothing longer than a frame. Reading, compiling, indexing, tiles, detection and export run off-thread with cancellation; stale results are dropped, never applied out of order. Windows marks a window "Not Responding" after 5 s. [MS; research inference]
+- Startup: show the window (empty state or restored layout) before loading anything; no splash. A cached reopen shows no progress at all. [Impeccable operate; ADR-0001; proposal]
+- Before merging canvas changes, measure input-to-paint latency and p99 frame time on the two largest benchmark drawings. They are private, so run this locally. [research inference; ADR-0001]
+
+## 8. Trust and automation (mostly M1; rules fixed now)
+
+- Two-way link: selecting a row highlights its geometry with the canvas selection glow and pans it into view; double-click frames it. Selecting a room on the plan selects and scrolls to its row. Hovering either highlights the other. [Bluebeam; Autodesk Takeoff; research inference]
+- Provenance ("why is this number this?") in the Inspector: value, unit and rounding; basis and formula (e.g., net area = boundary − shafts); contributing items as clickable rows (rooms, entities, handles, layers); source drawing, content hash and modified date; rule-set version; status with who and when. [Excel trace; PAIR; research inference]
+
+| State | On the canvas | Counts in totals |
+|---|---|---|
+| Suggested | dashed outline, light hatch, no fill | no; shown as "Pending" |
+| Confirmed | type-colour fill, solid outline | yes |
+| Edited | as Confirmed plus a marker; reason recorded | yes |
+| Rejected | hidden; restorable from a filter | no |
+
+- Totals show Confirmed and Pending separately, never summed together. Unclear cases ask instead of counting, with the alternatives shown when there are several readings. [OpenTakeoff; HAX G10; research inference]
+- Confidence is categorical (High, Medium, Low) with a plain reason and an action per level ("Low: boundary open at 2 points. Check it."); no raw percentages. The review queue starts with Low. [PAIR; HAX G2, G11]
+- Each correction is one undoable action: confirm, reject and next from the keyboard; click inside an area to make a room, Shift+click to add or remove an area (AutoCAD Quick Measure); temporary boundaries close door gaps without editing the DWG; merge, split, reclassify, apply to repeats. Bulk actions carry the count in the label ("Confirm 24 rooms"). [HAX G9; Autodesk MEASUREGEOM; Bluebeam Dynamic Fill; Togal]
+- Scope before running: the engineer confirms wall, door and window layers (pre-filled guesses), the region and the area basis. Never detect over everything silently. [HAX G10, G17; research inference]
+- A recompute never silently changes a confirmed number: changed rooms return to "Needs review" and show old → new. [HAX G14, G18; CostX]
+- Before export, a checklist, not an error dialog: pending suggestions, zero quantities, unused room types, overlaps and gaps, unreadable text, missing fonts. Exporting with pending items is an explicit choice. [CostX; WCAG 3.3.4]
+- Export: values or live formulas; a provenance sheet (source, hash, time, app and rule versions, reviewer); stable row IDs mapped to handles; unreviewed and edited rows marked. An append-only audit log records confirmations, overrides and exports (who, when, what, why) and is viewable in the app. [CostX; research inference]
+- Revision compare (later): §4.2 colours with glyphs; next/previous change zooms to each change set; base / overlay / both toggle; align before matching; confirmed rooms carry forward and changed ones need review. [Autodesk DWG Compare; OST; CostX]
+
+## 9. Copy and language
+
+- Sentence case everywhere, menus included; acronyms keep their case (DWG, SHX, ACI). No ALL-CAPS labels: gpui-kit allows short ones, Microsoft's sentence-case rule wins. [MS Fluent; gpui-kit]
+- Nouns for objects (Layers, Sheets, Issues), verbs for commands (Open, Isolate, Export to Excel), short phrases for states (Off, Frozen in the drawing, Pending). One verb per command everywhere it appears. [gpui-kit]
+- "…" (one character) on commands that need more input or open a dialog ("Open drawing…", "Export to Excel…"); none on immediate commands. Progress labels are a verb plus "…" ("Opening plan-A102.dwg…"). [gpui-kit; MS Win32]
+- Never: "successfully", "please", "Are you sure…", "Would you like…", "Oops", exclamation marks, "Error" or "Warning" as titles, error codes in the main text (they go in Details). [gpui-kit; NN/g]
+- Errors say what happened, why if known, and what to do. Empty states give the status, then the next action. No apologies, no jokes. Numbers in text use digits, thousands separators and a space before units ("24.50 m²"). [NN/g; Anthropic]
+
+| Term | Means | Don't say |
+|---|---|---|
+| drawing | a DWG file open in the app | file, document, model |
+| sheet | one cluster of content in model space (a plan, elevation or titled sheet) | cluster, region, area |
+| main content | all sheets, without stray objects | extents (extents include strays) |
+| layer: On, Off, Frozen, Locked | AutoCAD's meanings | visible, hidden, show, hide |
+| isolate, unisolate | AutoCAD's LAYISO and LAYUNISO | solo, focus |
+| issue | something we could not read or show | error, problem |
+| room, room type (M1) | a closed area on the plan; its category, with a colour | space, zone, polygon; class, condition |
+| quantity (M1) | a measured value with a unit | metric, value |
+| Suggested, Confirmed, Edited, Rejected | review states | AI result, auto, verified |
+| Detect rooms | the command | AI, smart, magic |
+
+Examples: "3 SHX fonts are missing, so Arabic text shows as Latin letters. Choose fonts folder…", not "Font error!". "Can't open plan.dwg: this DWG version isn't supported. In AutoCAD, save a copy in an older DWG format and open that.", not an error code. "Exported to BOQ-A102.xlsx" with Show in folder, not "Export completed successfully!".
+
+## 10. States (M0)
+
+| State | Canvas | Layers and Sheets | Status bar |
+|---|---|---|---|
+| Empty | title "No drawing open"; "Drop a .dwg file here or press Ctrl+O."; button "Open drawing…"; recent drawings list (arrows and Enter) | "No drawing open" | nothing |
+| Loading | "Opening plan-A102.dwg"; stages Reading file, Preparing geometry, Finishing, each marked done, current or waiting; determinate bar; Cancel returns to the previous drawing or the empty state. The title shows the file name within 100 ms | "Reading layers…", filled as soon as the layer table is read; never "No layers" early | label, bar, Cancel |
+| Error | title "Can't open plan-A102.dwg"; reason and fix (§9); "Open drawing…" and "Details". If a drawing was already open, it stays and the error is a banner | unchanged | nothing |
+| Partial | drawing shown; a one-line banner above the canvas (never over it): what is missing, Show issues, Choose fonts folder…, dismiss (remembered per drawing). Issues lists each item: icon, name, effect ("214 texts drawn with a fallback font", "Not drawn"), Copy path | normal | "4 issues" with a warning icon |
+| Read-only | every drawing is read-only, so no badge. If the file changes on disk: banner "plan-A102.dwg changed on disk." with Reload (M0 if cheap) | normal | nothing |
+
+- M0 issue sources: missing SHX fonts, unresolved xrefs and images, hatches drawn as stand-ins, drawing units not set. What acadrust reports for proxy objects: to verify. On first run, look for AutoCAD Fonts folders and the office font folder (paths to verify); Settings lists font folders. [ADR-0001; Autodesk]
+- No tour, wizard, tips pop-up or "What's new" modal; "What's new" is a Help menu item. [NN/g onboarding; VS Code]
+
+## 11. Accessibility
+
+- Contrast: text 4.5:1, large text 3:1; controls, focus rings, selection and room outlines 3:1 against neighbours. A CI test checks every token pair in §4.2. [WCAG 1.4.3, 1.4.11; Rerun]
+- Never colour alone: layer state = icon and tooltip; room type = label; review state = line style and text; diff = glyph and label; status = icon and text. [WCAG 1.4.1]
+- Focus: always visible after keyboard input; a 2 px accent ring with a 3:1 change, never clipped or hidden under sticky headers. The canvas shows a 2 px inset ring when it has keyboard focus. [WCAG 2.4.7, 2.4.11, 2.4.13; gpui-kit; proposal]
+- Keyboard: every task works without a mouse. F6/Shift+F6 cycle title bar, left dock, canvas, bottom dock, right dock; Tab moves within a region; arrows within lists. No traps: F6 always leaves the canvas. Splitters take focus and resize with arrows (the non-drag alternative). Targets at least 24×24 px. [WCAG 2.1.1, 2.1.2, 2.5.7, 2.5.8; MS Win32]
+- Text: honour Windows text scaling (100–225%) for chrome text, not drawing content; nothing clips at interface size 16. GPUI support to verify. [MS text scaling; WCAG 1.4.4]
+- High contrast: chrome switches to Windows system colour pairs with 2 px borders on menus and dialogs; rooms become outline and hatch. GPUI support to verify. Reduced motion from the OS is honoured (gpui-kit reads it); icon-only controls have accessible names (AccessKit; UIA coverage to verify). [MS contrast themes; gpui-kit; research inference]
+- DPI: Per-Monitor V2; on a DPI change, use the suggested rectangle and re-rasterise text, icons and tiles; line weights and pick tolerance scale with DPI. [MS high DPI; research inference]
+
+## 12. Review checklist (every UI change)
+
+gpui-kit's eight questions, adapted [gpui-kit]:
+1. **Task clear?** The drawing dominates; with accent colour hidden, the primary action and next step are still obvious.
+2. **Promises kept?** Label, scope, feedback and result agree; same verb, icon and shortcut everywhere.
+3. **Hierarchy restrained?** One focal point; colour, bold, badges and banners stay scarce.
+4. **Could it do less?** Remove one thing.
+5. **Structure exact?** Shared alignment spines; equal gaps equal to the rendered pixel at 100% and 150%; scrollbars at their region's edge.
+6. **Component system?** gpui-kit components and tokens; no raw hex, rgb or hsla in app code (grep); no `px()` outside audited cases.
+7. **Every state and constraint?** Empty, loading, error, partial, read-only; minimum window; narrow and short; interface size 16; reduced motion.
+8. **Real window?** Tried with real office drawings, including the two largest.
+
+App checks:
+9. AutoCAD gestures unchanged: wheel zoom at the cursor, middle-drag pan, double-middle, window and crossing, Shift removes, right-click, Esc.
+10. Budgets: no dropped frames panning the two largest drawings; reaction within 100 ms; no heavy work on the UI thread.
+11. Provenance (M1): every new number reaches its geometry, and back.
+12. Windows screenshots at 100% and 150% scaling, dark and light, attached to the PR; then a keyboard-only pass (task finished, focus always visible, F6 cycle, Esc).
+13. §3 scan (silhouette test: could this be any app? no listed tell, no emoji in UI strings) and §9 copy check (lexicon, sentence case, "…", no banned phrases).
+
+## 13. Open questions (settle with the engineers or by testing)
+
+1. Their AutoCAD canvas: dark grey (33,40,48), black or white? Do they want a dark or light UI? This sets the defaults.
+2. Dual monitors (pop-out panels later)? Monitor sizes and Windows scaling (100, 125, 150%)?
+3. AutoCAD version(s) in the office (DWG Compare colour direction, DWG versions to support, ZOOMFACTOR in use), and what Ctrl+0, Ctrl+G, F7, F9 and F12 do in their setup before we bind them.
+4. Window selection by press–drag (lasso) or click–click? Has anyone switched PICKADD to Windows-style Shift-to-add?
+5. Palette key: Ctrl+Shift+P or Ctrl+K? Do they want AutoCAD aliases, or an AutoCAD-style command box (Ctrl+9)?
+6. Their word for the separate drawings in one model space: "sheets", "plans", something else?
+7. Where SHX fonts live (AutoCAD Fonts folder, office fonts), and where drawings live (local, network share, OneDrive sync); this affects open time and file locking.
+8. Windows 10 or 11 on office PCs (Segoe UI Variable availability), and Segoe UI Variable against Inter in a real window (§4.1).
+9. BOQ conventions (decimals, thousands separator, net and gross bases, Arabic in Excel exports), and confidence levels and review statuses that match their QA habits.

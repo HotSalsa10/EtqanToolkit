@@ -1,0 +1,7 @@
+/target
+# Client drawings never enter the repository
+*.dwg
+*.dxf
+*.DWG
+*.DXF
+/samples/
