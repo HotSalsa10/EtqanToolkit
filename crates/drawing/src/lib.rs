@@ -6,6 +6,8 @@
 //! larger document. See `docs/decisions/0001-dwg-reading-and-rendering.md`.
 
 mod clusters;
+pub mod fonts;
+mod shx;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -20,6 +22,7 @@ use geo_index::rtree::sort::HilbertSort;
 use geo_index::rtree::{RTree, RTreeBuilder};
 
 pub use clusters::Cluster;
+pub use fonts::MissingFont;
 
 /// Axis-aligned rectangle in drawing units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,7 +84,9 @@ pub type Progress = Arc<dyn Fn(Stage, f32) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct LoadOptions {
-    /// Folders searched for SHX/TTF fonts, for example AutoCAD's Fonts folder.
+    /// Folders searched, with their subfolders, for the SHX fonts text
+    /// uses; for example AutoCAD's Fonts folder. The first one that has a
+    /// font wins.
     pub font_dirs: Vec<PathBuf>,
     pub progress: Option<Progress>,
     /// Set to stop loading. Checked between stages, so a stop takes effect
@@ -244,11 +249,14 @@ pub struct Report {
     pub stand_ins: Vec<(String, usize)>,
     pub missing_xrefs: usize,
     pub missing_images: Vec<String>,
-    pub missing_fonts: Vec<String>,
+    /// SHX fonts text needs that weren't found or can't be read, most texts first.
+    pub missing_fonts: Vec<MissingFont>,
     /// Other skipped entities as ("Kind: reason", count).
     pub other_skipped: Vec<(String, usize)>,
-    /// TrueType text runs and raster images are not drawn yet.
-    pub ttf_text_runs: usize,
+    /// Texts in TrueType fonts, drawn in a stand-in font until TrueType
+    /// drawing lands; Arabic in them doesn't show.
+    pub truetype_texts: usize,
+    /// Raster images are not drawn yet.
     pub images: usize,
     /// Rays and construction lines are not drawn yet.
     pub infinite_lines: usize,
@@ -480,7 +488,8 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     check_cancel()?;
     report_progress(Stage::Compiling, 0.0);
     let t = Instant::now();
-    let compile_opts = CompileOptions { font_dirs: opts.font_dirs.clone(), ..Default::default() };
+    let fonts = fonts::resolve(&doc, &opts.font_dirs);
+    let compile_opts = CompileOptions { font_files: fonts.files, ..Default::default() };
     let scene = compile(&doc, &compile_opts);
     let compile_ms = ms(t);
     drop(doc);
@@ -623,7 +632,8 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     // 4. Report what could not be shown.
     let mut report = Report {
         infinite_lines,
-        ttf_text_runs: scene.glyphs.len(),
+        missing_fonts: fonts.missing,
+        truetype_texts: fonts.truetype_texts,
         images: scene.pictures.len(),
         ..Default::default()
     };
@@ -641,11 +651,6 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
             let name = rest.trim_end_matches(" was not found").to_string();
             if !report.missing_images.contains(&name) {
                 report.missing_images.push(name);
-            }
-        } else if let Some(rest) = reason.strip_prefix("font for style ") {
-            let name = rest.trim_end_matches(" was not found").trim().to_string();
-            if !report.missing_fonts.contains(&name) {
-                report.missing_fonts.push(name);
             }
         } else {
             *other.entry(format!("{}: {}", s.kind, reason)).or_default() += 1;

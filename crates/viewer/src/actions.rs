@@ -18,6 +18,8 @@ actions!(
         OpenDrawing,
         /// Close the open drawing.
         CloseDrawing,
+        /// Choose a folder of SHX fonts; the open drawing reopens with them.
+        ChooseFontsFolder,
         /// Stop opening a drawing.
         CancelOpen,
         ZoomIn,

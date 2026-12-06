@@ -2,6 +2,7 @@
 //!
 //! The drawings are private and never committed. Point `ETK_SAMPLES` at a
 //! folder of .dwg files; without it these tests pass without checking anything.
+//! The font check also needs `ETK_FONT_DIRS`: folders of SHX fonts.
 
 use std::path::PathBuf;
 
@@ -62,4 +63,30 @@ fn acadrust_and_cadkit_agree_on_model_space_entity_counts() {
             theirs.models.iter().find(|m| m.name.eq_ignore_ascii_case("Model")).map(|m| m.entities.len()).unwrap_or(0);
         assert_eq!(ours, theirs, "{name}: acadrust and cadkit disagree on model-space entities");
     }
+}
+
+/// Every missing font that is in the font folders is found and read.
+#[test]
+fn fonts_in_the_font_folders_are_found_and_read() {
+    let Some(dirs) = std::env::var_os("ETK_FONT_DIRS").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()) else {
+        eprintln!("ETK_FONT_DIRS is not set; skipping the font check");
+        return;
+    };
+    let on_disk = etk_drawing::fonts::index(&dirs);
+    let mut checked = 0;
+    for path in samples() {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let without = load(&path, &LoadOptions::default()).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        let with = load(&path, &LoadOptions { font_dirs: dirs.clone(), ..Default::default() })
+            .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        for font in &without.report.missing_fonts {
+            if !on_disk.contains_key(&font.name.to_ascii_lowercase()) {
+                continue;
+            }
+            checked += 1;
+            let still = with.report.missing_fonts.iter().find(|f| f.name.eq_ignore_ascii_case(&font.name));
+            assert!(still.is_none(), "{name}: {} is in the font folders but {still:?}", font.name);
+        }
+    }
+    eprintln!("{checked} missing fonts were found in the font folders");
 }

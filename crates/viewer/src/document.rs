@@ -15,13 +15,18 @@ pub(crate) enum LoadEvent {
     Done(anyhow::Result<Drawing>),
 }
 
-/// Open `path` on its own thread. Progress and the result arrive on the
-/// returned channel. Setting `cancel` stops at the next stage boundary.
-pub(crate) fn start_load(path: PathBuf, cancel: Arc<AtomicBool>) -> mpsc::UnboundedReceiver<LoadEvent> {
+/// Open `path` on its own thread, looking for fonts in `font_dirs`.
+/// Progress and the result arrive on the returned channel. Setting `cancel`
+/// stops at the next stage boundary.
+pub(crate) fn start_load(
+    path: PathBuf,
+    font_dirs: Vec<PathBuf>,
+    cancel: Arc<AtomicBool>,
+) -> mpsc::UnboundedReceiver<LoadEvent> {
     let (tx, rx) = mpsc::unbounded();
     let progress_tx = tx.clone();
     let opts = LoadOptions {
-        font_dirs: font_dirs(),
+        font_dirs,
         progress: Some(Arc::new(move |stage, fraction| {
             let _ = progress_tx.unbounded_send(LoadEvent::Progress(stage, fraction));
         })),
@@ -55,11 +60,13 @@ pub(crate) fn start_load(path: PathBuf, cancel: Arc<AtomicBool>) -> mpsc::Unboun
     rx
 }
 
-/// Folders that may hold the SHX fonts drawings use: `ETK_FONT_DIRS`
-/// (separated like PATH), then AutoCAD's Fonts folders on Windows.
-fn font_dirs() -> Vec<PathBuf> {
+/// Folders that may hold the SHX fonts drawings use, the first to have a
+/// font winning: `ETK_FONT_DIRS` (development; separated like PATH), the
+/// folders the user chose, then AutoCAD's Fonts folders on Windows.
+pub(crate) fn font_dirs(chosen: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> =
         std::env::var_os("ETK_FONT_DIRS").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
+    dirs.extend_from_slice(chosen);
     if cfg!(windows) {
         for root in ["C:\\Program Files\\Autodesk", "C:\\Program Files (x86)\\Autodesk"] {
             let Ok(entries) = std::fs::read_dir(root) else {

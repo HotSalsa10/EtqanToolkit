@@ -12,11 +12,12 @@ use etk_viewport::CanvasStyle;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, Theme, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, Theme, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     list::{List, ListState},
     menu::{AppMenuBar, ContextMenuExt as _, DropdownMenu as _, PopupMenu},
+    notification::Notification,
     progress::Progress,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     tab::{Tab, TabBar},
@@ -32,9 +33,9 @@ use gpui_kit::{
 
 use crate::actions::*;
 use crate::canvas::{DrawingCanvas, focus_ring};
-use crate::document::{DrawingDoc, LoadEvent, STAGES, file_name, overall_progress, start_load};
+use crate::document::{DrawingDoc, LoadEvent, STAGES, file_name, font_dirs, overall_progress, start_load};
 use crate::format::{count, number, units};
-use crate::issues::{Effect, Issue, issues, summary};
+use crate::issues::{Effect, Issue, fonts_missing, issues, summary};
 use crate::layers::LayerList;
 use crate::persist::{self, DrawingMemory, Layout, Persist, RecentDrawing, same_path};
 use crate::recent::{RecentList, check_exist};
@@ -390,7 +391,8 @@ impl Workspace {
         self.cancel_open(cx);
         self.failure = None;
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut events = start_load(path.clone(), cancel.clone());
+        let chosen = persist::state(cx).map(|s| s.font_dirs.clone()).unwrap_or_default();
+        let mut events = start_load(path.clone(), font_dirs(&chosen), cancel.clone());
         let token = cancel.clone();
         let load = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
@@ -559,6 +561,68 @@ impl Workspace {
         .detach();
     }
 
+    /// File > Choose fonts folder…
+    fn choose_fonts_folder(&mut self, _: &ChooseFontsFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose fonts folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(dir) = paths.pop()
+            {
+                let _ = this.update_in(cx, |ws, window, cx| ws.add_fonts_folder(dir, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Use the SHX fonts in `dir` (and its subfolders). If the open drawing
+    /// misses fonts that are there, it reopens with them, keeping its view
+    /// and layers. If it misses fonts and none are there, the folder isn't
+    /// kept, and a notification says so.
+    fn add_fonts_folder(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let missing = self.open.as_ref().map(|o| o.doc.read(cx).drawing().report.missing_fonts.clone());
+        let missing = missing.unwrap_or_default();
+        let look = cx.background_spawn({
+            let dir = dir.clone();
+            async move { (etk_drawing::fonts::found_in(&dir, &missing).len(), missing.len()) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (found, missing) = look.await;
+            let _ = this.update_in(cx, |ws, window, cx| ws.use_fonts_folder(dir, found, missing, window, cx));
+        })
+        .detach();
+    }
+
+    fn use_fonts_folder(
+        &mut self,
+        dir: PathBuf,
+        found: usize,
+        missing: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One notification about fonts at a time.
+        struct FontsNote;
+        if missing > 0 && found == 0 {
+            let note = format!("None of the missing fonts are in {}.", dir.display());
+            window.push_notification(Notification::warning(note).id::<FontsNote>(), cx);
+            return;
+        }
+        persist::update(cx, |s| s.add_font_dir(&dir));
+        match self.open.as_ref() {
+            // Reopening shows the result: fewer issues, real letters.
+            Some(open) if missing > 0 => self.open_path(open.path.clone(), window, cx),
+            _ => {
+                let note = format!("Fonts in {} will be used for the drawings you open.", dir.display());
+                window.push_notification(Notification::info(note).id::<FontsNote>(), cx);
+            }
+        }
+    }
+
     fn close(&mut self, _: &CloseDrawing, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_open(cx);
         self.remember(cx);
@@ -722,6 +786,7 @@ impl Render for Workspace {
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::prompt_open))
+            .on_action(cx.listener(Self::choose_fonts_folder))
             .on_action(cx.listener(Self::open_recent))
             .on_action(cx.listener(Self::reset_layout))
             .on_action(cx.listener(|_, _: &ShowKeyboardShortcuts, window, cx| crate::help::open_shortcuts(window, cx)))
@@ -1065,6 +1130,7 @@ impl Workspace {
         about_issues: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let fonts = about_issues && self.open.as_ref().is_some_and(|o| fonts_missing(o.doc.read(cx).drawing()));
         let theme = cx.theme();
         h_flex()
             .px_3()
@@ -1074,7 +1140,17 @@ impl Workspace {
             .border_b_1()
             .border_color(theme.border)
             .child(icon.small().text_color(if about_issues { theme.warning } else { theme.danger }))
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(text))
+            .child(
+                div()
+                    .id("banner-text")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .child(text),
+            )
             .when(about_issues, |this| {
                 this.child(Button::new("show-issues").small().ghost().label("Show issues").on_click(cx.listener(
                     |ws, _, _, cx| {
@@ -1083,6 +1159,7 @@ impl Workspace {
                     },
                 )))
             })
+            .when(fonts, |this| this.child(Self::choose_fonts_button("choose-fonts", cx)))
             .child(
                 Button::new("dismiss-banner").small().ghost().icon(Icon::new(Lucide::X)).tooltip("Dismiss").on_click(
                     cx.listener(move |ws, _, _, cx| {
@@ -1097,6 +1174,14 @@ impl Workspace {
                     }),
                 ),
             )
+    }
+
+    fn choose_fonts_button(id: &'static str, cx: &mut Context<Self>) -> Button {
+        Button::new(id)
+            .small()
+            .ghost()
+            .label("Choose fonts folder…")
+            .on_click(cx.listener(|ws, _, window, cx| ws.choose_fonts_folder(&ChooseFontsFolder, window, cx)))
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1251,6 +1336,8 @@ impl Workspace {
         let Some(open) = &self.open else {
             return div().into_any_element();
         };
+        let choose_fonts =
+            fonts_missing(open.doc.read(cx).drawing()).then(|| Self::choose_fonts_button("issues-choose-fonts", cx));
         let theme = cx.theme();
         let rows =
             open.issues.iter().enumerate().map(|(i, issue)| {
@@ -1261,6 +1348,8 @@ impl Workspace {
                 };
                 h_flex()
                     .id(("issue", i))
+                    .test_support()
+                    .aria_label(format!("{}: {}", issue.title, issue.consequence))
                     .px_3()
                     .h_7()
                     .gap_2()
@@ -1295,6 +1384,7 @@ impl Workspace {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(div().flex_1().text_sm().font_semibold().child(format!("Issues ({})", open.issues.len())))
+                    .children(choose_fonts)
                     .child(
                         Button::new("close-issues")
                             .small()

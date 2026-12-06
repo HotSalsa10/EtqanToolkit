@@ -38,6 +38,9 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
             open_recent(recent),
             MenuItem::action("Close", CloseDrawing),
             MenuItem::separator(),
+            // Where Settings… goes once there is one (DESIGN §5.1).
+            MenuItem::action("Choose fonts folder…", ChooseFontsFolder),
+            MenuItem::separator(),
             MenuItem::action("Exit", Exit),
         ]),
         Menu::new("Edit").items([MenuItem::action("Undo", Undo), MenuItem::action("Redo", Redo)]),

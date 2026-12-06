@@ -1,6 +1,6 @@
 //! What the app remembers between runs (docs/DESIGN.md §5.3, §6.5): recent
 //! drawings, the drawing open at exit, each drawing's view and layer changes,
-//! the theme, the window and the docks.
+//! the font folders chosen, the theme, the window and the docks.
 //!
 //! One small JSON file in the user's app-data folder, replaced atomically,
 //! written half a second after the last change and again at quit. Without
@@ -18,6 +18,8 @@ const VERSION: u32 = 1;
 pub const RECENT_MAX: usize = 10;
 /// Drawings whose view and layer changes are remembered.
 const DRAWINGS_MAX: usize = 50;
+/// Font folders kept; older ones drop off.
+const FONT_DIRS_MAX: usize = 10;
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +39,8 @@ pub struct State {
     pub restoring: Option<PathBuf>,
     /// Most recent first.
     pub drawings: Vec<DrawingMemory>,
+    /// Folders the user chose for SHX fonts, most recent first.
+    pub font_dirs: Vec<PathBuf>,
 }
 
 impl Default for State {
@@ -50,6 +54,7 @@ impl Default for State {
             session: None,
             restoring: None,
             drawings: Vec::new(),
+            font_dirs: Vec::new(),
         }
     }
 }
@@ -136,6 +141,13 @@ impl State {
 
     pub fn memory(&self, path: &Path) -> Option<&DrawingMemory> {
         self.drawings.iter().find(|d| same_path(&d.path, path))
+    }
+
+    /// Put `dir` first among the font folders.
+    pub fn add_font_dir(&mut self, dir: &Path) {
+        self.font_dirs.retain(|d| !same_path(d, dir));
+        self.font_dirs.insert(0, dir.to_path_buf());
+        self.font_dirs.truncate(FONT_DIRS_MAX);
     }
 
     /// Store what the user did to a drawing, replacing older memory of it.
@@ -300,10 +312,23 @@ mod tests {
     }
 
     #[test]
+    fn font_folders_put_the_latest_first_without_duplicates() {
+        let mut s = State::default();
+        for i in 0..12 {
+            s.add_font_dir(Path::new(&format!("/fonts/{i}")));
+        }
+        s.add_font_dir(Path::new("/fonts/5"));
+        assert_eq!(s.font_dirs.len(), FONT_DIRS_MAX);
+        assert_eq!(s.font_dirs[0], Path::new("/fonts/5"));
+        assert_eq!(s.font_dirs.iter().filter(|d| *d == Path::new("/fonts/5")).count(), 1);
+    }
+
+    #[test]
     fn state_survives_a_round_trip_and_tolerates_missing_and_unknown_fields() {
         let mut s = State::default();
         s.theme = Some(ThemeChoice::Light);
         s.add_recent(Path::new("/d/a.dwg"), 1);
+        s.add_font_dir(Path::new("/fonts"));
         s.remember(DrawingMemory {
             path: "/d/a.dwg".into(),
             view: Some(SavedView { center: [1.5, -2.0], scale: 0.25 }),

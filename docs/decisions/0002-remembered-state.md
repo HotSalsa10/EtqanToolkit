@@ -16,7 +16,8 @@ It holds:
 - the dock layout;
 - the last 10 recent drawings;
 - the drawing open at exit;
-- for the 50 most recent drawings, the last view and the layers the user changed.
+- for the 50 most recent drawings, the last view and the layers the user changed;
+- the last 10 font folders the user chose (ADR-0003).
 
 Saving:
 

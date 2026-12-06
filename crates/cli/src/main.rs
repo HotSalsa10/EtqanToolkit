@@ -1,7 +1,7 @@
 //! `etk`: test the engine on real drawings from the command line.
 //!
 //! ```text
-//! etk info <file.dwg>
+//! etk info <file.dwg>              (fonts: ETK_FONT_DIRS, separated like PATH)
 //! etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N] [--size 1920x1080] [--light] [--wide-lines] [--repeat N]
 //! ```
 
@@ -26,7 +26,9 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn open(path: &str) -> anyhow::Result<Drawing> {
-    load(path, &LoadOptions::default()).with_context(|| format!("could not open {path}"))
+    // Font folders as for the app: ETK_FONT_DIRS, separated like PATH.
+    let font_dirs = std::env::var_os("ETK_FONT_DIRS").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
+    load(path, &LoadOptions { font_dirs, ..Default::default() }).with_context(|| format!("could not open {path}"))
 }
 
 fn info(path: &str) -> anyhow::Result<()> {
@@ -74,15 +76,16 @@ fn info(path: &str) -> anyhow::Result<()> {
     if !rep.missing_images.is_empty() {
         println!("missing images: {}", rep.missing_images.len());
     }
-    if !rep.missing_fonts.is_empty() {
-        println!("missing fonts: {:?}", rep.missing_fonts);
+    for f in &rep.missing_fonts {
+        let why = if f.unreadable.is_some() { "can't be read" } else { "not found" };
+        println!("font {}: {why}, {} texts in a stand-in font", f.name, f.texts);
     }
     if !rep.other_skipped.is_empty() {
         println!("other skipped: {:?}", rep.other_skipped);
     }
     println!(
-        "not drawn yet: {} TrueType text runs, {} images, {} rays/xlines",
-        rep.ttf_text_runs, rep.images, rep.infinite_lines
+        "not drawn yet: {} texts in TrueType fonts (stand-in font), {} images, {} rays/xlines",
+        rep.truetype_texts, rep.images, rep.infinite_lines
     );
     Ok(())
 }

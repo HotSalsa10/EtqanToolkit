@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use etk_drawing::Drawing;
-use etk_viewer::{Region, Workspace, persist};
+use etk_drawing::{Drawing, MissingFont};
+use etk_viewer::{ChooseFontsFolder, Region, Workspace, persist};
 use gpui_kit::component::{GlobalState, WindowExt as _, menu::AppMenuBar};
 use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
@@ -660,4 +660,93 @@ fn the_title_shows_the_full_path_on_hover(cx: &mut TestAppContext) {
         assert_eq!(tip.label().map(|l| l.to_string()), Some(plan_path().display().to_string()));
     })
     .unwrap();
+}
+
+/// The plan, with two SHX fonts missing that 30 of its texts use.
+fn plan_missing_fonts() -> Drawing {
+    let mut drawing = plan();
+    drawing.report.missing_fonts = vec![
+        MissingFont { name: "xarb.shx".into(), texts: 28, unreadable: None },
+        MissingFont { name: "romans.shx".into(), texts: 2, unreadable: None },
+    ];
+    drawing
+}
+
+/// A new folder holding these (empty) files.
+fn folder_with(name: &str, files: &[&str]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("etk-ui-fonts-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for file in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Answer the folder prompt the app is showing.
+fn choose_folder(cx: &mut TestAppContext, dir: &std::path::Path) {
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "a folder prompt opened");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files, "it asks for a folder");
+        Some(vec![dir.to_path_buf()])
+    });
+    cx.run_until_parked();
+}
+
+fn banner(window: &mut Window) -> String {
+    window.try_find("banner-text").and_then(|b| b.label().map(|l| l.to_string())).unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn missing_fonts_lead_to_choosing_a_fonts_folder(cx: &mut TestAppContext) {
+    let (handle, workspace) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |ws, cx| ws.open_drawing(plan_missing_fonts(), window, cx));
+        window.render_frame(cx);
+        assert_eq!(
+            banner(window),
+            "2 SHX fonts are missing, so 30 texts use a stand-in font; Arabic may show as Latin letters."
+        );
+        window.click("choose-fonts", cx);
+    })
+    .unwrap();
+
+    // A folder without them changes nothing and isn't kept.
+    let elsewhere = folder_with("elsewhere", &["other.shx"]);
+    choose_folder(cx, &elsewhere);
+    cx.update(|cx| assert!(persist::state(cx).unwrap().font_dirs.is_empty(), "not kept"));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(banner(window).starts_with("2 SHX fonts"), "the drawing wasn't reopened: {}", banner(window));
+        // The Issues panel says what each font changes, and offers the same.
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        let first = window.find(("issue", 0usize)).label().map(|l| l.to_string());
+        assert_eq!(first.as_deref(), Some("SHX font xarb.shx not found: 28 texts drawn in a stand-in font"));
+        window.click("issues-choose-fonts", cx);
+    })
+    .unwrap();
+
+    // A folder with one of them, in a subfolder and in other letter case,
+    // is kept and the drawing reopens (the test plan's file is gone, so
+    // reopening it ends in "Can't open").
+    let office = folder_with("office", &["AutoCAD 2024/Fonts/XARB.SHX"]);
+    choose_folder(cx, &office);
+    cx.update(|cx| assert_eq!(persist::state(cx).unwrap().font_dirs, vec![office.clone()]));
+    wait_for(cx, handle, "the drawing to reopen", |window| banner(window).starts_with("Can't open plan.dwg"));
+
+    // With no drawing open, the folder is kept for the next one.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-w", cx);
+        window.dispatch_action(Box::new(ChooseFontsFolder), cx);
+    })
+    .unwrap();
+    choose_folder(cx, &elsewhere);
+    cx.update(|cx| assert_eq!(persist::state(cx).unwrap().font_dirs, vec![elsewhere.clone(), office.clone()]));
+    for dir in [elsewhere, office] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
