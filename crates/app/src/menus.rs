@@ -65,6 +65,11 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
                     .items([MenuItem::action("Dark", UseDarkTheme), MenuItem::action("Light", UseLightTheme)]),
             ),
         ]),
+        Menu::new("Help").items([
+            MenuItem::action("Keyboard shortcuts", ShowKeyboardShortcuts),
+            MenuItem::separator(),
+            MenuItem::action("About Etqan Toolkit", ShowAbout),
+        ]),
     ]
 }
 

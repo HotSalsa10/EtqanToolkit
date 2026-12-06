@@ -140,6 +140,10 @@ impl Workspace {
                 ws.remember(cx);
                 persist::save_now(cx);
             }),
+            // Focus never goes nowhere: when what had it is gone (a dialog
+            // opened from a menu gives focus back to the closed menu), it
+            // goes to the drawing, or the start screen.
+            cx.on_focus_lost(window, |ws, window, cx| ws.focus_region(Region::Drawing, window, cx)),
         ];
         let mut ws = Self {
             focus,
@@ -701,6 +705,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::prompt_open))
             .on_action(cx.listener(Self::open_recent))
             .on_action(cx.listener(Self::reset_layout))
+            .on_action(cx.listener(|_, _: &ShowKeyboardShortcuts, window, cx| crate::help::open_shortcuts(window, cx)))
+            .on_action(cx.listener(|_, _: &ShowAbout, window, cx| crate::help::open_about(window, cx)))
             .on_action(cx.listener(|ws, _: &NextRegion, window, cx| ws.cycle_regions(true, window, cx)))
             .on_action(cx.listener(|ws, _: &PreviousRegion, window, cx| ws.cycle_regions(false, window, cx)))
             .on_action(cx.listener(Self::focus_drawing))

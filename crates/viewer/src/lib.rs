@@ -8,6 +8,7 @@ mod actions;
 mod canvas;
 mod document;
 mod format;
+mod help;
 mod issues;
 mod layers;
 mod palette;

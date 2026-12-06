@@ -8,7 +8,7 @@ use etk_viewer::{Region, Workspace, persist};
 use gpui_kit::component::{GlobalState, WindowExt as _, menu::AppMenuBar};
 use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Menu, MenuItem, MouseButton, Role, ScrollDelta,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Menu, MenuItem, MouseButton, OwnedMenu, Role, ScrollDelta,
     TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 
@@ -35,6 +35,20 @@ fn plan_path() -> PathBuf {
 }
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+    open_with_menus(cx, Vec::new())
+}
+
+/// `open` with these menus in the menu bar.
+fn open_with_menus(cx: &mut TestAppContext, menus: Vec<OwnedMenu>) -> (AnyWindowHandle, Entity<Workspace>) {
+    open_in(cx, menus, size(px(1000.), px(700.)))
+}
+
+/// `open` with these menus, in a window of this size.
+fn open_in(
+    cx: &mut TestAppContext,
+    menus: Vec<OwnedMenu>,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     // Tiles render on rayon's threads, so finished tiles wake the UI from
     // outside the test scheduler. The checks below do not depend on that timing.
     cx.executor().allow_parking();
@@ -43,11 +57,12 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
         // Remembered for this test only; nothing is read from or written to disk.
         persist::init_in_memory(cx);
         etk_viewer::init(cx);
+        GlobalState::global_mut(cx).set_app_menus(menus);
     });
     let (handle, workspace) = cx.update(|cx| {
         let menu_bar = AppMenuBar::new(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(1000.), px(700.))))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), window_size))),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(menu_bar, window, cx)))
@@ -405,6 +420,188 @@ fn right_click_menus_offer_what_applies_where_you_click(cx: &mut TestAppContext)
         assert!(items.contains(&"Previous view".to_string()), "{items:?}");
         assert!(items.contains(&"Unisolate layers".to_string()), "{items:?}");
         assert!(items.contains(&"Undo".to_string()), "{items:?}");
+    })
+    .unwrap();
+}
+
+/// The shortcut sheet's rows on screen, as "Name, keys".
+fn shortcut_rows(window: &Window) -> Vec<String> {
+    window
+        .elements()
+        .into_iter()
+        .filter(|e| matches!(e.path().last(), Some(gpui_kit::ElementId::NamedInteger(name, _)) if name == "shortcut"))
+        .map(|row| row.label().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Menus with the app's keyed commands, as the real menus have them.
+fn keyed_menus() -> Vec<OwnedMenu> {
+    use etk_viewer::*;
+    let file = Menu::new("File")
+        .items([MenuItem::action("Open drawing…", OpenDrawing), MenuItem::action("Close", CloseDrawing)]);
+    let edit = Menu::new("Edit").items([MenuItem::action("Undo", Undo), MenuItem::action("Redo", Redo)]);
+    let view = Menu::new("View").items([
+        MenuItem::action("Command palette…", OpenCommandPalette),
+        MenuItem::action("Zoom in", ZoomIn),
+        MenuItem::action("Zoom out", ZoomOut),
+        MenuItem::action("Zoom to main content", ZoomToContent),
+        MenuItem::action("Zoom extents", ZoomExtents),
+        MenuItem::action("Previous view", PreviousView),
+        MenuItem::action("Next view", NextView),
+        MenuItem::action("Layers and sheets", ToggleLayersPanel),
+        MenuItem::action("Issues", ToggleIssuesPanel),
+        MenuItem::action("Hide or show panels", ToggleAllPanels),
+    ]);
+    let help = Menu::new("Help").items([MenuItem::action("Keyboard shortcuts", ShowKeyboardShortcuts)]);
+    vec![file.owned(), edit.owned(), view.owned(), help.owned()]
+}
+
+#[gpui_kit::test]
+fn the_shortcut_sheet_lists_real_keys_and_searches_them(cx: &mut TestAppContext) {
+    let (handle, ws) = open_with_menus(cx, keyed_menus());
+    cx.update_window(handle, |_, window, cx| window.press("f1", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx), "F1 opens the sheet");
+        let rows = shortcut_rows(window);
+        assert!(rows.iter().any(|r| r.starts_with("Issues, ") && r.ends_with('J')), "keys come from the keymap: {rows:?}");
+        assert!(!rows.iter().any(|r| r.starts_with("Zoom extents")), "commands without a key are left out: {rows:?}");
+        assert!(!rows.iter().any(|r| r == "Context menu, Right-click"), "the last row starts off screen: {rows:?}");
+        // The list wraps: Up from the search goes to the last row.
+        window.press("up", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let rows = shortcut_rows(window);
+        assert!(rows.iter().any(|r| r == "Context menu, Right-click"), "Up reaches the last row: {rows:?}");
+        assert!(rows.iter().any(|r| r == "Pan, Middle-drag"), "{rows:?}");
+        let context_menu = rows.iter().find(|r| r.starts_with("Context menu, ")).expect("context menu row");
+        assert!(context_menu.contains("Shift+F10"), "laptops have no Menu key: {context_menu}");
+        window.input("f6", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let rows = shortcut_rows(window);
+        assert_eq!(rows.len(), 2, "F6 and Shift+F6: {rows:?}");
+        assert!(rows.iter().all(|r| r.contains("F6")), "{rows:?}");
+        window.press("escape", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx), "Esc closes the sheet");
+        assert_eq!(region(&ws, window, cx), Some(Region::Drawing), "focus goes back where it was");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn about_shows_the_version_and_enter_closes_it(cx: &mut TestAppContext) {
+    let (handle, _) = open(cx);
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::ShowAbout), cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+        let focused = |id: &'static str| window.try_find(id).and_then(|e| e.focused());
+        assert_eq!(focused("close-about"), Some(true), "Close has focus");
+        assert_eq!(focused("copy-version"), Some(false));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx), "Close has focus, so Enter closes"))
+        .unwrap();
+}
+
+/// Help menu items open their dialogs with focus inside, though the menu
+/// puts focus back where it was as it closes.
+#[gpui_kit::test]
+fn help_menu_dialogs_take_the_keyboard(cx: &mut TestAppContext) {
+    let help = Menu::new("Help").items([
+        MenuItem::action("Keyboard shortcuts", etk_viewer::ShowKeyboardShortcuts),
+        MenuItem::action("About Etqan Toolkit", etk_viewer::ShowAbout),
+        MenuItem::action("Command palette…", etk_viewer::OpenCommandPalette),
+    ]);
+    let (handle, ws) = open_with_menus(cx, vec![help.owned()]);
+    for (downs, typed) in [(1, true), (2, false), (3, true)] {
+        // Keyboard into the menu bar, open Help, pick the item.
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx)).unwrap();
+        settle(cx, handle);
+        for _ in 0..4 {
+            let at_menus = cx.update_window(handle, |_, window, cx| region(&ws, window, cx)).unwrap() == Some(Region::MenuBar);
+            if at_menus {
+                break;
+            }
+            cx.update_window(handle, |_, window, cx| window.press("f6", cx)).unwrap();
+            settle(cx, handle);
+        }
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(region(&ws, window, cx), Some(Region::MenuBar));
+            window.press("enter", cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            for _ in 0..downs {
+                window.press("down", cx);
+            }
+            window.press("enter", cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.has_active_dialog(cx), "item {downs} opens a dialog");
+            if typed {
+                window.input("region", cx);
+            }
+        })
+        .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            if typed && downs == 1 {
+                assert_eq!(shortcut_rows(window), ["Next region, F6", "Previous region, Shift+F6"], "typing reaches the search");
+            }
+            window.press("escape", cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        if downs == 3 {
+            // The palette's first Esc clears what was typed, so it is still
+            // open only if the typing reached it.
+            cx.update_window(handle, |_, window, cx| {
+                assert!(window.has_active_dialog(cx), "the palette took the typing");
+                window.press("escape", cx);
+            })
+            .unwrap();
+            settle(cx, handle);
+        }
+        cx.update_window(handle, |_, window, cx| {
+            assert!(!window.has_active_dialog(cx), "Esc closes dialog {downs}");
+            assert_eq!(region(&ws, window, cx), Some(Region::Drawing), "focus goes to the drawing, not nowhere");
+        })
+        .unwrap();
+    }
+}
+
+/// At the smallest window (960 × 600) the whole sheet stays inside it:
+/// gpui-kit moves a dialog up when it would not fit.
+#[gpui_kit::test]
+fn the_shortcut_sheet_fits_the_smallest_window(cx: &mut TestAppContext) {
+    let (handle, _) = open_in(cx, keyed_menus(), size(px(960.), px(600.)));
+    cx.update_window(handle, |_, window, cx| window.press("f1", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let bottom = window
+            .elements()
+            .into_iter()
+            .filter(|e| matches!(e.path().last(), Some(gpui_kit::ElementId::NamedInteger(name, _)) if name == "shortcut"))
+            .filter(|e| e.visible())
+            .map(|e| e.bounds().bottom())
+            .fold(px(0.), |a, b| a.max(b));
+        assert!(bottom > px(0.), "rows are shown");
+        assert!(bottom <= window.viewport_size().height, "the sheet ends at {bottom:?}, inside the window");
     })
     .unwrap();
 }

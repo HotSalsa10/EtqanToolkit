@@ -60,6 +60,10 @@ actions!(
         PreviousRegion,
         /// Give keyboard focus back to the drawing.
         FocusDrawing,
+        /// List every keyboard shortcut and mouse gesture.
+        ShowKeyboardShortcuts,
+        /// The app's name and version.
+        ShowAbout,
     ]
 );
 
@@ -75,6 +79,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let canvas = Some(CANVAS);
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, ws),
+        // F1 is the help key; the menu shows Ctrl+?, the later binding.
+        KeyBinding::new("f1", ShowKeyboardShortcuts, ws),
+        KeyBinding::new("ctrl-?", ShowKeyboardShortcuts, ws),
         KeyBinding::new("f6", NextRegion, ws),
         KeyBinding::new("shift-f6", PreviousRegion, ws),
         // Last in the Esc order (DESIGN §8): when nothing closer used it.

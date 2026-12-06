@@ -13,7 +13,7 @@ use gpui_kit::component::{
     kbd::Kbd,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, FocusHandle, Global, OwnedMenuItem, ParentElement as _, SharedString, Styled as _,
+    Action, App, AppContext as _, FocusHandle, Focusable as _, Global, OwnedMenuItem, ParentElement as _, SharedString, Styled as _,
     Window, div, px,
 };
 
@@ -35,6 +35,8 @@ fn synonyms(action: &str) -> &'static [&'static str] {
         "viewer::ToggleLayersPanel" => &["LA", "LAYER", "layer manager"],
         "viewer::ToggleIssuesPanel" => &["problems", "missing fonts", "warnings"],
         "viewer::ToggleAllPanels" => &["full screen", "clean screen", "docks"],
+        "viewer::ShowKeyboardShortcuts" => &["keys", "hotkeys", "keyboard", "help"],
+        "viewer::ShowAbout" => &["version", "help"],
         "app::Exit" => &["QUIT", "close window"],
         "app::UseDarkTheme" => &["dark mode", "colours", "appearance"],
         "app::UseLightTheme" => &["light mode", "colours", "appearance"],
@@ -117,7 +119,14 @@ const RECENT: usize = 5;
 /// focus, so they behave as if their shortcut was pressed there.
 pub(crate) fn open(context: FocusHandle, window: &mut Window, cx: &mut App) {
     let state = cx.new(|cx| CommandState::new(window, cx));
+    let first_frame = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
+        // On the first frame, not at opening: View > Command palette puts
+        // focus back on the menu as it closes, after the dialog opened.
+        if first_frame.replace(false) {
+            let search = state.read(cx).focus_handle(cx);
+            search.focus(window, cx);
+        }
         let query = state.read(cx).query(cx);
         let recent = cx.try_global::<Recent>().map(|r| r.0.clone()).unwrap_or_default();
         let mut found: Vec<(u32, usize, usize, Entry)> = entries(cx)
