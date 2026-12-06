@@ -100,7 +100,7 @@ One neutral ramp per theme, tinted to the AutoCAD canvas hue (about 255°, very 
 |---|---|---|---|
 | accent text, icon, focus ring (2 px) | #5FA7FF | #1F68BC | |
 | accent fill (primary button, white text) | #2171CC | #1570D1 | |
-| row selection fill | #213957 | #D0E1F4 | |
+| row selection fill | #213957 | #D0E1F4 | gpui-kit `accent`, with `list.active_highlight` off: its default caps the list fill at 20% opacity, which leaves selection nearly invisible |
 | success | #5BBD74 | #0A7E3A | |
 | warning | #F2AF48 | #A96B00 | light: icons and fills only; text in text-primary |
 | danger | #FD736D | #B63132 | |
@@ -363,8 +363,8 @@ Examples: "3 SHX fonts are missing, so Arabic text shows as Latin letters. Choos
 
 - Contrast: text 4.5:1, large text 3:1; controls, focus rings, selection and room outlines 3:1 against neighbours. A CI test checks every token pair in §4.2. [WCAG 1.4.3, 1.4.11; Rerun]
 - Never colour alone: layer state = icon and tooltip; room type = label; review state = line style and text; diff = glyph and label; status = icon and text. [WCAG 1.4.1]
-- Focus: always visible after keyboard input; a 2 px accent ring with a 3:1 change, never clipped or hidden under sticky headers. The canvas shows a 2 px inset ring when it has keyboard focus. [WCAG 2.4.7, 2.4.11, 2.4.13; gpui-kit; proposal]
-- Keyboard: every task works without a mouse. F6/Shift+F6 cycle title bar, left dock, canvas, bottom dock, right dock; Tab moves within a region; arrows within lists. No traps: F6 always leaves the canvas. Splitters take focus and resize with arrows (the non-drag alternative). Targets at least 24×24 px. [WCAG 2.1.1, 2.1.2, 2.5.7, 2.5.8; MS Win32]
+- Focus: always visible after keyboard input; a 2 px accent ring with a 3:1 change, never clipped or hidden under sticky headers. The canvas shows a 2 px inset ring when it has keyboard focus, and so do the panel lists; a click focuses without the ring, as `:focus-visible` does. [WCAG 2.4.7, 2.4.11, 2.4.13; gpui-kit; proposal]
+- Keyboard: every task works without a mouse. F6/Shift+F6 cycle title bar (lands on File; Enter opens it), left dock, canvas, bottom dock, right dock, skipping hidden ones; from outside them F6 goes to the canvas. Esc that nothing closer uses returns focus to the canvas. Tab moves within a region; arrows within lists. No traps: F6 always leaves the canvas. Splitters take focus and resize with arrows (the non-drag alternative). Targets at least 24×24 px. [WCAG 2.1.1, 2.1.2, 2.5.7, 2.5.8; MS Win32]
 - Text: honour Windows text scaling (100–225%) for chrome text, not drawing content; nothing clips at interface size 16. GPUI support to verify. [MS text scaling; WCAG 1.4.4]
 - High contrast: chrome switches to Windows system colour pairs with 2 px borders on menus and dialogs; rooms become outline and hatch. GPUI support to verify. Reduced motion from the OS is honoured (gpui-kit reads it); icon-only controls have accessible names (AccessKit; UIA coverage to verify). [MS contrast themes; gpui-kit; research inference]
 - DPI: Per-Monitor V2; on a DPI change, use the suggested rectangle and re-rasterise text, icons and tiles; line weights and pick tolerance scale with DPI. [MS high DPI; research inference]

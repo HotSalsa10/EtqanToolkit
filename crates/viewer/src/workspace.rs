@@ -23,14 +23,14 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
 use crate::actions::*;
-use crate::canvas::DrawingCanvas;
+use crate::canvas::{DrawingCanvas, focus_ring};
 use crate::document::{DrawingDoc, LoadEvent, STAGES, file_name, overall_progress, start_load};
 use crate::format::{count, number, units};
 use crate::issues::{Effect, Issue, issues, summary};
@@ -43,6 +43,16 @@ pub const APP_NAME: &str = "Etqan Toolkit";
 
 /// Background work shows nothing for its first 300 ms (DESIGN §7).
 const REVEAL_AFTER: Duration = Duration::from_millis(300);
+/// The regions F6 and Shift+F6 move between (DESIGN §11), in order. The
+/// right dock comes later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    MenuBar,
+    LeftPanel,
+    Drawing,
+    BottomPanel,
+}
+
 /// A drawing reopened at start-up counts as safe after this long on screen.
 const RESTORE_SAFE_AFTER: Duration = Duration::from_secs(5);
 
@@ -79,6 +89,8 @@ struct Failure {
 
 pub struct Workspace {
     focus: FocusHandle,
+    /// One per region, on its container; not tab stops themselves.
+    regions: [FocusHandle; 4],
     menu_bar: Entity<AppMenuBar>,
     open: Option<Open>,
     opening: Option<Opening>,
@@ -131,6 +143,7 @@ impl Workspace {
         ];
         let mut ws = Self {
             focus,
+            regions: std::array::from_fn(|_| cx.focus_handle()),
             menu_bar,
             open: None,
             opening: None,
@@ -168,6 +181,80 @@ impl Workspace {
             }
             l.focus(window, cx);
         });
+    }
+
+    fn region_handle(&self, region: Region) -> &FocusHandle {
+        &self.regions[region as usize]
+    }
+
+    /// The region holding keyboard focus, if any.
+    pub fn focused_region(&self, window: &Window, cx: &App) -> Option<Region> {
+        [Region::MenuBar, Region::LeftPanel, Region::Drawing, Region::BottomPanel]
+            .into_iter()
+            .find(|r| self.region_handle(*r).contains_focused(window, cx))
+    }
+
+    /// Regions on screen, in F6 order.
+    fn visible_regions(&self) -> Vec<Region> {
+        let mut regions = vec![Region::MenuBar];
+        if self.layers_open {
+            regions.push(Region::LeftPanel);
+        }
+        regions.push(Region::Drawing);
+        if self.open.is_some() && self.issues_open {
+            regions.push(Region::BottomPanel);
+        }
+        regions
+    }
+
+    /// F6 and Shift+F6. From outside every region, both go to the drawing.
+    fn cycle_regions(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let regions = self.visible_regions();
+        let n = regions.len();
+        let next = match self.focused_region(window, cx).and_then(|r| regions.iter().position(|x| *x == r)) {
+            Some(i) if forward => regions[(i + 1) % n],
+            Some(i) => regions[(i + n - 1) % n],
+            None => Region::Drawing,
+        };
+        self.focus_region(next, window, cx);
+    }
+
+    /// Focus the region's main control: the drawing, the active list, or
+    /// else its first focusable control.
+    pub fn focus_region(&mut self, region: Region, window: &mut Window, cx: &mut Context<Self>) {
+        match (region, &self.open) {
+            (Region::Drawing, Some(open)) if self.opening.is_none() => {
+                return window.focus(&open.canvas.focus_handle(cx), cx);
+            }
+            (Region::Drawing, None)
+                if self.opening.is_none() && self.failure.is_none() && !self.recent_seen.is_empty() =>
+            {
+                return self.focus_recent(window, cx);
+            }
+            (Region::LeftPanel, Some(open)) if self.opening.is_none() => {
+                return if self.left_tab == 0 {
+                    open.layers.update(cx, |l, cx| l.focus(window, cx))
+                } else {
+                    open.sheets.update(cx, |l, cx| l.focus(window, cx))
+                };
+            }
+            _ => {}
+        }
+        // The container is in the tab order (not as a stop), so the next stop
+        // after it is the region's first control.
+        let container = self.region_handle(region).clone();
+        window.focus(&container, cx);
+        window.focus_next(cx);
+        if !container.contains_focused(window, cx) {
+            window.focus(&container, cx);
+        }
+    }
+
+    /// Esc, when nothing closer used it: back to the drawing.
+    fn focus_drawing(&mut self, _: &FocusDrawing, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_region(window, cx) != Some(Region::Drawing) {
+            self.focus_region(Region::Drawing, window, cx);
+        }
     }
 
     /// Reopen the drawing that was open when the app last quit (DESIGN §6.5),
@@ -549,6 +636,15 @@ fn explain(e: &anyhow::Error, path: &Path) -> String {
     )
 }
 
+/// Whether a list itself (not its filter field) has focus from the keyboard.
+fn keyboard_focused<D: gpui_kit::component::list::ListDelegate>(
+    list: &Entity<ListState<D>>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    window.last_input_was_keyboard() && list.read(cx).focus_handle(cx).is_focused(window)
+}
+
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -566,6 +662,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::prompt_open))
             .on_action(cx.listener(Self::open_recent))
             .on_action(cx.listener(Self::reset_layout))
+            .on_action(cx.listener(|ws, _: &NextRegion, window, cx| ws.cycle_regions(true, window, cx)))
+            .on_action(cx.listener(|ws, _: &PreviousRegion, window, cx| ws.cycle_regions(false, window, cx)))
+            .on_action(cx.listener(Self::focus_drawing))
             .when(!self.recent_seen.is_empty(), |this| {
                 this.on_action(
                     cx.listener(|_, _: &ClearRecentDrawings, _, cx| persist::update(cx, |s| s.recent.clear())),
@@ -648,16 +747,33 @@ impl Workspace {
         let theme = cx.theme();
         // gpui-kit's default title bar background is a gradient; ours is flat (DESIGN §3).
         TitleBar::new().h(px(32.)).bg(theme.title_bar).child(
-            h_flex().flex_1().h_full().gap_2().child(div().h_full().flex_none().child(self.menu_bar.clone())).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(self.window_title.clone()),
-            ),
+            h_flex()
+                .flex_1()
+                .h_full()
+                .gap_2()
+                .child(
+                    div()
+                        .h_full()
+                        .flex_none()
+                        .track_focus(self.region_handle(Region::MenuBar))
+                        .child(self.menu_bar.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(self.window_title.clone()),
+                ),
         )
+    }
+
+    /// A region's container: it holds the region's focus handle, so F6 knows
+    /// where focus is and can step into it.
+    fn region(&self, region: Region, content: AnyElement) -> Div {
+        div().size_full().track_focus(self.region_handle(region)).child(content)
     }
 
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -682,27 +798,33 @@ impl Workspace {
                     .fixed()
                     // Present in every state so the layout never jumps (DESIGN §10).
                     .visible(self.layers_open)
-                    .child(self.render_left_dock(cx)),
+                    .child({
+                        let dock = self.render_left_dock(window, cx);
+                        self.region(Region::LeftPanel, dock)
+                    }),
             )
             .child(
                 resizable_panel().child(
                     v_resizable("workspace-rows")
                         .with_state(&self.rows)
-                        .child(resizable_panel().child(self.render_center(window, cx)))
+                        .child(resizable_panel().child({
+                            let center = self.render_center(window, cx);
+                            self.region(Region::Drawing, center)
+                        }))
                         .child(
                             resizable_panel()
                                 .size(bottom)
                                 .size_range(rem * 8.0..rem * 60.0)
                                 .fixed()
                                 .visible(has_drawing && self.issues_open)
-                                .child(self.render_issues(cx)),
+                                .child(self.region(Region::BottomPanel, self.render_issues(cx))),
                         ),
                 ),
             )
             .into_any_element()
     }
 
-    fn render_left_dock(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_left_dock(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = TabBar::new("left-dock-tabs")
             .underline()
             .small()
@@ -758,7 +880,14 @@ impl Workspace {
                     )
                 })
                 .child(
-                    div().flex_1().min_h_0().child(List::new(&open.layers).small().search_placeholder("Filter layers")),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(List::new(&open.layers).small().search_placeholder("Filter layers"))
+                        .when(keyboard_focused(&open.layers, window, cx), |this| {
+                            this.child(focus_ring("layers-focus-ring", theme.ring))
+                        }),
                 )
                 .child(
                     h_flex().px_2().py_1().gap_2().border_t_1().border_color(theme.border).child(
@@ -779,7 +908,11 @@ impl Workspace {
         } else {
             div()
                 .size_full()
+                .relative()
                 .child(List::new(&open.sheets).small().search_placeholder("Filter sheets"))
+                .when(keyboard_focused(&open.sheets, window, cx), |this| {
+                    this.child(focus_ring("sheets-focus-ring", theme.ring))
+                })
                 .into_any_element()
         };
         v_flex()

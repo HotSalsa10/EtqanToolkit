@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use etk_drawing::Drawing;
-use etk_viewer::{Workspace, persist};
+use etk_viewer::{Region, Workspace, persist};
 use gpui_kit::component::{GlobalState, WindowExt as _, menu::AppMenuBar};
 use gpui_kit::test::{ClickOptions, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, Menu, MenuItem, MouseButton, ScrollDelta, TestAppContext, Window,
-    WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Menu, MenuItem, MouseButton, ScrollDelta, TestAppContext,
+    Window, WindowBounds, WindowOptions, point, px, size,
 };
 
 /// A 1,000 × 1,000 plan of 400 short lines, plus one stray line far away
@@ -271,4 +271,56 @@ fn a_drawing_that_closed_the_app_is_not_reopened(cx: &mut TestAppContext) {
         let state = persist::state(cx).unwrap();
         assert_eq!((state.session.clone(), state.restoring.clone()), (None, None), "not tried again");
     });
+}
+
+fn region(workspace: &Entity<Workspace>, window: &Window, cx: &App) -> Option<Region> {
+    workspace.read(cx).focused_region(window, cx)
+}
+
+#[gpui_kit::test]
+fn f6_moves_between_regions_and_esc_returns_to_the_drawing(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(region(&ws, window, cx), Some(Region::Drawing), "an opened drawing has focus");
+        // Issues is closed, so F6 wraps from the drawing to the menu bar.
+        window.press("f6", cx);
+        assert_eq!(region(&ws, window, cx), Some(Region::MenuBar));
+        window.press("f6", cx);
+        assert_eq!(region(&ws, window, cx), Some(Region::LeftPanel));
+        window.render_frame(cx);
+        assert!(window.try_find("layers-focus-ring").is_some(), "the focused layer list shows it");
+        window.press("f6", cx);
+        assert_eq!(region(&ws, window, cx), Some(Region::Drawing));
+
+        window.press("ctrl-j", cx);
+        window.press("f6", cx);
+        assert_eq!(region(&ws, window, cx), Some(Region::BottomPanel), "an open Issues panel joins the cycle");
+        window.press("shift-f6", cx);
+        assert_eq!(region(&ws, window, cx), Some(Region::Drawing));
+        window.press("shift-f6", cx);
+        assert_eq!(region(&ws, window, cx), Some(Region::LeftPanel), "Shift+F6 goes back");
+
+        // Esc in the layer list: nothing closer uses it, so back to the drawing.
+        window.press("escape", cx);
+        assert_eq!(region(&ws, window, cx), Some(Region::Drawing));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_drawing_shows_keyboard_focus_but_not_after_a_click(cx: &mut TestAppContext) {
+    let (handle, _) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("f6", cx);
+        window.press("shift-f6", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-focus-ring").is_some(), "keyboard focus on the drawing is visible");
+        window.click("drawing-canvas", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-focus-ring").is_none(), "a click focuses without the ring");
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-focus-ring").is_some(), "the ring returns with the next key");
+    })
+    .unwrap();
 }

@@ -14,8 +14,10 @@ use gpui_kit::{
     App, Bounds, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior,
     Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PinchEvent, Pixels, Point, Render, RenderImage, Rgba, ScrollDelta, ScrollEvent, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, canvas, div, fill, point, px, size,
+    Subscription, Task, TestSupportExt as _, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
+
+use gpui_kit::component::ActiveTheme as _;
 
 use crate::actions::*;
 use crate::document::DrawingDoc;
@@ -449,10 +451,14 @@ impl Focusable for DrawingCanvas {
 }
 
 impl Render for DrawingCanvas {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let paint_entity = entity.clone();
         let panning = self.panning.is_some();
+        // Keyboard focus shows as a 2 px inset ring (DESIGN §11); after a
+        // click it stays hidden, as :focus-visible does.
+        let ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let ring_color = cx.theme().ring;
         div()
             .id("drawing-canvas")
             .test_support()
@@ -467,6 +473,7 @@ impl Render for DrawingCanvas {
             .on_action(cx.listener(|c, _: &NudgeUp, _, cx| c.pan_fraction(0.0, -0.02, cx)))
             .on_action(cx.listener(|c, _: &NudgeDown, _, cx| c.pan_fraction(0.0, 0.02, cx)))
             .size_full()
+            .relative()
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -482,7 +489,17 @@ impl Render for DrawingCanvas {
                 )
                 .size_full(),
             )
+            // Drawn over the drawing, outside layout, so showing it never
+            // resizes the canvas.
+            .when(ring, |this| this.child(focus_ring("canvas-focus-ring", ring_color)))
     }
+}
+
+/// The 2 px inset keyboard-focus ring for a large region (DESIGN §11). Put it
+/// last in a `relative` container: it draws over the content, outside layout,
+/// and takes no clicks.
+pub(crate) fn focus_ring(id: &'static str, color: Hsla) -> impl IntoElement {
+    div().id(id).test_support().absolute().inset_0().border_2().border_color(color)
 }
 
 fn paint(bounds: Bounds<Pixels>, hitbox: &Hitbox, frame: Frame, panning: bool, window: &mut Window) {

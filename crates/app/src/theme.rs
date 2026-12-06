@@ -17,6 +17,10 @@ pub fn init(cx: &mut App) {
                 theme.apply_config(&Rc::new(config.clone()));
             }
         }
+        // Selected rows use `accent` at full strength (DESIGN §4.2). The
+        // default "active highlight" caps the fill at 20% opacity, which made
+        // the selected row almost invisible.
+        theme.list.active_highlight = false;
     });
     // The theme chosen last time (DESIGN §5.3); dark until one is chosen.
     if persist::state(cx).and_then(|s| s.theme) == Some(ThemeChoice::Light) {

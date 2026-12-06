@@ -54,6 +54,12 @@ actions!(
         ClearRecentDrawings,
         /// Put the panels back to where they start on first run.
         ResetLayout,
+        /// Move focus to the next region: menu bar, left panel, drawing, bottom panel.
+        NextRegion,
+        /// Move focus to the previous region.
+        PreviousRegion,
+        /// Give keyboard focus back to the drawing.
+        FocusDrawing,
     ]
 );
 
@@ -69,6 +75,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let canvas = Some(CANVAS);
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, ws),
+        KeyBinding::new("f6", NextRegion, ws),
+        KeyBinding::new("shift-f6", PreviousRegion, ws),
+        // Last in the Esc order (DESIGN §8): when nothing closer used it.
+        KeyBinding::new("escape", FocusDrawing, ws),
         KeyBinding::new("ctrl-o", OpenDrawing, ws),
         KeyBinding::new("ctrl-w", CloseDrawing, ws),
         KeyBinding::new("ctrl-=", ZoomIn, ws),
