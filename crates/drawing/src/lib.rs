@@ -429,6 +429,9 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     report_progress(Stage::Reading, 0.0);
     let t = Instant::now();
     let read_opts = DwgReadOptions::default().without_roundtrip_data().with_deferred_solid_reference_point();
+    // Open it ourselves first, so "not found" and "no permission" arrive as
+    // plain I/O errors the viewer can explain, not inside the reader's error.
+    drop(std::fs::File::open(path)?);
     let mut reader = DwgReader::from_file_with_options(path, read_opts)?;
     if let Some(p) = opts.progress.clone() {
         reader.set_progress_callback(Arc::new(move |permille: u16| p(Stage::Reading, f32::from(permille) / 1000.0)));

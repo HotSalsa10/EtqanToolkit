@@ -19,6 +19,7 @@ use gpui_kit::{
 
 use crate::actions::*;
 use crate::document::DrawingDoc;
+use crate::persist::SavedView;
 use crate::tiles::{Sprite, TileStore};
 
 /// Zoom per wheel notch. To be matched side by side with AutoCAD's default
@@ -52,6 +53,9 @@ pub struct DrawingCanvas {
     /// A view to fit at the next layout (the first view, or one asked for
     /// before the canvas had a size).
     pending_fit: Option<Rect>,
+    /// A remembered view to start from, used at the first layout if it
+    /// still overlaps the drawing.
+    pending_view: Option<SavedView>,
     /// Logical scale of the view the drawing opened at: 100% in the status
     /// bar. Model space has no natural 100% (AutoCAD shows no zoom number),
     /// and the main content can be hundreds of times larger than a saved
@@ -69,7 +73,8 @@ pub struct DrawingCanvas {
 }
 
 impl DrawingCanvas {
-    pub fn new(doc: Entity<DrawingDoc>, style: CanvasStyle, cx: &mut Context<Self>) -> Self {
+    /// `start`: the view the user left this drawing at, if remembered.
+    pub fn new(doc: Entity<DrawingDoc>, style: CanvasStyle, start: Option<SavedView>, cx: &mut Context<Self>) -> Self {
         let (drawing, visible) = {
             let d = doc.read(cx);
             (d.drawing().clone(), d.visible().clone())
@@ -103,6 +108,7 @@ impl DrawingCanvas {
             camera: None,
             scale_factor: 1.0,
             pending_fit: Some(drawing.initial_view()),
+            pending_view: start,
             reference_scale: None,
             history: Vec::new(),
             history_ix: 0,
@@ -144,7 +150,10 @@ impl DrawingCanvas {
                 *cam = fitted;
                 self.record_view();
             }
-            None => self.pending_fit = Some(rect),
+            None => {
+                self.pending_fit = Some(rect);
+                self.pending_view = None;
+            }
         }
         cx.notify();
     }
@@ -164,6 +173,11 @@ impl DrawingCanvas {
         let min = Camera::fit(d.bounds, cam.width, cam.height).scale * 0.02;
         let max = Camera::fit(d.content, cam.width, cam.height).scale * 1e5;
         (min.min(cam.scale), max.max(cam.scale))
+    }
+
+    /// The current view, to remember when the drawing closes.
+    pub fn saved_view(&self) -> Option<SavedView> {
+        self.view().map(|v| SavedView { center: v.center, scale: v.scale })
     }
 
     fn view(&self) -> Option<View> {
@@ -357,6 +371,18 @@ impl DrawingCanvas {
             }
         }
         self.scale_factor = scale_factor;
+        if let Some(view) = self.pending_view.take() {
+            let mut cam = Camera { center: view.center, scale: view.scale * scale_factor as f64, width: w, height: h };
+            cam.snap();
+            let bounds = self.doc.read(cx).drawing().bounds;
+            // A remembered view that no longer shows any of the drawing (it
+            // changed in AutoCAD) is dropped for the file's own view.
+            if cam.scale.is_finite() && cam.scale > 0.0 && cam.world_rect().intersects(&bounds) {
+                self.camera = Some(cam);
+                self.pending_fit = None;
+                self.record_view();
+            }
+        }
         if let Some(rect) = self.pending_fit.take() {
             let mut cam = Camera::fit(rect, w, h);
             cam.snap();
@@ -365,7 +391,9 @@ impl DrawingCanvas {
         }
         let cam = self.camera.expect("the camera is set above");
         if first {
-            self.reference_scale = Some(cam.scale / scale_factor as f64);
+            // 100% is the file's opening view, also when a remembered view is shown.
+            let opening = self.doc.read(cx).drawing().initial_view();
+            self.reference_scale = Some(Camera::fit(opening, w, h).scale / scale_factor as f64);
             // The status bar shows the zoom, which needs the first camera.
             cx.notify();
         }

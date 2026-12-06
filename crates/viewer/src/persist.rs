@@ -1,0 +1,359 @@
+//! What the app remembers between runs (docs/DESIGN.md §5.3, §6.5): recent
+//! drawings, the drawing open at exit, each drawing's view and layer changes,
+//! the theme, the window and the docks.
+//!
+//! One small JSON file in the user's app-data folder, replaced atomically,
+//! written half a second after the last change and again at quit. Without
+//! [`init`] (tests), nothing is read or written.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui_kit::{App, BorrowAppContext as _, Global};
+use serde::{Deserialize, Serialize};
+
+const VERSION: u32 = 1;
+/// Recent drawings kept and shown (DESIGN §6.5).
+pub const RECENT_MAX: usize = 10;
+/// Drawings whose view and layer changes are remembered.
+const DRAWINGS_MAX: usize = 50;
+const SAVE_AFTER: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub version: u32,
+    pub theme: Option<ThemeChoice>,
+    pub window: Option<SavedWindow>,
+    pub layout: Layout,
+    /// Most recent first.
+    pub recent: Vec<RecentDrawing>,
+    /// The drawing open when the app last quit.
+    pub session: Option<PathBuf>,
+    /// Set while the session drawing is being reopened at start-up and
+    /// cleared once it has been shown for a while. If it is still set at the
+    /// next start, reopening crashed the app: don't try again.
+    pub restoring: Option<PathBuf>,
+    /// Most recent first.
+    pub drawings: Vec<DrawingMemory>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            theme: None,
+            window: None,
+            layout: Layout::default(),
+            recent: Vec::new(),
+            session: None,
+            restoring: None,
+            drawings: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecentDrawing {
+    pub path: PathBuf,
+    /// When it was last opened, in Unix seconds.
+    pub opened: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawingMemory {
+    pub path: PathBuf,
+    pub view: Option<SavedView>,
+    /// Layers the user turned on or off, by name. Layers not listed follow
+    /// the file, so changes made later in AutoCAD still show.
+    pub layers: BTreeMap<String, bool>,
+}
+
+/// A view independent of window size and display scaling.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedView {
+    pub center: [f64; 2],
+    /// Logical pixels per drawing unit.
+    pub scale: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub layers_open: bool,
+    pub issues_open: bool,
+    pub left_tab: usize,
+    /// Logical pixels.
+    pub left_width: Option<f32>,
+    pub bottom_height: Option<f32>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self { layers_open: true, issues_open: false, left_tab: 0, left_width: None, bottom_height: None }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowMode {
+    Windowed,
+    Maximized,
+    Fullscreen,
+}
+
+/// Window placement in logical pixels; for maximised and full-screen
+/// windows, the size they restore to.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    pub mode: WindowMode,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl State {
+    /// Put `path` first in the recent list.
+    pub fn add_recent(&mut self, path: &Path, now: i64) {
+        self.recent.retain(|r| !same_path(&r.path, path));
+        self.recent.insert(0, RecentDrawing { path: path.to_path_buf(), opened: now });
+        self.recent.truncate(RECENT_MAX);
+    }
+
+    pub fn remove_recent(&mut self, path: &Path) {
+        self.recent.retain(|r| !same_path(&r.path, path));
+    }
+
+    pub fn memory(&self, path: &Path) -> Option<&DrawingMemory> {
+        self.drawings.iter().find(|d| same_path(&d.path, path))
+    }
+
+    /// Store what the user did to a drawing, replacing older memory of it.
+    pub fn remember(&mut self, memory: DrawingMemory) {
+        self.drawings.retain(|d| !same_path(&d.path, &memory.path));
+        self.drawings.insert(0, memory);
+        self.drawings.truncate(DRAWINGS_MAX);
+    }
+}
+
+/// What to remember of the window's placement.
+pub fn saved_window(bounds: gpui_kit::WindowBounds) -> SavedWindow {
+    let (mode, b) = match bounds {
+        gpui_kit::WindowBounds::Windowed(b) => (WindowMode::Windowed, b),
+        gpui_kit::WindowBounds::Maximized(b) => (WindowMode::Maximized, b),
+        gpui_kit::WindowBounds::Fullscreen(b) => (WindowMode::Fullscreen, b),
+    };
+    SavedWindow {
+        mode,
+        x: f32::from(b.origin.x),
+        y: f32::from(b.origin.y),
+        width: f32::from(b.size.width),
+        height: f32::from(b.size.height),
+    }
+}
+
+/// Windows paths ignore case; elsewhere they don't.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) { a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) } else { a == b }
+}
+
+/// The app's remembered state, as a GPUI global so views can observe it.
+pub struct Persist {
+    state: State,
+    file: Option<PathBuf>,
+    /// A write is scheduled. (A flag, not a task handle: the write task
+    /// clearing its own handle would cancel itself before writing.)
+    pending: bool,
+}
+
+impl Global for Persist {}
+
+/// Load the state file. Call once at start-up, before opening the window.
+pub fn init(cx: &mut App) {
+    let file = state_file();
+    init_at(file, cx);
+}
+
+fn init_at(file: Option<PathBuf>, cx: &mut App) {
+    let state = file.as_deref().map(load).unwrap_or_default();
+    cx.set_global(Persist { state, file, pending: false });
+}
+
+/// Remember things for this run only (tests).
+pub fn init_in_memory(cx: &mut App) {
+    init_at(None, cx);
+}
+
+/// The remembered state, if persistence is on.
+pub fn state(cx: &App) -> Option<&State> {
+    cx.try_global::<Persist>().map(|p| &p.state)
+}
+
+/// Change the state; it is written to disk shortly after.
+pub fn update(cx: &mut App, f: impl FnOnce(&mut State)) {
+    let Some(p) = cx.try_global::<Persist>() else { return };
+    let schedule = p.file.is_some() && !p.pending;
+    cx.update_global::<Persist, _>(|p, _| {
+        f(&mut p.state);
+        p.pending |= schedule;
+    });
+    if !schedule {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(SAVE_AFTER).await;
+        // Nothing to do if a save_now already wrote it.
+        let job = cx.update(|cx| {
+            let p = cx.global_mut::<Persist>();
+            let due = std::mem::take(&mut p.pending);
+            due.then(|| Some((p.file.clone()?, serde_json::to_vec_pretty(&p.state).ok()?))).flatten()
+        });
+        if let Some((file, json)) = job {
+            cx.background_executor().spawn(async move { report(write_atomic(&file, &json)) }).await;
+        }
+    })
+    .detach();
+}
+
+/// Write now, on this thread: at quit, and before a risky step.
+pub fn save_now(cx: &mut App) {
+    if !cx.has_global::<Persist>() {
+        return;
+    }
+    let p = cx.global_mut::<Persist>();
+    p.pending = false;
+    if let (Some(file), Ok(json)) = (p.file.clone(), serde_json::to_vec_pretty(&p.state)) {
+        report(write_atomic(&file, &json));
+    }
+}
+
+fn report(result: std::io::Result<()>) {
+    if let Err(e) = result {
+        eprintln!("could not save settings: {e}");
+    }
+}
+
+/// `ETK_STATE_DIR` if set (development), else the per-user app-data folder:
+/// `%LOCALAPPDATA%\Etqan Toolkit` on Windows, `~/.local/state/etqan-toolkit`
+/// on Linux.
+fn state_file() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("ETK_STATE_DIR") {
+        return Some(PathBuf::from(dir).join("state.json"));
+    }
+    let base = dirs::state_dir().or_else(dirs::data_local_dir)?;
+    let folder = if cfg!(windows) { "Etqan Toolkit" } else { "etqan-toolkit" };
+    Some(base.join(folder).join("state.json"))
+}
+
+/// Read the state file. A missing file is a first run; a damaged one is set
+/// aside as `state.json.broken` (never silently overwritten) and the app
+/// starts fresh.
+fn load(file: &Path) -> State {
+    let Ok(bytes) = std::fs::read(file) else { return State::default() };
+    match serde_json::from_slice(&bytes) {
+        Ok(state) => state,
+        Err(e) => {
+            eprintln!("settings file {} is damaged ({e}); starting fresh", file.display());
+            let _ = std::fs::rename(file, file.with_extension("json.broken"));
+            State::default()
+        }
+    }
+}
+
+/// Write to a temporary file, then rename it over the old one, so a crash
+/// mid-write never leaves a half-written file.
+fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_list_puts_the_latest_first_without_duplicates_and_keeps_ten() {
+        let mut s = State::default();
+        for i in 0..12 {
+            s.add_recent(Path::new(&format!("/d/{i}.dwg")), i);
+        }
+        s.add_recent(Path::new("/d/5.dwg"), 99);
+        assert_eq!(s.recent.len(), RECENT_MAX);
+        assert_eq!(s.recent[0], RecentDrawing { path: "/d/5.dwg".into(), opened: 99 });
+        assert_eq!(s.recent.iter().filter(|r| r.path == Path::new("/d/5.dwg")).count(), 1);
+        s.remove_recent(Path::new("/d/5.dwg"));
+        assert!(s.recent.iter().all(|r| r.path != Path::new("/d/5.dwg")));
+    }
+
+    #[test]
+    fn state_survives_a_round_trip_and_tolerates_missing_and_unknown_fields() {
+        let mut s = State::default();
+        s.theme = Some(ThemeChoice::Light);
+        s.add_recent(Path::new("/d/a.dwg"), 1);
+        s.remember(DrawingMemory {
+            path: "/d/a.dwg".into(),
+            view: Some(SavedView { center: [1.5, -2.0], scale: 0.25 }),
+            layers: BTreeMap::from([("WALL".to_string(), false)]),
+        });
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<State>(&json).unwrap(), s);
+
+        let older: State = serde_json::from_str(r#"{"version":1,"theme":"dark","future":true}"#).unwrap();
+        assert_eq!(older.theme, Some(ThemeChoice::Dark));
+        assert!(older.layout.layers_open);
+    }
+
+    #[gpui_kit::test]
+    fn changes_reach_the_disk_shortly_after_and_at_once_when_asked(cx: &mut gpui_kit::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("etk-persist-save-{}", std::process::id()));
+        let file = dir.join("state.json");
+        cx.update(|cx| init_at(Some(file.clone()), cx));
+        let on_disk = || load(&file);
+
+        cx.update(|cx| update(cx, |s| s.add_recent(Path::new("/d/a.dwg"), 1)));
+        cx.run_until_parked();
+        assert!(on_disk().recent.is_empty(), "not written at once: changes come in bursts");
+        cx.executor().advance_clock(SAVE_AFTER * 2);
+        cx.run_until_parked();
+        assert_eq!(on_disk().recent.len(), 1, "written half a second later");
+
+        // Later changes are written too (each burst gets its own write).
+        cx.update(|cx| update(cx, |s| s.session = Some("/d/a.dwg".into())));
+        cx.executor().advance_clock(SAVE_AFTER * 2);
+        cx.run_until_parked();
+        assert_eq!(on_disk().session, Some(PathBuf::from("/d/a.dwg")));
+
+        cx.update(|cx| {
+            update(cx, |s| s.session = None);
+            save_now(cx);
+        });
+        assert_eq!(on_disk().session, None, "save_now writes immediately");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_files_are_set_aside_not_lost() {
+        let dir = std::env::temp_dir().join(format!("etk-persist-{}", std::process::id()));
+        let file = dir.join("state.json");
+        write_atomic(&file, b"{ not json").unwrap();
+        assert_eq!(load(&file), State::default());
+        assert!(file.with_extension("json.broken").exists());
+        write_atomic(&file, br#"{"theme":"light"}"#).unwrap();
+        assert_eq!(load(&file).theme, Some(ThemeChoice::Light));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -1,7 +1,10 @@
 //! Commands. Each one is a GPUI action with one name, reachable from a menu
 //! (docs/DESIGN.md §6.4). Keys follow AutoCAD and Windows conventions.
 
-use gpui_kit::{App, KeyBinding, actions};
+use std::path::PathBuf;
+
+use gpui_kit::{Action, App, KeyBinding, actions};
+use serde::Deserialize;
 
 /// Key context of the whole window.
 pub(crate) const WORKSPACE: &str = "Workspace";
@@ -47,8 +50,19 @@ actions!(
         ToggleSelectedLayer,
         /// Search every command by name.
         OpenCommandPalette,
+        /// Empty the list of recent drawings.
+        ClearRecentDrawings,
+        /// Put the panels back to where they start on first run.
+        ResetLayout,
     ]
 );
+
+/// Open a drawing from the recent list (File > Open recent).
+#[derive(Clone, Debug, PartialEq, Deserialize, Action)]
+#[action(namespace = viewer, no_json)]
+pub struct OpenRecent {
+    pub path: PathBuf,
+}
 
 pub(crate) fn bind_keys(cx: &mut App) {
     let ws = Some(WORKSPACE);

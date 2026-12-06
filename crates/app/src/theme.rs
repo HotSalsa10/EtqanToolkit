@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use etk_viewer::persist::{self, ThemeChoice};
 use gpui_kit::App;
 use gpui_kit::component::{Theme, ThemeMode, ThemeSet};
 
@@ -17,10 +18,16 @@ pub fn init(cx: &mut App) {
             }
         }
     });
+    // The theme chosen last time (DESIGN §5.3); dark until one is chosen.
+    if persist::state(cx).and_then(|s| s.theme) == Some(ThemeChoice::Light) {
+        Theme::change(ThemeMode::Light, None, cx);
+    }
 }
 
 pub fn set_mode(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
+    let choice = if mode == ThemeMode::Light { ThemeChoice::Light } else { ThemeChoice::Dark };
+    persist::update(cx, |s| s.theme = Some(choice));
 }
 
 #[cfg(test)]

@@ -1,7 +1,10 @@
 //! The viewer in a headless window, driven through real input events.
 
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
 use etk_drawing::Drawing;
-use etk_viewer::Workspace;
+use etk_viewer::{Workspace, persist};
 use gpui_kit::component::{GlobalState, WindowExt as _, menu::AppMenuBar};
 use gpui_kit::test::{ClickOptions, TestWindowExt};
 use gpui_kit::{
@@ -20,7 +23,15 @@ fn plan() -> Drawing {
         }
     }
     lines.push((1, vec![[100_000.0, 100_000.0], [100_010.0, 100_010.0]]));
-    Drawing::from_polylines(&[("Walls", [255, 0, 0]), ("Furniture", [0, 200, 0])], &lines)
+    let mut drawing = Drawing::from_polylines(&[("Walls", [255, 0, 0]), ("Furniture", [0, 200, 0])], &lines);
+    drawing.path = plan_path();
+    drawing
+}
+
+/// Where the plan "is": a path that does not exist, so reopening it from the
+/// recent list fails the way a moved file does.
+fn plan_path() -> PathBuf {
+    std::env::temp_dir().join("etk-ui-test-moved-away").join("plan.dwg")
 }
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
@@ -29,6 +40,8 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
+        // Remembered for this test only; nothing is read from or written to disk.
+        persist::init_in_memory(cx);
         etk_viewer::init(cx);
     });
     let (handle, workspace) = cx.update(|cx| {
@@ -152,4 +165,110 @@ fn palette_runs_commands_by_their_autocad_names(cx: &mut TestAppContext) {
         assert!(!window.has_active_dialog(cx), "running a command closes the palette");
     })
     .unwrap();
+}
+
+/// Settle, render, and repeat until `done` (work on other threads, such as
+/// reading a file, finishes outside the test scheduler).
+fn wait_for(cx: &mut TestAppContext, handle: AnyWindowHandle, what: &str, done: impl Fn(&mut Window) -> bool) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let ok = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window)
+            })
+            .unwrap();
+        if ok {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui_kit::test]
+fn drawings_reopen_where_they_were_left(cx: &mut TestAppContext) {
+    let (handle, workspace) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-=", cx);
+        window.click(("layer-on", 0usize), cx);
+        assert_eq!(zoom(window), "150%");
+        window.press("ctrl-w", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let state = persist::state(cx).unwrap();
+        assert_eq!(state.recent.first().map(|r| r.path.clone()), Some(plan_path()), "closed drawings are recent");
+        assert_eq!(state.session, None, "a closed drawing is not reopened at the next start");
+        let memory = state.memory(&plan_path()).expect("the drawing's view and layers are remembered");
+        assert_eq!(memory.layers.len(), 1, "only the layer the user changed is stored");
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workspace.update(cx, |ws, cx| ws.open_drawing(plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(zoom(window), "150%", "the last view comes back, measured against the file's own view");
+        assert_eq!(workspace.read(cx).is_layer_on(0, cx), Some(false));
+        assert_eq!(workspace.read(cx).is_layer_on(1, cx), Some(true));
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(persist::state(cx).unwrap().session, Some(plan_path())));
+}
+
+#[gpui_kit::test]
+fn missing_recent_drawings_say_so_and_can_be_removed(cx: &mut TestAppContext) {
+    let (handle, _) = open(cx);
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-w", cx)).unwrap();
+    // The empty state lists the drawing; Enter reopens the most recent one,
+    // whose file has gone.
+    wait_for(cx, handle, "the recent list", |window| window.try_find(("recent", 0usize)).is_some());
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    wait_for(cx, handle, "the missing-file message", |window| window.try_find("failure-remove").is_some());
+    cx.update_window(handle, |_, window, cx| window.click("failure-remove", cx)).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(persist::state(cx).unwrap().recent.is_empty(), "Remove from list removes it"));
+    wait_for(cx, handle, "the empty state without the list", |window| {
+        window.try_find("open-drawing").is_some() && window.try_find(("recent", 0usize)).is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn a_drawing_that_closed_the_app_is_not_reopened(cx: &mut TestAppContext) {
+    let (handle, workspace) = open(cx);
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-w", cx)).unwrap();
+    cx.run_until_parked();
+
+    // Normal start: the last drawing reopens. Its file has gone, so the start
+    // screen stays, quietly, and it is not tried again next time.
+    cx.update(|cx| persist::update(cx, |s| s.session = Some(plan_path())));
+    cx.update_window(handle, |_, window, cx| workspace.update(cx, |ws, cx| ws.restore_session(window, cx))).unwrap();
+    cx.update(|cx| assert_eq!(persist::state(cx).unwrap().restoring, Some(plan_path()), "marked before opening"));
+    wait_for(cx, handle, "the failed reopen to settle", |_| true);
+    let start = Instant::now();
+    while cx.update(|cx| persist::state(cx).unwrap().restoring.is_some()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the reopen never finished");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    cx.update(|cx| assert_eq!(persist::state(cx).unwrap().session, None));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("failure-remove").is_none(), "a vanished last drawing is not an error");
+    })
+    .unwrap();
+
+    // The mark is still there at the next start: reopening it closed the app.
+    cx.update(|cx| {
+        persist::update(cx, |s| {
+            s.session = Some(plan_path());
+            s.restoring = Some(plan_path());
+        })
+    });
+    cx.update_window(handle, |_, window, cx| workspace.update(cx, |ws, cx| ws.restore_session(window, cx))).unwrap();
+    cx.update(|cx| {
+        let state = persist::state(cx).unwrap();
+        assert_eq!((state.session.clone(), state.restoring.clone()), (None, None), "not tried again");
+    });
 }

@@ -1,5 +1,6 @@
 //! An open drawing and the work of opening one.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -27,7 +28,16 @@ pub(crate) fn start_load(path: PathBuf, cancel: Arc<AtomicBool>) -> mpsc::Unboun
         cancel: Some(cancel),
     };
     let spawned = std::thread::Builder::new().name("open-drawing".into()).spawn(move || {
-        let result = etk_drawing::load(&path, &opts);
+        // A reader panic on a damaged file must end as an error, not a hang.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| etk_drawing::load(&path, &opts)))
+            .unwrap_or_else(|panic| {
+                let why = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                Err(anyhow::anyhow!("the DWG reader stopped on this file: {why}"))
+            });
         let _ = tx.unbounded_send(LoadEvent::Done(result));
         // Loading frees about four times what the drawing keeps (D01: 2.4 GB
         // peak, ~0.5 GB kept). That memory belongs to this thread's mimalloc
@@ -100,9 +110,17 @@ pub struct DrawingDoc {
 }
 
 impl DrawingDoc {
-    pub(crate) fn new(drawing: Drawing) -> Self {
-        // Layers off or frozen in the DWG start off, so the drawing looks as its author left it.
-        let visible = Arc::new(drawing.layers.iter().map(|l| l.visible_in_file()).collect());
+    /// `changes`: layers the user turned on or off last time, by name.
+    pub(crate) fn new(drawing: Drawing, changes: &BTreeMap<String, bool>) -> Self {
+        // Layers off or frozen in the DWG start off, so the drawing looks as its
+        // author left it; then the user's own changes apply on top.
+        let visible = Arc::new(
+            drawing
+                .layers
+                .iter()
+                .map(|l| changes.get(&l.name).copied().unwrap_or_else(|| l.visible_in_file()))
+                .collect(),
+        );
         Self { drawing: Arc::new(drawing), visible, undo: Vec::new(), redo: Vec::new(), before_isolate: None }
     }
 
@@ -112,6 +130,17 @@ impl DrawingDoc {
 
     pub fn visible(&self) -> &Arc<Vec<bool>> {
         &self.visible
+    }
+
+    /// Layers whose state differs from the file, by name, to remember.
+    pub fn layer_changes(&self) -> BTreeMap<String, bool> {
+        let layers = &self.drawing.layers;
+        layers
+            .iter()
+            .zip(self.visible.iter())
+            .filter(|(l, on)| l.visible_in_file() != **on)
+            .map(|(l, on)| (l.name.clone(), *on))
+            .collect()
     }
 
     pub fn has_undo(&self) -> bool {

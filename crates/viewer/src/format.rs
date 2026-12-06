@@ -48,6 +48,24 @@ pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", count(n), if n == 1 { one } else { many })
 }
 
+/// When a drawing was last opened (DESIGN §6.5): relative under a week
+/// ("5 minutes ago", "Yesterday", "3 days ago"), then the date ("28 Nov 2026").
+/// Times are Unix seconds; `offset` is the local time zone.
+pub(crate) fn when(opened: i64, now: i64, offset: chrono::FixedOffset) -> String {
+    let local = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&offset));
+    let (Some(then), Some(today)) = (local(opened), local(now)) else { return String::new() };
+    let ago = now - opened;
+    let days = (today.date_naive() - then.date_naive()).num_days();
+    match days {
+        _ if ago < 60 => "Just now".into(),
+        0 if ago < 3600 => plural((ago / 60) as usize, "minute ago", "minutes ago"),
+        0 => plural((ago / 3600) as usize, "hour ago", "hours ago"),
+        1 => "Yesterday".into(),
+        2..=6 => format!("{days} days ago"),
+        _ => then.format("%-d %b %Y").to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +78,21 @@ mod tests {
         assert_eq!(number(-0.004, 2), "0.00");
         assert_eq!(number(f64::NAN, 2), "—");
         assert_eq!(count(1000), "1,000");
+    }
+
+    #[test]
+    fn last_opened_is_relative_for_a_week_then_a_date() {
+        let riyadh = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
+        // 6 Dec 2026, 15:00 in Riyadh.
+        let now =
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 6).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
+        assert_eq!(when(now - 20, now, riyadh), "Just now");
+        assert_eq!(when(now - 60, now, riyadh), "1 minute ago");
+        assert_eq!(when(now - 5 * 60, now, riyadh), "5 minutes ago");
+        assert_eq!(when(now - 3 * 3600, now, riyadh), "3 hours ago");
+        assert_eq!(when(now - 16 * 3600, now, riyadh), "Yesterday");
+        assert_eq!(when(now - 3 * 86400, now, riyadh), "3 days ago");
+        assert_eq!(when(now - 8 * 86400, now, riyadh), "28 Nov 2026");
+        assert_eq!(when(now + 30, now, riyadh), "Just now");
     }
 }

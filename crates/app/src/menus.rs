@@ -1,6 +1,7 @@
 //! The menu bar (docs/DESIGN.md §5.1). Every command has one name and is
 //! reachable here; menus show the shortcuts from the keymap.
 
+use etk_viewer::persist::{self, Persist, RecentDrawing};
 use etk_viewer::*;
 use gpui_kit::component::{GlobalState, ThemeMode, menu::AppMenuBar};
 use gpui_kit::{App, Entity, Menu, MenuItem, actions};
@@ -16,10 +17,25 @@ pub fn bind_keys(cx: &mut App) {
     // Ctrl+Q is not bound (DESIGN §6.4); Alt+F4 closes the window on Windows.
 }
 
-fn menus() -> Vec<Menu> {
+/// File > Open recent: the last 10 drawings, then "Clear list".
+fn open_recent(recent: &[RecentDrawing]) -> MenuItem {
+    let mut items: Vec<MenuItem> = recent_menu_labels(recent)
+        .into_iter()
+        .map(|(label, path)| MenuItem::action(label, OpenRecent { path }))
+        .collect();
+    if items.is_empty() {
+        items.push(MenuItem::action("No recent drawings", ClearRecentDrawings).disabled(true));
+    } else {
+        items.extend([MenuItem::separator(), MenuItem::action("Clear list", ClearRecentDrawings)]);
+    }
+    MenuItem::submenu(Menu::new("Open recent").items(items))
+}
+
+fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
     vec![
         Menu::new("File").items([
             MenuItem::action("Open drawing…", OpenDrawing),
+            open_recent(recent),
             MenuItem::action("Close", CloseDrawing),
             MenuItem::separator(),
             MenuItem::action("Exit", Exit),
@@ -42,6 +58,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Layers and sheets", ToggleLayersPanel),
             MenuItem::action("Issues", ToggleIssuesPanel),
             MenuItem::action("Hide or show panels", ToggleAllPanels),
+            MenuItem::action("Reset layout", ResetLayout),
             MenuItem::separator(),
             MenuItem::submenu(
                 Menu::new("Theme")
@@ -51,9 +68,28 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
-/// Give the menus to the platform and to gpui-kit's in-window menu bar.
+/// Give the menus to the platform and to gpui-kit's in-window menu bar, and
+/// rebuild them whenever the recent list changes.
 pub fn install(menu_bar: &Entity<AppMenuBar>, cx: &mut App) {
-    cx.set_menus(menus());
-    GlobalState::global_mut(cx).set_app_menus(menus().into_iter().map(|m| m.owned()).collect());
+    let recent = persist::state(cx).map(|s| s.recent.clone()).unwrap_or_default();
+    build(menu_bar, &recent, cx);
+    let menu_bar = menu_bar.clone();
+    let mut shown = recent;
+    cx.observe_global::<Persist>(move |cx| {
+        let recent = persist::state(cx).map(|s| s.recent.clone()).unwrap_or_default();
+        // Labels depend on paths only, so a reopened drawing moving to the top
+        // is the only change that matters; times are not shown in menus.
+        let paths = |r: &[RecentDrawing]| r.iter().map(|d| d.path.clone()).collect::<Vec<_>>();
+        if paths(&recent) != paths(&shown) {
+            build(&menu_bar, &recent, cx);
+            shown = recent;
+        }
+    })
+    .detach();
+}
+
+fn build(menu_bar: &Entity<AppMenuBar>, recent: &[RecentDrawing], cx: &mut App) {
+    cx.set_menus(menus(recent));
+    GlobalState::global_mut(cx).set_app_menus(menus(recent).into_iter().map(|m| m.owned()).collect());
     menu_bar.update(cx, |bar, cx| bar.reload(cx));
 }

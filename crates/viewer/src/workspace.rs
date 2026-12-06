@@ -12,13 +12,13 @@ use etk_viewport::CanvasStyle;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, Theme, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, Theme, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     list::{List, ListState},
     menu::AppMenuBar,
     progress::Progress,
-    resizable::{h_resizable, resizable_panel, v_resizable},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     tab::{Tab, TabBar},
     v_flex,
 };
@@ -35,12 +35,16 @@ use crate::document::{DrawingDoc, LoadEvent, STAGES, file_name, overall_progress
 use crate::format::{count, number, units};
 use crate::issues::{Effect, Issue, issues, summary};
 use crate::layers::LayerList;
+use crate::persist::{self, DrawingMemory, Layout, Persist, RecentDrawing, same_path};
+use crate::recent::{RecentList, check_exist};
 use crate::sheets::SheetList;
 
 pub const APP_NAME: &str = "Etqan Toolkit";
 
 /// Background work shows nothing for its first 300 ms (DESIGN §7).
 const REVEAL_AFTER: Duration = Duration::from_millis(300);
+/// A drawing reopened at start-up counts as safe after this long on screen.
+const RESTORE_SAFE_AFTER: Duration = Duration::from_secs(5);
 
 struct Open {
     path: PathBuf,
@@ -69,6 +73,8 @@ struct Failure {
     path: PathBuf,
     reason: String,
     details: String,
+    /// The file is gone, so the recent list can drop it.
+    not_found: bool,
 }
 
 pub struct Workspace {
@@ -82,6 +88,18 @@ pub struct Workspace {
     issues_open: bool,
     left_tab: usize,
     window_title: SharedString,
+    recent: Entity<ListState<RecentList>>,
+    /// The recent list as last shown, to refresh only on change.
+    recent_seen: Vec<RecentDrawing>,
+    columns: Entity<ResizableState>,
+    rows: Entity<ResizableState>,
+    /// The drawing being reopened at start-up, until it proves safe.
+    restoring: Option<PathBuf>,
+    /// Reopening this drawing at the last start-up closed the app, so it was
+    /// not reopened this time.
+    skipped_restore: Option<PathBuf>,
+    _restore_guard: Task<()>,
+    _check_recent: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,20 +107,161 @@ impl Workspace {
     pub fn new(menu_bar: Entity<AppMenuBar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let theme_changed = cx.observe_global::<Theme>(|ws, cx| ws.apply_canvas_style(cx));
-        Self {
+        let layout = persist::state(cx).map(|s| s.layout.clone()).unwrap_or_default();
+        let this = cx.weak_entity();
+        let recent = cx.new(|cx| ListState::new(RecentList::new(this), window, cx));
+        let subscriptions = vec![
+            cx.observe_global::<Theme>(|ws, cx| ws.apply_canvas_style(cx)),
+            cx.observe_global::<Persist>(|ws, cx| ws.sync_recent(false, cx)),
+            cx.observe_window_bounds(window, |_, window, cx| {
+                let saved = persist::saved_window(window.window_bounds());
+                persist::update(cx, |s| s.window = Some(saved));
+            }),
+            // Exit quits with the window open; closing the window releases
+            // the workspace first. Either way, write what the user did.
+            cx.on_app_quit(|ws, cx| {
+                ws.remember(cx);
+                persist::save_now(cx);
+                async {}
+            }),
+            cx.on_release(|ws, cx| {
+                ws.remember(cx);
+                persist::save_now(cx);
+            }),
+        ];
+        let mut ws = Self {
             focus,
             menu_bar,
             open: None,
             opening: None,
             failure: None,
             failure_details: false,
-            layers_open: true,
-            issues_open: false,
-            left_tab: 0,
+            layers_open: layout.layers_open,
+            issues_open: layout.issues_open,
+            left_tab: layout.left_tab.min(1),
             window_title: SharedString::default(),
-            _subscriptions: vec![theme_changed],
+            recent,
+            recent_seen: Vec::new(),
+            columns: cx.new(|_| ResizableState::default()),
+            rows: cx.new(|_| ResizableState::default()),
+            restoring: None,
+            skipped_restore: None,
+            _restore_guard: Task::ready(()),
+            _check_recent: Task::ready(()),
+            _subscriptions: subscriptions,
+        };
+        ws.sync_recent(true, cx);
+        ws.focus_recent(window, cx);
+        ws
+    }
+
+    /// In the empty state, focus starts on the most recent drawing, so Enter
+    /// reopens it and the arrows move through the list.
+    fn focus_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recent.read(cx).delegate().is_empty() {
+            window.focus(&self.focus, cx);
+            return;
         }
+        self.recent.update(cx, |l, cx| {
+            if l.selected_index().is_none() {
+                l.set_selected_index(Some(IndexPath::default()), window, cx);
+            }
+            l.focus(window, cx);
+        });
+    }
+
+    /// Reopen the drawing that was open when the app last quit (DESIGN §6.5),
+    /// unless doing so closed the app last time.
+    pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = persist::state(cx) else { return };
+        let Some(path) = state.session.clone() else { return };
+        if state.restoring.as_ref().is_some_and(|r| same_path(r, &path)) {
+            self.skipped_restore = Some(path);
+            persist::update(cx, |s| {
+                s.restoring = None;
+                s.session = None;
+            });
+            persist::save_now(cx);
+            cx.notify();
+            return;
+        }
+        // Written before opening: if this drawing takes the app down, the
+        // next start sees the mark and does not try again.
+        persist::update(cx, |s| s.restoring = Some(path.clone()));
+        persist::save_now(cx);
+        self.open_path(path.clone(), window, cx);
+        self.restoring = Some(path);
+    }
+
+    /// Stop treating the drawing being opened as the restored session.
+    fn end_restore(&mut self, cx: &mut Context<Self>) {
+        if self.restoring.take().is_some() {
+            persist::update(cx, |s| s.restoring = None);
+        }
+    }
+
+    /// Refresh the recent list when the remembered one changed (or always,
+    /// with `force`, so "5 minutes ago" stays true), then check off the UI
+    /// thread which files still exist.
+    fn sync_recent(&mut self, force: bool, cx: &mut Context<Self>) {
+        let recent = persist::state(cx).map(|s| s.recent.clone()).unwrap_or_default();
+        if !force && recent == self.recent_seen {
+            return;
+        }
+        let paths: Vec<PathBuf> = recent.iter().map(|r| r.path.clone()).collect();
+        self.recent.update(cx, |l, cx| {
+            l.delegate_mut().set_recent(&recent);
+            cx.notify();
+        });
+        self.recent_seen = recent;
+        self._check_recent = cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { check_exist(paths) }).await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.recent.update(cx, |l, cx| {
+                    l.delegate_mut().set_exists(&found);
+                    cx.notify();
+                })
+            });
+        });
+        cx.notify();
+    }
+
+    /// Store what the user did to the open drawing (view, layer changes) and
+    /// the dock layout.
+    fn remember(&self, cx: &mut App) {
+        let layout = self.layout(cx);
+        let memory = self.open.as_ref().map(|open| DrawingMemory {
+            path: open.path.clone(),
+            view: open.canvas.read(cx).saved_view(),
+            layers: open.doc.read(cx).layer_changes(),
+        });
+        persist::update(cx, |s| {
+            s.layout = layout;
+            if let Some(memory) = memory {
+                s.remember(memory);
+            }
+        });
+    }
+
+    fn layout(&self, cx: &App) -> Layout {
+        let mut layout = persist::state(cx).map(|s| s.layout.clone()).unwrap_or_default();
+        layout.layers_open = self.layers_open;
+        layout.issues_open = self.issues_open;
+        layout.left_tab = self.left_tab;
+        // Sizes are known only for docks on screen; others keep their last size.
+        let width = |state: &Entity<ResizableState>, ix: usize| state.read(cx).sizes().get(ix).map(|s| f32::from(*s));
+        if self.layers_open
+            && let Some(w) = width(&self.columns, 0).filter(|w| *w > 1.0)
+        {
+            layout.left_width = Some(w);
+        }
+        if self.open.is_some()
+            && self.issues_open
+            && let Some(h) = width(&self.rows, 1).filter(|h| *h > 1.0)
+        {
+            layout.bottom_height = Some(h);
+        }
+        layout
     }
 
     /// The canvas matches the interface theme: dark UI with AutoCAD's dark
@@ -124,11 +283,14 @@ impl Workspace {
 
     /// Open a drawing chosen by the user, a dropped file or a command-line path.
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // Remembered paths must not depend on the folder the app started in.
+        let path = std::path::absolute(&path).unwrap_or(path);
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dwg")) {
             self.failure = Some(Failure {
                 reason: "Only .dwg files can be opened.".into(),
                 details: path.display().to_string(),
                 path,
+                not_found: false,
             });
             cx.notify();
             return;
@@ -172,6 +334,7 @@ impl Workspace {
     fn cancel_open(&mut self, cx: &mut Context<Self>) {
         if let Some(o) = self.opening.take() {
             o.cancel.store(true, Ordering::Relaxed);
+            self.end_restore(cx);
             cx.notify();
         }
     }
@@ -200,8 +363,23 @@ impl Workspace {
                     Ok(drawing) => self.show_drawing(path, drawing, window, cx),
                     Err(e) if e.is::<Cancelled>() => {}
                     Err(e) => {
-                        self.failure = Some(Failure { reason: explain(&e, &path), details: format!("{e:#}"), path });
-                        self.failure_details = false;
+                        let not_found = io_error(&e).is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
+                        let was_restoring = self.restoring.is_some();
+                        if was_restoring {
+                            self.end_restore(cx);
+                            persist::update(cx, |s| s.session = None);
+                        }
+                        // A last-session drawing that is gone just leaves the
+                        // start screen, where the recent list says "Not found".
+                        if !(was_restoring && not_found) {
+                            self.failure = Some(Failure {
+                                reason: explain(&e, &path),
+                                details: format!("{e:#}"),
+                                path,
+                                not_found,
+                            });
+                            self.failure_details = false;
+                        }
                     }
                 }
                 cx.notify();
@@ -222,11 +400,14 @@ impl Workspace {
     }
 
     fn show_drawing(&mut self, path: PathBuf, drawing: Drawing, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep what the user did to the drawing being replaced.
+        self.remember(cx);
+        let memory = persist::state(cx).and_then(|s| s.memory(&path)).cloned().unwrap_or_default();
         let style = Self::canvas_style(cx);
         let found_issues = issues(&drawing);
         let found_summary = summary(&drawing);
-        let doc = cx.new(|_| DrawingDoc::new(drawing));
-        let canvas = cx.new(|cx| DrawingCanvas::new(doc.clone(), style, cx));
+        let doc = cx.new(|_| DrawingDoc::new(drawing, &memory.layers));
+        let canvas = cx.new(|cx| DrawingCanvas::new(doc.clone(), style, memory.view, cx));
         let layer_list = LayerList::new(doc.clone(), style, cx);
         let layers = cx.new(|cx| ListState::new(layer_list, window, cx).searchable(true));
         let sheet_list = SheetList::new(doc.read(cx).drawing(), &canvas);
@@ -243,6 +424,18 @@ impl Workspace {
             }),
         ];
         window.focus(&canvas.focus_handle(cx), cx);
+        let now = chrono::Utc::now().timestamp();
+        persist::update(cx, |s| {
+            s.add_recent(&path, now);
+            s.session = Some(path.clone());
+        });
+        if self.restoring.as_ref().is_some_and(|r| same_path(r, &path)) {
+            // Reopened; it counts as safe once it has been on screen a while.
+            self._restore_guard = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RESTORE_SAFE_AFTER).await;
+                let _ = this.update(cx, |ws, cx| ws.end_restore(cx));
+            });
+        }
         self.open = Some(Open {
             path,
             doc,
@@ -276,9 +469,27 @@ impl Workspace {
 
     fn close(&mut self, _: &CloseDrawing, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_open(cx);
+        self.remember(cx);
+        persist::update(cx, |s| s.session = None);
         self.open = None;
         self.failure = None;
-        window.focus(&self.focus, cx);
+        self.sync_recent(true, cx);
+        self.focus_recent(window, cx);
+        cx.notify();
+    }
+
+    fn open_recent(&mut self, action: &OpenRecent, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path(action.path.clone(), window, cx);
+    }
+
+    fn reset_layout(&mut self, _: &ResetLayout, _: &mut Window, cx: &mut Context<Self>) {
+        self.layers_open = true;
+        self.issues_open = false;
+        self.left_tab = 0;
+        // Fresh split states take the panels' starting sizes again.
+        self.columns = cx.new(|_| ResizableState::default());
+        self.rows = cx.new(|_| ResizableState::default());
+        persist::update(cx, |s| s.layout = Layout::default());
         cx.notify();
     }
 
@@ -317,8 +528,13 @@ impl Workspace {
 }
 
 /// A reason the user can act on (DESIGN §9): what happened and what to do.
+/// The I/O error behind `e`, if any, however deeply wrapped.
+fn io_error(e: &anyhow::Error) -> Option<&std::io::Error> {
+    e.chain().find_map(|c| c.downcast_ref::<std::io::Error>())
+}
+
 fn explain(e: &anyhow::Error, path: &Path) -> String {
-    if let Some(io) = e.downcast_ref::<std::io::Error>() {
+    if let Some(io) = io_error(e) {
         return match io.kind() {
             std::io::ErrorKind::NotFound => "The file was not found. It may have been moved or renamed.".into(),
             std::io::ErrorKind::PermissionDenied => {
@@ -348,6 +564,13 @@ impl Render for Workspace {
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::prompt_open))
+            .on_action(cx.listener(Self::open_recent))
+            .on_action(cx.listener(Self::reset_layout))
+            .when(!self.recent_seen.is_empty(), |this| {
+                this.on_action(
+                    cx.listener(|_, _: &ClearRecentDrawings, _, cx| persist::update(cx, |s| s.recent.clear())),
+                )
+            })
             // Commands that need a drawing exist only while one is open, so the
             // palette leaves them out and menus can show them unavailable.
             .when(self.open.is_some(), |this| {
@@ -440,10 +663,20 @@ impl Workspace {
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let rem = window.rem_size();
         let has_drawing = self.open.is_some();
+        let layout = persist::state(cx).map(|s| s.layout.clone()).unwrap_or_default();
+        // Remembered sizes, kept within the panels' limits and the window.
+        let window_size = window.viewport_size();
+        let clamp = |saved: Option<f32>, default: f32, range: (f32, f32), room: f32| {
+            px(saved.unwrap_or(default).clamp(range.0, range.1.min(room).max(range.0)))
+        };
+        let r = f32::from(rem);
+        let left = clamp(layout.left_width, 20.0 * r, (14.0 * r, 34.0 * r), f32::from(window_size.width) * 0.5);
+        let bottom = clamp(layout.bottom_height, 16.0 * r, (8.0 * r, 60.0 * r), f32::from(window_size.height) * 0.6);
         h_resizable("workspace-columns")
+            .with_state(&self.columns)
             .child(
                 resizable_panel()
-                    .size(rem * 20.0)
+                    .size(left)
                     .size_range(rem * 14.0..rem * 34.0)
                     // Docks keep their size; the canvas takes window changes.
                     .fixed()
@@ -453,14 +686,17 @@ impl Workspace {
             )
             .child(
                 resizable_panel().child(
-                    v_resizable("workspace-rows").child(resizable_panel().child(self.render_center(window, cx))).child(
-                        resizable_panel()
-                            .size(rem * 16.0)
-                            .size_range(rem * 8.0..rem * 60.0)
-                            .fixed()
-                            .visible(has_drawing && self.issues_open)
-                            .child(self.render_issues(cx)),
-                    ),
+                    v_resizable("workspace-rows")
+                        .with_state(&self.rows)
+                        .child(resizable_panel().child(self.render_center(window, cx)))
+                        .child(
+                            resizable_panel()
+                                .size(bottom)
+                                .size_range(rem * 8.0..rem * 60.0)
+                                .fixed()
+                                .visible(has_drawing && self.issues_open)
+                                .child(self.render_issues(cx)),
+                        ),
                 ),
             )
             .into_any_element()
@@ -632,6 +868,7 @@ impl Workspace {
 
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let rows = self.recent_seen.len();
         v_flex()
             .size_full()
             .items_center()
@@ -639,12 +876,37 @@ impl Workspace {
             .gap_3()
             .child(div().text_xl().font_semibold().child("No drawing open"))
             .child(div().text_color(theme.muted_foreground).child("Drop a .dwg file here or press Ctrl+O."))
+            .when_some(self.skipped_restore.as_ref(), |this, path| {
+                this.child(div().max_w(px(560.)).text_sm().text_color(theme.muted_foreground).child(format!(
+                    "{} was not reopened, because the app closed while opening it last time.",
+                    file_name(path)
+                )))
+            })
             .child(
                 Button::new("open-drawing")
                     .primary()
                     .label("Open drawing…")
                     .on_click(cx.listener(|ws, _, window, cx| ws.prompt_open(&OpenDrawing, window, cx))),
             )
+            .when(rows > 0, |this| {
+                this.child(
+                    v_flex()
+                        .mt_6()
+                        .w(px(640.))
+                        .max_w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .px_2()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(theme.muted_foreground)
+                                .child("Recent drawings"),
+                        )
+                        // Rows are 32 px; the list scrolls past what fits.
+                        .child(div().h(px(32. * rows as f32)).max_h(px(32. * 10.)).child(List::new(&self.recent))),
+                )
+            })
             .into_any_element()
     }
 
@@ -712,6 +974,20 @@ impl Workspace {
                                 Button::new("failure-open").primary().label("Open drawing…").on_click(
                                     cx.listener(|ws, _, window, cx| ws.prompt_open(&OpenDrawing, window, cx)),
                                 ),
+                            )
+                            .when(
+                                failure.not_found && self.recent_seen.iter().any(|r| same_path(&r.path, &failure.path)),
+                                |this| {
+                                    let path = failure.path.clone();
+                                    this.child(Button::new("failure-remove").label("Remove from list").on_click(
+                                        cx.listener(move |ws, _, _, cx| {
+                                            let path = path.clone();
+                                            persist::update(cx, |s| s.remove_recent(&path));
+                                            ws.failure = None;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                },
                             )
                             .child(
                                 Button::new("failure-details")

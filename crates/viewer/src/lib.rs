@@ -11,11 +11,14 @@ mod format;
 mod issues;
 mod layers;
 mod palette;
+pub mod persist;
+mod recent;
 mod sheets;
 mod tiles;
 mod workspace;
 
 pub use actions::*;
+pub use recent::menu_labels as recent_menu_labels;
 pub use workspace::{APP_NAME, Workspace};
 
 use gpui_kit::App;

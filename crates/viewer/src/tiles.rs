@@ -7,6 +7,7 @@
 //! state the view has already left are skipped before any drawing starts.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -229,8 +230,15 @@ impl TileStore {
                 let _ = tx.unbounded_send(Done::Skipped(key));
                 return;
             }
-            let pixmap = render_tile(&drawing, key.tile, &visible, &style);
-            let _ = tx.unbounded_send(Done::Tile(key, Arc::new(to_image(pixmap.take()))));
+            // A panic in a rayon job aborts the whole app, so catch it here. The
+            // tile stays blank (and cached, so it is not retried every frame).
+            let rendered =
+                std::panic::catch_unwind(AssertUnwindSafe(|| render_tile(&drawing, key.tile, &visible, &style).take()));
+            let pixels = rendered.unwrap_or_else(|_| {
+                eprintln!("tile {:?} could not be drawn; left blank", key.tile);
+                vec![0; (TILE * TILE * 4) as usize]
+            });
+            let _ = tx.unbounded_send(Done::Tile(key, Arc::new(to_image(pixels))));
         });
     }
 
