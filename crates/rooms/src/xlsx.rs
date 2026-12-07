@@ -76,7 +76,7 @@ fn workbook(found: &Found, labels: &[Label], source: &str, setup: Option<&Setup>
         sheet.write_number_with_format(row, 3, room.perimeter_m, num)?;
         if let Some(setup) = setup {
             sheet.write_number_with_format(row, 4, room.wall_m, num)?;
-            sheet.write_string(row, 5, setup.type_of(&room.number).map_or("", |t| t.name.as_str()))?;
+            sheet.write_string(row, 5, setup.type_of(room).map_or("", |t| t.name.as_str()))?;
         }
     }
     let last = found.rooms.len() as u32 + 1;

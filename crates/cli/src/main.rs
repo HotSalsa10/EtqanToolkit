@@ -205,7 +205,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         t.elapsed().as_secs_f64() * 1000.0
     );
     for r in &found.rooms {
-        let kind = setup.as_ref().and_then(|s| s.type_of(&r.number)).map_or("", |t| t.name.as_str());
+        let kind = setup.as_ref().and_then(|s| s.type_of(r)).map_or("", |t| t.name.as_str());
         println!(
             "{:>10.2} m²  {:>8.2} m  {:>8.2} m walls  {:<10} {} {}",
             r.area_m2, r.perimeter_m, r.wall_m, r.number, r.name, kind

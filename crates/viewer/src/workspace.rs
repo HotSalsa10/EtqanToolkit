@@ -42,7 +42,7 @@ use crate::quantities::{ItemList, QUANTITY_W, UNIT_W};
 use crate::recent::{RecentList, check_exist};
 use crate::rooms::{
     AREA_W, ICON_W, NUMBER_W, Outcome, PERIMETER_W, Painted, Picked, RoomList, Rooms, Row, SetupChanged, TYPE_W, TagAt,
-    Tool, WALLS_W, export_name, tnum, unit_label,
+    Tool, Typed, WALLS_W, export_name, tnum, unit_label,
 };
 use crate::setup_file::{Take, ask_what_to_take, made_here, setup_name};
 use crate::sheets::SheetList;
@@ -1150,19 +1150,19 @@ impl Workspace {
             None => {}
         }
         let mark = r.mark();
-        let room = match (r.selected(), r.measured()) {
-            (Some(Row::Room(i)), Some(m)) => Some(m.found.rooms[i].number.clone()),
+        let room = match r.selected() {
+            Some(Row::Room(i)) => r.key_of(i),
             _ => None,
         };
         let mut menu = menu;
-        // A room without a number can't take a type (Setup::type_of).
-        if let Some(number) = room.filter(|n| !n.trim().is_empty()) {
+        // A room with neither number nor name can't take a type (RoomKey).
+        if let Some((key, who)) = room {
             let types: Vec<String> = r.setup().types.iter().map(|t| t.name.clone()).collect();
-            let current = r.setup().assign.get(&number).cloned();
+            let current = r.setup().assigned(&key).cloned();
             let rooms = rooms.downgrade();
             menu = menu
                 .submenu("Room type", window, cx, move |menu, _, _| {
-                    type_items(menu, &rooms, &number, &types, current.as_deref())
+                    type_items(menu, &rooms, &key, &who, &types, current.as_deref())
                 })
                 .separator();
         }
@@ -2004,28 +2004,32 @@ impl Workspace {
         let has_rooms = rooms.has_rooms();
         let measured_any = measured.is_some();
         // The selected room's type (DESIGN §5.2b).
-        let selected_room = match (rooms.selected(), measured) {
-            (Some(Row::Room(i)), Some(m)) => Some(m.found.rooms[i].number.clone()),
+        let selected = match rooms.selected() {
+            Some(Row::Room(i)) => Some(rooms.key_of(i)),
             _ => None,
         };
         let type_button = {
             let types: Vec<String> = rooms.setup().types.iter().map(|t| t.name.clone()).collect();
-            let current = selected_room.as_ref().and_then(|n| rooms.setup().type_of(n)).map(|t| t.name.clone());
+            let keyed = selected.clone().flatten();
+            let current = keyed.as_ref().and_then(|(k, _)| rooms.setup().type_for(k)).map(|t| t.name.clone());
             let weak = open.rooms.downgrade();
-            let number = selected_room.clone().unwrap_or_default();
-            let numbered = !number.trim().is_empty();
+            let tooltip: SharedString = match &selected {
+                Some(Some((_, who))) if who.by_name => format!("Give every room named {} a type", who.name).into(),
+                Some(Some(_)) => "Give the selected room a type".into(),
+                // Types are kept by number, or by name (RoomKey).
+                Some(None) => "This room has no number or name. Add a room tag first".into(),
+                None => "Select a room to give it a type".into(),
+            };
             Button::new("rooms-type")
                 .ghost()
                 .small()
                 .label("Room type")
-                .disabled(!numbered)
-                .tooltip(match &selected_room {
-                    Some(_) if numbered => "Give the selected room a type",
-                    // Types are kept by room number.
-                    Some(_) => "This room has no number. Add a room tag with its number first",
-                    None => "Select a room to give it a type",
+                .disabled(keyed.is_none())
+                .tooltip(tooltip)
+                .dropdown_menu(move |menu, _, _| match &keyed {
+                    Some((key, who)) => type_items(menu, &weak, key, who, &types, current.as_deref()),
+                    None => menu,
                 })
-                .dropdown_menu(move |menu, _, _| type_items(menu, &weak, &number, &types, current.as_deref()))
         };
         // The commands sit on the right; when the dock is too narrow for one
         // line they move to the next, never over the count (DESIGN §5.3).
@@ -2487,11 +2491,20 @@ fn tool_prompt(tool: Option<&Tool>) -> Option<String> {
         Tool::Tag => "Add room tag: click in the space to name. Esc cancels.".into(),
         Tool::Paint { name, last } => match last {
             None => format!("Give rooms the type {name}: click rooms. Shift+click takes it off; Enter ends."),
-            Some(Painted::Given(n)) => format!("{n} is {name}. Click the next room; Enter ends."),
-            Some(Painted::TakenOff(n)) => format!("{n} has no type now. Click the next room; Enter ends."),
-            Some(Painted::NotThisType(n)) => format!("{n} isn't {name}, so there was nothing to take off."),
-            Some(Painted::NoNumber) => {
-                "That room has no number, so it can't take a type. Add a room tag with its number first.".into()
+            Some(Painted::Given(t)) => {
+                let is = if t.many() { "are" } else { "is" };
+                format!("{} {is} {name}. Click the next room; Enter ends.", t.who())
+            }
+            Some(Painted::TakenOff(t)) => {
+                let has = if t.many() { "have" } else { "has" };
+                format!("{} {has} no type now. Click the next room; Enter ends.", t.who())
+            }
+            Some(Painted::NotThisType(t)) => {
+                let isnt = if t.many() { "aren't" } else { "isn't" };
+                format!("{} {isnt} {name}, so there was nothing to take off.", t.who())
+            }
+            Some(Painted::NoKey) => {
+                "That room has no number or name, so it can't take a type. Add a room tag first.".into()
             }
         },
     })
@@ -2502,19 +2515,24 @@ fn tool_prompt(tool: Option<&Tool>) -> Option<String> {
 fn type_items(
     mut menu: PopupMenu,
     rooms: &gpui_kit::WeakEntity<Rooms>,
-    number: &str,
+    key: &etk_rooms::boq::RoomKey,
+    who: &Typed,
     types: &[String],
     current: Option<&str>,
 ) -> PopupMenu {
     use gpui_kit::component::menu::PopupMenuItem;
     let choose = |name: Option<String>| {
-        let (rooms, number) = (rooms.clone(), number.to_string());
+        let (rooms, key) = (rooms.clone(), key.clone());
         move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
             if let Some(rooms) = rooms.upgrade() {
-                rooms.update(cx, |r, cx| r.set_type(&number, name.as_deref(), cx));
+                rooms.update(cx, |r, cx| r.set_type(&key, name.as_deref(), cx));
             }
         }
     };
+    // A type given by name reaches every room of that name: say so first.
+    if let Some(reach) = who.reach() {
+        menu = menu.label(crate::format::ltr(&reach)).separator();
+    }
     if types.is_empty() {
         menu = menu.item(PopupMenuItem::new("No room types yet").disabled(true));
     }

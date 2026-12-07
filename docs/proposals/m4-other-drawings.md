@@ -64,6 +64,8 @@ D04's ground floor with its names from the guessed layer: 9 rooms, 115.60 m², e
 
 ## 4. Rooms without a number take their type by name
 
+**Approved 7 Dec 2026 and built:** now DESIGN.md §5.2e and ADR-0006 (M4 update). The text below is kept until M4 ends.
+
 - **Rule.** A room with a number takes its type by number, as now. A room without a number takes it by name: giving one "Bath" a type gives it to every room named "Bath" without a number, in this drawing. Names count as the same after trimming, joining spaces and ignoring Latin letter case. "Bed Room" matches "BED ROOM", but "Bedroom" doesn't. [proposal]
 - **Why by name:**
   - **Auto numbers (R-1, R-2…) shift when a boundary splits a space or the drawing is revised.** Their types would move to other rooms without a word, which §8 forbids.
@@ -108,7 +110,7 @@ Totals must come within 1% of a take-off of the same floor that wasn't made with
 
 ## 7. Decisions to make
 
-1. **Types by name** (recommended), or keep "add a numbered tag to every room"?
+1. ~~Types by name, or a numbered tag on every room?~~ Types by name (7 Dec).
 2. **Done-test drawing and reference.** Can the office give a take-off of one floor of D04–D10?
 
 ## 8. Questions for the trial (8 Dec)

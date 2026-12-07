@@ -626,7 +626,7 @@ impl DrawingCanvas {
                     overlay.selected = Some((contours.clone(), closures));
                 }
                 // A room with a type is filled in its colour at 35% (DESIGN §4.2).
-                if let Some(t) = setup.type_of(&room.number)
+                if let Some(t) = setup.type_of(room)
                     && let Some(ix) = setup.types.iter().position(|ty| ty.name == t.name)
                 {
                     let [r, g, b] = style.room_type(ix);

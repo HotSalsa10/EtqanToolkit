@@ -294,7 +294,7 @@ M2 (ADR-0006) turns the rooms of one floor into item quantities. **Primary task:
   - "Add finish", then "Delete room type" (a text button, last; undoable, so no confirmation).
 
   A new type is named "Room type 2" and so on, and gets the next colour of the room palette (§4.2). Renaming a type keeps its rooms. [proposal; OST conditions; Bluebeam spaces]
-- **Rooms table** adds Type (swatch and name, "—" without one) after Name, and Walls (m) after Perimeter. Walls is the length wall finishes use; its header tooltip says how it is measured (ADR-0006). The Rooms header adds "Room type" (a DropdownMenu for the selected room: the types with the current one checked, then "No type"; disabled until a room is selected), "Draw boundary" and "Add room tag". Right-clicking a room on the plan selects it and offers the same "Room type" submenu. Types are kept by room number, so a room tagged with a name only can't take one: the button is disabled and its tooltip says to add a room tag with the number first. [§8; gpui-kit command surfaces]
+- **Rooms table** adds Type (swatch and name, "—" without one) after Name, and Walls (m) after Perimeter. Walls is the length wall finishes use; its header tooltip says how it is measured (ADR-0006). The Rooms header adds "Room type" (a DropdownMenu for the selected room: the types with the current one checked, then "No type"; disabled until a room is selected), "Draw boundary" and "Add room tag". Right-clicking a room on the plan selects it and offers the same "Room type" submenu. Types are kept by room number, or by name for rooms without one (§5.2e). [§8; gpui-kit command surfaces]
 - **Quantities tab** (bottom dock: Rooms, Quantities, Issues). It lists the items: Item, Unit, Quantity (2 decimals, `tnum`), in item-number order. The header shows the item count and "[!] N rooms without a type" (they count towards nothing), and Export to Excel…. Selecting an item shows all its rooms on the plan with the selection glow and brings them into view; Enter or double-click frames them. Empty states:
   - no rooms: "No rooms detected yet." / "Detect the rooms in view first (Ctrl+R).";
   - no types: "No room types yet." / "Add room types and their finishes in Room types, then give each room a type." and an "Add room type" button;
@@ -348,12 +348,24 @@ M3 puts the app in an engineer's hands at the office. **Primary task:** take a d
 - **Give rooms a type** (Rooms menu; "Give rooms this type" in the selected type's editor, under its name; the palette). It works like AutoCAD's Match properties brush: the tool takes the type selected in Room types (the first one if none is), and shows that tab.
   - a click on a room gives it the type; Shift+click takes the type off (Shift removes, as in AutoCAD selection, §6.2);
   - the room under the pointer glows with the selection glow, so the click's target is clear before it lands;
-  - the status bar says what the last click did ("G-12 is Offices."), or why it did nothing ("That room has no number…");
+  - the status bar says what the last click did ("G-12 is Offices.", "3 rooms named Bath are WC."), or why it did nothing ("G-12 isn't Offices, so there was nothing to take off.");
   - Enter, Esc or right-click → Enter ends it; what it did stays. The whole run is one Ctrl+Z step, as one AutoCAD command is.
 
   It needs rooms detected and at least one room type, else it is disabled, with the reason in the button's tooltip. [Autodesk MATCHPROP; §6.5]
 - The Rooms header's Room type menu and the plan's Room type submenu still give one room its type.
 - **Not in M3:** a window or crossing box that types every room inside it; multi-select in the Rooms table.
+
+### 5.2e M4: the office's other drawings (in progress)
+
+M4 takes off floors of drawings from outside the office's main layer standard. The plan is `docs/proposals/m4-other-drawings.md`; its parts move here as they are built.
+
+**Types by name** (approved 7 Dec 2026). **Primary task:** give types to rooms that have a name and no number, as most of the office's other drawings name them. **Object:** the room setup's assignments.
+
+- **Rule.** A room with a number takes its type by number. A room without one takes it by name: giving one "Bath" a type gives it to every room named "Bath" without a number, in this drawing. Names match after trimming, joining spaces and ignoring Latin letter case ("Bed  room" is "BED ROOM"; "Bedroom" is another name). To give one room its own type, add a room tag with a number on it (§5.2b); a number wins over a name. [ADR-0006; Revit key schedules; BKJ Room Finishes]
+- **Why not numbers made up by the app:** they shift when a boundary splits a space or the drawing is revised, so types would move to other rooms without a word (§8). Names survive both, and a floor has fewer names than rooms, so there's less to click. [§8; proposal]
+- **Saying who it reaches.** The Room type menu (Rooms header and the plan's menu) for such a room starts with a disabled line, "Applies to 3 rooms named Bath" ("Applies to every room named Bath" when it is the only one), then the types. The header button's tooltip says "Give every room named Bath a type". Give rooms a type says "3 rooms named Bath are WC.", "… have no type now." or "… aren't WC, so there was nothing to take off."; Shift+click takes the type off all of them. [§5.2d; gpui-kit menu label]
+- **Unchanged:** the table, the plan's fills, quantities and export show each room's type as before. Rooms with neither number nor name can't take a type, and say so ("That room has no number or name…").
+- **Where room names come from** (proposal §3) is not built yet.
 
 ### 5.3 Sizes, persistence, narrowing
 

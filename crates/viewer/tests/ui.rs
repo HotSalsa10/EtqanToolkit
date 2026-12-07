@@ -1814,15 +1814,21 @@ fn the_plan_menu_runs_the_tool_and_delete_commands(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn giving_types_handles_edges_names_and_other_tools(cx: &mut TestAppContext) {
     let (handle, ws) = open(cx);
-    // Two rooms, 4 × 3 m and 6 × 3 m; the second is tagged with a name only.
+    // Three rooms, 4, 3 and 3 m by 3 m; the last two are tagged with the
+    // same name and no number.
     let mut plan = Drawing::from_polylines(
         &[("A-WALL", [255, 255, 255]), ("A-AREA-IDEN", [255, 255, 255])],
         &[
             (0, vec![[0.0, 0.0], [10_000.0, 0.0], [10_000.0, 3_000.0], [0.0, 3_000.0], [0.0, 0.0]]),
             (0, vec![[4_000.0, 0.0], [4_000.0, 3_000.0]]),
+            (0, vec![[7_000.0, 0.0], [7_000.0, 3_000.0]]),
         ],
     )
-    .with_labels(&[(1, "G-1", [2_000.0, 1_500.0], 300.0), (1, "مستودع", [7_000.0, 1_500.0], 300.0)]);
+    .with_labels(&[
+        (1, "G-1", [2_000.0, 1_500.0], 300.0),
+        (1, "مستودع", [5_500.0, 1_500.0], 300.0),
+        (1, "مستودع", [8_500.0, 1_500.0], 300.0),
+    ]);
     plan.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("named.dwg");
     cx.update_window(handle, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_drawing(plan, window, cx));
@@ -1833,6 +1839,9 @@ fn giving_types_handles_edges_names_and_other_tools(cx: &mut TestAppContext) {
     .unwrap();
     wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
     let assigned = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().assign.len());
+    let by_name = |cx: &mut TestAppContext| {
+        cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().assign_by_name.into_iter().collect::<Vec<_>>())
+    };
     let prompt =
         |cx: &mut TestAppContext| cx.update_window(handle, |_, window, _| label_of(window, "tool-prompt")).unwrap();
 
@@ -1859,17 +1868,48 @@ fn giving_types_handles_edges_names_and_other_tools(cx: &mut TestAppContext) {
     settle(cx, handle);
     cx.update_window(handle, |_, window, _| assert!(window.try_find("room-type-editor").is_some())).unwrap();
 
-    // The room with a name only can't take a type, and says so.
-    cx.update_window(handle, |_, window, cx| click_plan(window, &ws, [7_000.0, 1_500.0], cx)).unwrap();
+    // A room with a name and no number gives its type to every room of that
+    // name, and says how many.
+    cx.update_window(handle, |_, window, cx| click_plan(window, &ws, [5_500.0, 1_500.0], cx)).unwrap();
     settle(cx, handle);
     assert_eq!(assigned(cx), 0);
-    assert!(prompt(cx).starts_with("That room has no number"), "{}", prompt(cx));
+    assert_eq!(by_name(cx), vec![("مستودع".to_string(), "Room type 1".to_string())]);
+    assert!(prompt(cx).starts_with("2 rooms named مستودع are Room type 1."), "{}", prompt(cx));
+    // Shift+click on the other one takes it off both.
+    cx.update_window(handle, |_, window, cx| {
+        let offset = ws.read(cx).plan_offset([8_500.0, 1_500.0], cx).expect("the canvas has a camera");
+        let shift = ClickOptions::new().with_offset(offset).with_modifiers(gpui_kit::Modifiers::shift());
+        window.click_with_options("drawing-canvas", shift, cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(by_name(cx), vec![]);
+    assert!(prompt(cx).starts_with("2 rooms named مستودع have no type now."), "{}", prompt(cx));
 
     // A click just inside a wall gives the room there its type: the tool
     // picks rooms, so nothing snaps the click onto the wall.
     cx.update_window(handle, |_, window, cx| click_plan(window, &ws, [3_960.0, 1_500.0], cx)).unwrap();
     settle(cx, handle);
     assert_eq!(assigned(cx), 1, "{}", prompt(cx));
+
+    // The Rooms header gives one the type, and its menu says it reaches both.
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(label_of(window, ("room-row", 1usize)), "مستودع: 9.00 m²");
+        window.click(("room-row", 1usize), cx);
+        window.render_frame(cx);
+        window.click("rooms-type", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(menu_items(window), ["\u{200E}Applies to 2 rooms named مستودع (off)", "Room type 1", "No type"]);
+        click_label(window, "Room type 1", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(by_name(cx), vec![("مستودع".to_string(), "Room type 1".to_string())]);
 }
 
 /// The left dock's width and the bottom dock's height: the space left of and

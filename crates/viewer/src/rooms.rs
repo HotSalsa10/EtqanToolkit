@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use etk_drawing::{Drawing, Rect};
-use etk_rooms::boq::{Finish, Measure, RoomType, Setup, TakeOff, take_off};
+use etk_rooms::boq::{Finish, Measure, RoomKey, RoomType, Setup, TakeOff, take_off};
 use etk_rooms::{Found, Label, Settings};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -250,14 +250,45 @@ pub(crate) enum Tool {
 /// What the last click of Give rooms a type did, for the status bar.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Painted {
-    /// The room numbered so took the type.
-    Given(String),
-    /// The room numbered so lost it (Shift+click).
-    TakenOff(String),
-    /// Shift+click on a room numbered so, which doesn't have the type.
-    NotThisType(String),
-    /// The room has no number, so it can't take a type.
-    NoNumber,
+    /// These rooms took the type.
+    Given(Typed),
+    /// These rooms lost it (Shift+click).
+    TakenOff(Typed),
+    /// Shift+click on rooms that don't have the type.
+    NotThisType(Typed),
+    /// The room has neither number nor name, so it can't take a type.
+    NoKey,
+}
+
+/// The rooms one type choice reaches: the room with a number, or every room
+/// with a name and no number ([`RoomKey`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Typed {
+    /// The number, or the name as the first such room has it.
+    pub name: String,
+    /// How many measured rooms it reaches.
+    pub count: usize,
+    pub by_name: bool,
+}
+
+impl Typed {
+    /// "G-12", "Bath", or "3 rooms named Bath".
+    pub(crate) fn who(&self) -> String {
+        if self.count > 1 { format!("{} rooms named {}", self.count, self.name) } else { self.name.clone() }
+    }
+
+    /// "is" or "are", "has" or "have" and so on: the plural form or not.
+    pub(crate) fn many(&self) -> bool {
+        self.count > 1
+    }
+
+    /// The Room type menu's first line for a room typed by name.
+    pub(crate) fn reach(&self) -> Option<String> {
+        self.by_name.then(|| match self.count {
+            0 | 1 => format!("Applies to every room named {}", self.name),
+            n => format!("Applies to {n} rooms named {}", self.name),
+        })
+    }
 }
 
 /// Something of the setup picked on the plan.
@@ -404,7 +435,7 @@ impl Rooms {
 
     /// Whether any measured room has a type, so an export is a bill of quantities.
     pub(crate) fn has_types_in_use(&self) -> bool {
-        self.measured().is_some_and(|m| m.found.rooms.iter().any(|r| self.setup.type_of(&r.number).is_some()))
+        self.measured().is_some_and(|m| m.found.rooms.iter().any(|r| self.setup.type_of(r).is_some()))
     }
 
     /// Detect the rooms of `drawing` inside `area`. A newer detection
@@ -565,19 +596,26 @@ impl Rooms {
         }
     }
 
-    /// Give the room numbered `number` the type named `name`, or none.
-    pub(crate) fn set_type(&mut self, number: &str, name: Option<&str>, cx: &mut Context<Self>) {
-        if number.trim().is_empty() {
-            return;
-        }
-        self.change(None, cx, |s| match name {
-            Some(name) => {
-                s.assign.insert(number.to_string(), name.to_string());
+    /// Give the rooms kept under `key` the type named `name`, or none.
+    pub(crate) fn set_type(&mut self, key: &RoomKey, name: Option<&str>, cx: &mut Context<Self>) {
+        self.change(None, cx, |s| s.set_type(key, name));
+    }
+
+    /// Measured room `i`'s key, and the rooms a type given to it reaches.
+    pub(crate) fn key_of(&self, i: usize) -> Option<(RoomKey, Typed)> {
+        let m = self.measured()?;
+        let key = RoomKey::of(m.found.rooms.get(i)?)?;
+        let typed = match &key {
+            RoomKey::Number(n) => Typed { name: n.clone(), count: 1, by_name: false },
+            RoomKey::Name(_) => {
+                let same: Vec<&etk_rooms::Room> =
+                    m.found.rooms.iter().filter(|r| RoomKey::of(r).as_ref() == Some(&key)).collect();
+                let name =
+                    same.first().map_or_else(String::new, |r| r.name.split_whitespace().collect::<Vec<_>>().join(" "));
+                Typed { name, count: same.len(), by_name: true }
             }
-            None => {
-                s.assign.remove(number);
-            }
-        });
+        };
+        Some((key, typed))
     }
 
     /// Delete the boundary or tag picked on the plan.
@@ -660,23 +698,22 @@ impl Rooms {
             self.cancel_tool(cx);
             return;
         }
-        let Some(number) = self.measured().and_then(|m| Some(m.found.rooms[m.room_at(p)?].number.clone())) else {
+        let Some(i) = self.measured().and_then(|m| m.room_at(p)) else {
             return;
         };
-        let last = if number.trim().is_empty() {
-            Painted::NoNumber
-        } else if take_off && self.setup.assign.get(&number).is_none_or(|t| t != name) {
-            Painted::NotThisType(number)
-        } else if take_off {
-            self.change(Some(Field::Paint), cx, |s| {
-                s.assign.remove(&number);
-            });
-            Painted::TakenOff(number)
-        } else {
-            self.change(Some(Field::Paint), cx, |s| {
-                s.assign.insert(number.clone(), name.to_string());
-            });
-            Painted::Given(number)
+        let last = match self.key_of(i) {
+            None => Painted::NoKey,
+            Some((key, who)) if take_off && self.setup.assigned(&key).is_none_or(|t| t != name) => {
+                Painted::NotThisType(who)
+            }
+            Some((key, who)) if take_off => {
+                self.change(Some(Field::Paint), cx, |s| s.set_type(&key, None));
+                Painted::TakenOff(who)
+            }
+            Some((key, who)) => {
+                self.change(Some(Field::Paint), cx, |s| s.set_type(&key, Some(name)));
+                Painted::Given(who)
+            }
         };
         if let Some(Tool::Paint { last: shown, .. }) = &mut self.tool {
             *shown = Some(last);
@@ -751,7 +788,7 @@ impl Rooms {
     /// How many measured rooms have the type named `name`.
     pub(crate) fn rooms_of_type(&self, name: &str) -> usize {
         self.measured().map_or(0, |m| {
-            m.found.rooms.iter().filter(|r| self.setup.type_of(&r.number).is_some_and(|t| t.name == name)).count()
+            m.found.rooms.iter().filter(|r| self.setup.type_of(r).is_some_and(|t| t.name == name)).count()
         })
     }
 
@@ -771,7 +808,7 @@ impl Rooms {
         let Some(name) = self.setup.types.get(t).map(|ty| ty.name.clone()) else { return };
         self.change(None, cx, |s| {
             s.types.remove(t);
-            s.assign.retain(|_, ty| *ty != name);
+            s.unassign(&name);
         });
         self.type_ix = if self.setup.types.is_empty() { None } else { Some(t.min(self.setup.types.len() - 1)) };
         cx.notify();
@@ -790,7 +827,7 @@ impl Rooms {
         }
         self.change(Some(Field::TypeName(t)), cx, |s| {
             s.types[t].name = name.to_string();
-            for ty in s.assign.values_mut().filter(|ty| **ty == old) {
+            for ty in s.assignments_mut().filter(|ty| **ty == old) {
                 *ty = name.to_string();
             }
         });
@@ -959,7 +996,7 @@ impl ListDelegate for RoomList {
             Row::Room(i) => {
                 let r = &m.found.rooms[i];
                 let setup = rooms.setup();
-                let ty = setup.type_of(&r.number).and_then(|t| setup.types.iter().position(|ty| ty.name == t.name));
+                let ty = setup.type_of(r).and_then(|t| setup.types.iter().position(|ty| ty.name == t.name));
                 (ty.map(|ix| (ix, setup.types[ix].name.clone())), crate::format::number(r.wall_m, 2))
             }
             Row::OpenTag(_) => (None, "—".to_string()),

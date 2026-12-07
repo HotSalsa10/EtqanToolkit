@@ -58,7 +58,7 @@ impl Settings {
 }
 
 /// A room: an enclosed space with at least one tag in it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Room {
     /// Room number, as tagged ("G-1"); "G-2 + G-3" when one space holds several.
     pub number: String,

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Found, Label, Plan};
+use crate::{Found, Label, Plan, Room};
 
 /// What the engineer adds to a drawing's rooms. Saved with the drawing's
 /// state, never in the DWG.
@@ -29,6 +29,40 @@ pub struct Setup {
     pub types: Vec<RoomType>,
     /// Room number → type name.
     pub assign: BTreeMap<String, String>,
+    /// Room name ([`name_key`]) → type name, for rooms without a number:
+    /// every room of that name takes the type. Left out of files when empty.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub assign_by_name: BTreeMap<String, String>,
+}
+
+/// What a room's type is kept under: its number, or its name when it has
+/// none. Rooms named the same without a number share a type, so "Bath" is
+/// typed once for every bath. A number can't shift to another room when a
+/// boundary splits a space or the drawing is revised, as made-up numbers
+/// would; a name survives both.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RoomKey {
+    Number(String),
+    /// As [`name_key`] gives it.
+    Name(String),
+}
+
+impl RoomKey {
+    /// `None` for a room with neither number nor name.
+    pub fn of(room: &Room) -> Option<RoomKey> {
+        if !room.number.trim().is_empty() {
+            Some(RoomKey::Number(room.number.clone()))
+        } else {
+            let name = name_key(&room.name);
+            (!name.is_empty()).then_some(RoomKey::Name(name))
+        }
+    }
+}
+
+/// A room name as types are kept under it: spaces trimmed and joined, Latin
+/// letters in capitals, so "Bed  room" is "BED ROOM"; "Bedroom" stays apart.
+pub fn name_key(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase()
 }
 
 /// A room tag placed by the engineer.
@@ -114,15 +148,53 @@ impl Setup {
         out
     }
 
-    /// The type given to the room numbered `number`. A room without a
-    /// number has none: types are kept by number, and rooms tagged with a
-    /// name only would all share one.
-    pub fn type_of(&self, number: &str) -> Option<&RoomType> {
-        if number.trim().is_empty() {
-            return None;
-        }
-        let name = self.assign.get(number)?;
+    /// The type given to `room`: by its number, or by its name when it has
+    /// none ([`RoomKey`]).
+    pub fn type_of(&self, room: &Room) -> Option<&RoomType> {
+        self.type_for(&RoomKey::of(room)?)
+    }
+
+    /// The type kept under `key`.
+    pub fn type_for(&self, key: &RoomKey) -> Option<&RoomType> {
+        let name = self.assigned(key)?;
         self.types.iter().find(|t| &t.name == name)
+    }
+
+    /// The name of the type kept under `key`, whether or not that type
+    /// still exists.
+    pub fn assigned(&self, key: &RoomKey) -> Option<&String> {
+        match key {
+            RoomKey::Number(n) => self.assign.get(n),
+            RoomKey::Name(n) => self.assign_by_name.get(n),
+        }
+    }
+
+    /// Keep the type named `name` under `key`, or none.
+    pub fn set_type(&mut self, key: &RoomKey, name: Option<&str>) {
+        let (map, k) = match key {
+            RoomKey::Number(n) => (&mut self.assign, n),
+            RoomKey::Name(n) => (&mut self.assign_by_name, n),
+        };
+        match name {
+            Some(name) => {
+                map.insert(k.clone(), name.to_string());
+            }
+            None => {
+                map.remove(k);
+            }
+        }
+    }
+
+    /// Every assignment, by number then by name: for renaming or deleting a
+    /// type everywhere.
+    pub fn assignments_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        self.assign.values_mut().chain(self.assign_by_name.values_mut())
+    }
+
+    /// Drop every assignment to the type named `name`.
+    pub fn unassign(&mut self, name: &str) {
+        self.assign.retain(|_, t| t != name);
+        self.assign_by_name.retain(|_, t| t != name);
     }
 
     /// The setup in a room setup file, whatever drawing it was made on.
@@ -240,7 +312,7 @@ pub fn take_off(found: &Found, setup: &Setup) -> TakeOff {
     let mut lines: Vec<Line> = Vec::new();
     let mut untyped = Vec::new();
     for (ri, room) in found.rooms.iter().enumerate() {
-        let Some(t) = setup.type_of(&room.number) else {
+        let Some(t) = setup.type_of(room) else {
             untyped.push(ri);
             continue;
         };
@@ -412,6 +484,7 @@ mod tests {
                 },
             ],
             assign: [("G-1".to_string(), "Hall".to_string()), ("G-1a".to_string(), "Open".to_string())].into(),
+            ..Setup::default()
         };
         let plan = setup.apply(&hall_and_wc(), 1.0);
         let found = find(&plan, &Settings::new(1.0));
@@ -696,21 +769,51 @@ mod tests {
         assert_eq!(names, ["Hall", "Store", "WC"], "types here keep their places, and so their colours");
         assert_eq!(setup.types[0].finishes, [finish("4-1 Terrazzo")]);
         assert_eq!(setup.types[1].finishes, [finish("4-2 Tiles")]);
-        assert_eq!(setup.type_of("G-1").map(|t| t.name.as_str()), Some("Hall"));
+        assert_eq!(setup.type_for(&RoomKey::Number("G-1".into())).map(|t| t.name.as_str()), Some("Hall"));
     }
 
     #[test]
-    fn a_room_without_a_number_takes_no_type() {
-        // Rooms tagged with a name only all have the number "": a type given
-        // to one would go to every one of them.
+    fn rooms_without_a_number_take_their_type_by_name() {
+        let room = |number: &str, name: &str| Room { number: number.into(), name: name.into(), ..Room::default() };
         let mut setup = Setup::default();
-        setup.types.push(RoomType { name: "WC".into(), finishes: Vec::new() });
-        for number in ["", " ", "G-1"] {
-            setup.assign.insert(number.into(), "WC".into());
+        for t in ["WC", "Bedroom", "Store"] {
+            setup.types.push(RoomType { name: t.into(), finishes: Vec::new() });
         }
-        assert!(setup.type_of("").is_none());
-        assert!(setup.type_of(" ").is_none());
-        assert_eq!(setup.type_of("G-1").map(|t| t.name.as_str()), Some("WC"));
+        // A number never counts as a name, nor a blank number as a number.
+        setup.assign.insert("".into(), "Store".into());
+        setup.set_type(&RoomKey::of(&room("", "Bath")).unwrap(), Some("WC"));
+        setup.set_type(&RoomKey::of(&room("G-1", "Bath")).unwrap(), Some("Bedroom"));
+        let ty = |r: &Room| setup.type_of(r).map(|t| t.name.as_str());
+        // Every unnumbered Bath, however it is spaced or cased.
+        assert_eq!(ty(&room("", "Bath")), Some("WC"));
+        assert_eq!(ty(&room(" ", "  BATH ")), Some("WC"));
+        assert_eq!(ty(&room("", "Bath\nRoom")), None);
+        // A numbered room goes by its number, whatever its name.
+        assert_eq!(ty(&room("G-1", "Bath")), Some("Bedroom"));
+        assert_eq!(ty(&room("G-2", "Bath")), None);
+        // Neither number nor name: no key, no type.
+        assert_eq!(RoomKey::of(&room(" ", " ")), None);
+        assert_eq!(name_key("Bed  room"), "BED ROOM");
+        assert_eq!(name_key("غرفة  نوم "), "غرفة نوم");
+        // Taken off, renamed and deleted alike under names and numbers.
+        setup.assignments_mut().filter(|t| *t == "WC").for_each(|t| *t = "Toilet".into());
+        assert_eq!(setup.assign_by_name.get("BATH").map(String::as_str), Some("Toilet"));
+        setup.unassign("Toilet");
+        assert!(setup.assign_by_name.is_empty());
+        setup.set_type(&RoomKey::of(&room("G-1", "")).unwrap(), None);
+        assert_eq!(setup.assign.len(), 1);
+    }
+
+    #[test]
+    fn setups_without_names_save_and_load_as_before() {
+        let old = r#"{"boundaries":[],"tags":[],"types":[],"assign":{"G-1":"Hall"}}"#;
+        let setup: Setup = serde_json::from_str(old).unwrap();
+        assert!(setup.assign_by_name.is_empty());
+        assert_eq!(serde_json::to_string(&setup).unwrap(), old);
+        let mut named = setup.clone();
+        named.assign_by_name.insert("BATH".into(), "WC".into());
+        let back: Setup = serde_json::from_str(&serde_json::to_string(&named).unwrap()).unwrap();
+        assert_eq!(back, named);
     }
 
     #[test]
