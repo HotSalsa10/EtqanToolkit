@@ -30,7 +30,7 @@ use i_overlay::mesh::float::stroke::offset::StrokeOffset;
 use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
 use std::collections::HashMap;
 
-pub use plan::{Label, Plan, is_boundary_layer, is_tag_layer, plan};
+pub use plan::{Label, Plan, guess_name_layer, is_boundary_layer, is_room_word, is_tag_layer, plan};
 
 /// How rooms are found.
 #[derive(Clone, Copy, Debug, PartialEq)]

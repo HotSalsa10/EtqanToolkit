@@ -1,5 +1,7 @@
 //! What rooms are found from: the wall lines and room tags in part of a drawing.
 
+use std::collections::{HashMap, HashSet};
+
 use etk_drawing::{Drawing, Rect, flags, to_drawing};
 
 /// Lines and tags in drawing units.
@@ -52,7 +54,6 @@ pub fn is_tag_layer(name: &str) -> bool {
 pub fn plan(d: &Drawing, area: Rect) -> Plan {
     let bound: Vec<bool> = d.layers.iter().map(|l| is_boundary_layer(&l.name)).collect();
     let tag: Vec<bool> = d.layers.iter().map(|l| is_tag_layer(&l.name)).collect();
-    let inside = |p: [f64; 2]| p[0] >= area.min[0] && p[0] <= area.max[0] && p[1] >= area.min[1] && p[1] <= area.max[1];
 
     let mut lines = Vec::new();
     let s = &d.strokes;
@@ -75,11 +76,19 @@ pub fn plan(d: &Drawing, area: Rect) -> Plan {
         }
     }
 
-    let mut labels = Vec::new();
+    let labels = texts_in(d, area).filter(|(i, _)| tag[d.texts.layer[*i] as usize]).map(|(_, l)| l).collect();
+    Plan { lines, labels, splits: Vec::new(), zones: Vec::new() }
+}
+
+/// The texts of `d` inside `area`, with their index: each read at the middle
+/// of what it draws, as tall as that.
+fn texts_in(d: &Drawing, area: Rect) -> impl Iterator<Item = (usize, Label)> + '_ {
+    let inside =
+        move |p: [f64; 2]| p[0] >= area.min[0] && p[0] <= area.max[0] && p[1] >= area.min[1] && p[1] <= area.max[1];
     let t = &d.texts;
-    for i in 0..t.len() {
-        if !tag[t.layer[i] as usize] {
-            continue;
+    (0..t.len()).filter_map(move |i| {
+        if t.text[i].trim().is_empty() {
+            return None;
         }
         let mut r = Rect::EMPTY;
         for g in t.glyphs(i) {
@@ -96,12 +105,139 @@ pub fn plan(d: &Drawing, area: Rect) -> Plan {
         } else {
             (r.center(), r.height())
         };
-        if t.text[i].trim().is_empty() || !inside(at) {
-            continue;
-        }
-        labels.push(Label { text: t.text[i].to_string(), at, height });
+        inside(at).then(|| (i, Label { text: t.text[i].to_string(), at, height }))
+    })
+}
+
+/// The layer that most likely holds the room names in `area`, for drawings
+/// whose names aren't on a layer named for them ([`is_tag_layer`]). Texts
+/// that name a kind of room ([`is_room_word`]) are placed as tags; the layer
+/// with the most different ones inside enclosed spaces wins, if it has at
+/// least 3 and twice as many as any other layer. Door tags and window types
+/// sit inside spaces too, but don't name rooms; room words in notes and
+/// titles sit outside them.
+pub fn guess_name_layer(d: &Drawing, area: Rect) -> Option<usize> {
+    let mut p = plan(d, area);
+    let named: Vec<(usize, Label)> = texts_in(d, area).filter(|(_, l)| is_room_word(&l.text)).collect();
+    if p.lines.is_empty() || named.len() < 3 {
+        return None;
     }
-    Plan { lines, labels, splits: Vec::new(), zones: Vec::new() }
+    p.labels = named.iter().map(|(_, l)| l.clone()).collect();
+    let (_, found) = crate::guess_unit(&p)?;
+    let open: HashSet<usize> = found.open_tags.into_iter().collect();
+    let mut words: HashMap<u16, HashSet<&str>> = HashMap::new();
+    for (k, (i, l)) in named.iter().enumerate() {
+        if !open.contains(&k) {
+            words.entry(d.texts.layer[*i]).or_default().insert(l.text.trim());
+        }
+    }
+    let mut counts: Vec<(usize, u16)> = words.into_iter().map(|(layer, w)| (w.len(), layer)).collect();
+    counts.sort_unstable_by(|a, b| b.cmp(a));
+    let (top, layer) = *counts.first()?;
+    let next = counts.get(1).map_or(0, |c| c.0);
+    (top >= 3 && top >= 2 * next).then_some(usize::from(layer))
+}
+
+/// A text that names a kind of room, in English or Arabic: "BED ROOM",
+/// "Kitchen", "WC 2", "غرفة نوم", "المطبخ". Words are matched from their start,
+/// Arabic ones after "ال", "وال" or "بال".
+pub fn is_room_word(text: &str) -> bool {
+    const EN: [&str; 51] = [
+        "ROOM",
+        "BED",
+        "BATH",
+        "WC",
+        "TOILET",
+        "KITCHEN",
+        "LIVING",
+        "DINING",
+        "DINNING",
+        "HALL",
+        "MAJLIS",
+        "MAJLES",
+        "MAJLAS",
+        "SITTING",
+        "SETTING",
+        "SALON",
+        "LOBBY",
+        "CORRIDOR",
+        "ENTRANCE",
+        "STORE",
+        "STORAGE",
+        "LAUNDRY",
+        "MAID",
+        "DRIVER",
+        "DRESSING",
+        "OFFICE",
+        "PRAYER",
+        "STAIR",
+        "LIFT",
+        "ELEVATOR",
+        "GARAGE",
+        "PARKING",
+        "BALCONY",
+        "TERRACE",
+        "PANTRY",
+        "GUARD",
+        "RECEPTION",
+        "WAITING",
+        "MEETING",
+        "CLASS",
+        "LIBRARY",
+        "GYM",
+        "ABLUTION",
+        "WASH",
+        "SHOP",
+        "SERVICE",
+        "CINEMA",
+        "FAMILY",
+        "GUEST",
+        "MASTER",
+        "STUDY",
+    ];
+    // Matched from the start of a word ("غرفة", "غرف").
+    const AR: [&str; 33] = [
+        "غرف",
+        "حمام",
+        "دورة",
+        "مطبخ",
+        "صالة",
+        "صاله",
+        "صالون",
+        "مجلس",
+        "مخزن",
+        "مستودع",
+        "مدخل",
+        "مصعد",
+        "مواضئ",
+        "وضوء",
+        "استقبال",
+        "انتظار",
+        "مكتب",
+        "غسيل",
+        "مغسل",
+        "خادم",
+        "سائق",
+        "ملابس",
+        "جلسة",
+        "طعام",
+        "معيشة",
+        "حارس",
+        "قاعة",
+        "ديوان",
+        "ملحق",
+        "شرفة",
+        "بلكون",
+        "مواقف",
+        "كراج",
+    ];
+    // Short words matched whole: "درج" is stairs, "درجة" a degree.
+    const AR_WHOLE: [&str; 11] = ["درج", "سلم", "ممر", "ممرات", "بهو", "نوم", "سطح", "فصل", "فصول", "سكن", "ضيوف"];
+    let t = text.to_uppercase();
+    t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).any(|w| {
+        let ar = ["وال", "بال", "ال"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(w);
+        EN.iter().any(|e| w.starts_with(e)) || AR.iter().any(|a| ar.starts_with(a)) || AR_WHOLE.contains(&ar)
+    })
 }
 
 #[cfg(test)]
@@ -144,6 +280,56 @@ mod tests {
         assert!(is_tag_layer("A-AREA-____-IDEN"));
         assert!(is_tag_layer("room names"));
         assert!(!is_tag_layer("A-WALL-____-IDEN"));
+    }
+
+    /// Three 4 × 4 m rooms in a row on a wall layer, and texts on layers 1–3.
+    fn three_rooms(texts: &[(u16, &str, [f64; 2])]) -> Drawing {
+        let white = [255, 255, 255];
+        let rooms: Vec<(u16, Vec<[f64; 2]>)> = [0.0, 4.0, 8.0]
+            .iter()
+            .map(|&x| (0, vec![[x, 0.0], [x + 4.0, 0.0], [x + 4.0, 4.0], [x, 4.0], [x, 0.0]]))
+            .collect();
+        let labels: Vec<(u16, &str, [f64; 2], f64)> = texts.iter().map(|&(l, t, at)| (l, t, at, 0.3)).collect();
+        Drawing::from_polylines(&[("A-WALL", white), ("NAMES", white), ("DOORS", white), ("NOTES", white)], &rooms)
+            .with_labels(&labels)
+    }
+
+    #[test]
+    fn the_name_layer_is_the_one_naming_rooms_inside_them() {
+        let area = Rect::new([-10.0, -10.0], [20.0, 20.0]);
+        let names = [(1, "KITCHEN", [2.0, 2.0]), (1, "BED ROOM", [6.0, 2.0]), (1, "غرفة نوم", [10.0, 2.0])];
+        // Door tags inside every room, room words in notes outside them.
+        let others = [
+            (2, "D01", [2.0, 1.0]),
+            (2, "D01", [6.0, 1.0]),
+            (2, "D02", [10.0, 1.0]),
+            (3, "ALL ROOM FINISHES PER SPEC", [6.0, -3.0]),
+            (3, "KITCHEN EQUIPMENT BY OTHERS", [2.0, 6.0]),
+            (3, "BATH FITTINGS", [10.0, 6.0]),
+        ];
+        let all: Vec<_> = names.iter().chain(&others).copied().collect();
+        assert_eq!(guess_name_layer(&three_rooms(&all), area), Some(1));
+        // The same words outside the rooms name nothing.
+        let outside: Vec<_> = names.iter().map(|&(l, t, [x, _])| (l, t, [x, 6.0])).chain(others).collect();
+        assert_eq!(guess_name_layer(&three_rooms(&outside), area), None);
+        // Two layers naming the rooms equally: no guess.
+        let twice: Vec<_> = names.iter().chain(&names.map(|(_, t, [x, y])| (3, t, [x, y + 1.0]))).copied().collect();
+        assert_eq!(guess_name_layer(&three_rooms(&twice), area), None);
+        // Fewer than 3 different names: no guess.
+        let few = [(1, "BATH", [2.0, 2.0]), (1, "BATH", [6.0, 2.0]), (1, "KITCHEN", [10.0, 2.0])];
+        assert_eq!(guess_name_layer(&three_rooms(&few), area), None);
+    }
+
+    #[test]
+    fn room_words() {
+        for yes in
+            ["BED ROOM", "Bedroom 2", "M.Bed Room", "WC", "Kitchen", "MEN MAJLES", "غرفة نوم", "المطبخ", "دورة مياه"]
+        {
+            assert!(is_room_word(yes), "{yes}");
+        }
+        for no in ["D01", "3.40", "FIXED", "AWNING", "GROUND FLOOR PLAN", "اتصال", "درجة", "G-1", "WP"] {
+            assert!(!is_room_word(no), "{no}");
+        }
     }
 
     #[test]
