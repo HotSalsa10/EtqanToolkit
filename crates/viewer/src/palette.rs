@@ -13,8 +13,8 @@ use gpui_kit::component::{
     kbd::Kbd,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, FocusHandle, Focusable as _, Global, OwnedMenuItem, ParentElement as _, SharedString, Styled as _,
-    Window, div, px,
+    Action, App, AppContext as _, FocusHandle, Focusable as _, Global, OwnedMenuItem, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
 
 /// AutoCAD command names and plain words people type for a command.

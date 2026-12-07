@@ -7,6 +7,10 @@
 //! Detected rooms are drawn over the tiles: a dashed outline each, and the
 //! selected one with the selection glow and the openings closed to measure
 //! it. A click picks the room under the pointer (DESIGN §8).
+//!
+//! The engineer's boundaries and tags are drawn too, rooms with a type are
+//! filled in its colour, and while a tool runs a click places a point,
+//! snapped to the walls (DESIGN §5.2b).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,9 +29,10 @@ use gpui_kit::{
 use gpui_kit::component::ActiveTheme as _;
 
 use crate::actions::*;
+use crate::boundary::{Snap, SnapKind};
 use crate::document::DrawingDoc;
 use crate::persist::SavedView;
-use crate::rooms::{Rooms, Row};
+use crate::rooms::{Mark, Rooms, Row, Tool};
 use crate::tiles::{Sprite, TileStore};
 
 /// Zoom per wheel notch. To be matched side by side with AutoCAD's default
@@ -43,6 +48,10 @@ const KEY_ZOOM: f64 = 1.5;
 /// A wheel or touchpad zoom ends when no zoom arrives for this long; the
 /// view is then recorded in the view history.
 const GESTURE_END: Duration = Duration::from_millis(500);
+/// How near a point snaps, in logical pixels (DESIGN §5.2b).
+const SNAP_PX: f64 = 10.0;
+/// How near a click picks a boundary or tag, in logical pixels.
+const PICK_PX: f64 = 6.0;
 
 /// A remembered view, independent of window size and display scaling.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +84,10 @@ pub struct DrawingCanvas {
     history_ix: usize,
     panning: Option<Point<Pixels>>,
     cursor: Option<[f64; 2]>,
+    /// Where the next point of a tool would go, if it snaps.
+    snap: Option<Snap>,
+    /// Shift is down: the next segment is horizontal or vertical.
+    ortho: bool,
     sharp: bool,
     gesture_end: Option<Task<()>>,
     _receive: Task<()>,
@@ -132,6 +145,8 @@ impl DrawingCanvas {
             history_ix: 0,
             panning: None,
             cursor: None,
+            snap: None,
+            ortho: false,
             sharp: false,
             gesture_end: None,
             _receive: receive,
@@ -171,6 +186,15 @@ impl DrawingCanvas {
         }
         self.record_view();
         cx.notify();
+    }
+
+    /// Where a drawing point is on the canvas, in logical pixels from its
+    /// top left corner.
+    pub fn offset_of(&self, p: [f64; 2]) -> Option<Point<Pixels>> {
+        let cam = self.camera?;
+        let sf = self.scale_factor as f64;
+        let (x, y) = cam.to_px(p);
+        Some(point(px((x / sf) as f32), px((y / sf) as f32)))
     }
 
     /// The pointer position in drawing units, while over the canvas.
@@ -382,13 +406,26 @@ impl DrawingCanvas {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        // A click picks the room under the pointer, or clears the pick.
-        if event.button == MouseButton::Left
-            && let Some(cam) = self.camera
-        {
+        let tool = self.rooms.read(cx).tool().is_some();
+        if let Some(cam) = self.camera {
             let (x, y) = self.device_point(event.position, bounds);
             let at = cam.to_world(x, y);
-            self.rooms.update(cx, |r, cx| r.pick_at(at, cx));
+            let pick = self.world_px(PICK_PX);
+            match event.button {
+                // While a tool runs, a click places a point.
+                MouseButton::Left if tool => {
+                    self.ortho = event.modifiers.shift;
+                    let p = self.tool_point(at, cx);
+                    self.rooms.update(cx, |r, cx| r.tool_click(p, cx));
+                    self.snap = None;
+                }
+                // A click picks the boundary, tag or room under the pointer,
+                // or clears the pick; right-click picks before its menu, as
+                // in Explorer.
+                MouseButton::Left => self.rooms.update(cx, |r, cx| r.pick_at(at, pick, cx)),
+                MouseButton::Right if !tool => self.rooms.update(cx, |r, cx| r.pick_at(at, pick, cx)),
+                _ => {}
+            }
         }
         if event.button == MouseButton::Middle {
             if event.click_count >= 2 {
@@ -421,9 +458,50 @@ impl DrawingCanvas {
         } else {
             None
         };
-        if cursor != self.cursor || self.panning.is_some() {
+        let tool = self.rooms.read(cx).tool().is_some();
+        let snap = match cursor {
+            Some(at) if tool => self.snap_at(at, cx),
+            _ => None,
+        };
+        let ortho = tool && event.modifiers.shift;
+        if cursor != self.cursor || self.panning.is_some() || snap != self.snap || ortho != self.ortho {
             self.cursor = cursor;
+            self.snap = snap;
+            self.ortho = ortho;
             cx.notify();
+        }
+    }
+
+    /// `px` logical pixels in drawing units at the current zoom.
+    fn world_px(&self, px: f64) -> f64 {
+        self.camera.map_or(0.0, |cam| px * self.scale_factor as f64 / cam.scale)
+    }
+
+    /// Where a point near `at` snaps: wall line ends, the boundaries' and
+    /// the tool's own points, then onto wall lines.
+    fn snap_at(&self, at: [f64; 2], cx: &App) -> Option<Snap> {
+        let rooms = self.rooms.read(cx);
+        let walls = rooms.measured().map_or(&[][..], |m| &m.walls[..]);
+        let points = crate::boundary::points(rooms.setup());
+        let placed = match rooms.tool() {
+            Some(Tool::Boundary(placed)) => &placed[..],
+            _ => &[],
+        };
+        crate::boundary::snap_drawing(at, self.world_px(SNAP_PX), walls, &points, placed)
+    }
+
+    /// The point a tool click at `at` places: snapped, else held
+    /// horizontal or vertical from the last point while Shift is down
+    /// (object snap wins over ortho, as in AutoCAD).
+    fn tool_point(&self, at: [f64; 2], cx: &App) -> [f64; 2] {
+        if let Some(snap) = self.snap_at(at, cx) {
+            return snap.at;
+        }
+        match self.rooms.read(cx).tool() {
+            Some(Tool::Boundary(placed)) if self.ortho => {
+                placed.last().map_or(at, |last| crate::boundary::ortho(*last, at))
+            }
+            _ => at,
         }
     }
 
@@ -486,57 +564,155 @@ impl DrawingCanvas {
         }
     }
 
-    /// The detected rooms in view, in window pixels relative to the canvas.
+    /// The rooms in view and the engineer's setup, in window pixels
+    /// relative to the canvas.
     fn room_overlay(&self, cam: &Camera, style: CanvasStyle, cx: &App) -> Option<RoomOverlay> {
         let rooms = self.rooms.read(cx);
-        let m = rooms.measured()?;
+        let setup = rooms.setup();
         let view = cam.world_rect();
         let sf = self.scale_factor as f64;
         let to_px = |p: &[f64; 2]| {
             let (x, y) = cam.to_px(*p);
             point(px((x / sf) as f32), px((y / sf) as f32))
         };
-        let mut outlines = Vec::new();
-        let mut selected = None;
-        for (i, room) in m.found.rooms.iter().enumerate() {
+        let in_view = |points: &mut dyn Iterator<Item = &[f64; 2]>| {
             let mut b = Rect::EMPTY;
-            room.outline.iter().flatten().for_each(|p| b.include(*p));
-            if !b.intersects(&view) {
-                continue;
-            }
-            let contours: Vec<Vec<Point<Pixels>>> =
-                room.outline.iter().map(|c| c.iter().map(to_px).collect()).collect();
-            if rooms.selected() == Some(Row::Room(i)) {
-                let closures = m.closures_of(i).iter().map(|[a, b]| [to_px(a), to_px(b)]).collect();
-                selected = Some((contours.clone(), closures));
-            }
-            outlines.push(contours);
-        }
+            points.for_each(|p| b.include(*p));
+            b.intersects(&view)
+        };
         let rgba = |[r, g, b, a]: [u8; 4]| {
             Hsla::from(Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 })
         };
         let [r, g, b] = style.room;
         let [gr, gg, gb, _] = style.selection_glow;
-        Some(RoomOverlay {
-            outlines,
-            selected,
+
+        let mut overlay = RoomOverlay {
+            outlines: Vec::new(),
+            fills: Vec::new(),
+            untagged: Vec::new(),
+            highlighted: Vec::new(),
+            selected: None,
+            boundaries: Vec::new(),
+            tags: Vec::new(),
+            picked: None,
+            drawing: None,
+            snap: None,
             line: rgba([r, g, b, 255]),
             glow: rgba(style.selection_glow),
             // A faint fill shows what the selected room's area covers.
             fill: rgba([gr, gg, gb, 38]),
             keyline: rgba(style.selection_keyline),
-        })
+        };
+        if let Some(m) = rooms.measured() {
+            let highlighted = rooms.item_rooms();
+            for (i, room) in m.found.rooms.iter().enumerate() {
+                if !in_view(&mut room.outline.iter().flatten()) {
+                    continue;
+                }
+                let contours: Contours = room.outline.iter().map(|c| c.iter().map(to_px).collect()).collect();
+                if rooms.selected() == Some(Row::Room(i)) {
+                    let closures = m.closures_of(i).iter().map(|[a, b]| [to_px(a), to_px(b)]).collect();
+                    overlay.selected = Some((contours.clone(), closures));
+                }
+                // A room with a type is filled in its colour at 35% (DESIGN §4.2).
+                if let Some(t) = setup.type_of(&room.number)
+                    && let Some(ix) = setup.types.iter().position(|ty| ty.name == t.name)
+                {
+                    let [r, g, b] = style.room_type(ix);
+                    overlay.fills.push((contours.clone(), rgba([r, g, b, style.room_type_fill_alpha])));
+                }
+                if highlighted.contains(&i) {
+                    overlay.highlighted.push(contours.clone());
+                }
+                overlay.outlines.push(contours);
+            }
+            for space in &m.found.untagged {
+                if in_view(&mut space.outline.iter()) {
+                    overlay.untagged.push(space.outline.iter().map(to_px).collect());
+                }
+            }
+        }
+        for (i, b) in setup.boundaries.iter().enumerate() {
+            if !in_view(&mut b.iter()) {
+                continue;
+            }
+            let points: Vec<Point<Pixels>> = b.iter().map(to_px).collect();
+            if rooms.mark() == Some(Mark::Boundary(i)) {
+                overlay.picked = Some(points.clone());
+            }
+            overlay.boundaries.push(points);
+        }
+        for (i, t) in setup.tags.iter().enumerate() {
+            if in_view(&mut std::iter::once(&t.at)) {
+                if rooms.mark() == Some(Mark::Tag(i)) {
+                    overlay.picked = Some(diamond(to_px(&t.at), TAG_PX + 2.0));
+                }
+                overlay.tags.push(to_px(&t.at));
+            }
+        }
+        if let Some(Tool::Boundary(placed)) = rooms.tool() {
+            let next = self.snap.map(|s| s.at).or_else(|| {
+                let at = self.cursor?;
+                Some(match placed.last() {
+                    Some(last) if self.ortho => crate::boundary::ortho(*last, at),
+                    _ => at,
+                })
+            });
+            overlay.drawing = Some((placed.iter().map(to_px).collect(), next.map(|p| to_px(&p))));
+        }
+        if rooms.tool().is_some() {
+            overlay.snap = self.snap.map(|s| (to_px(&s.at), s.kind));
+        }
+        let empty = overlay.outlines.is_empty()
+            && overlay.untagged.is_empty()
+            && overlay.boundaries.is_empty()
+            && overlay.tags.is_empty()
+            && overlay.drawing.is_none();
+        (!empty).then_some(overlay)
     }
 }
 
 /// Contours of one room, outer first, in window pixels.
 type Contours = Vec<Vec<Point<Pixels>>>;
 
-/// What the rooms add to a frame.
+/// Half the size of a placed tag's diamond, in logical pixels.
+const TAG_PX: f32 = 5.0;
+
+/// A diamond around `at`, `half` pixels to each corner.
+fn diamond(at: Point<Pixels>, half: f32) -> Vec<Point<Pixels>> {
+    let h = px(half);
+    vec![
+        at + point(px(0.), -h),
+        at + point(h, px(0.)),
+        at + point(px(0.), h),
+        at + point(-h, px(0.)),
+        at + point(px(0.), -h),
+    ]
+}
+
+/// A boundary being drawn, and where its next point would go.
+type Drawn = (Vec<Point<Pixels>>, Option<Point<Pixels>>);
+
+/// What the rooms and the engineer's setup add to a frame.
 struct RoomOverlay {
     outlines: Vec<Contours>,
+    /// Rooms with a type, each with its type's colour.
+    fills: Vec<(Contours, Hsla)>,
+    /// Spaces without a tag: dotted.
+    untagged: Vec<Vec<Point<Pixels>>>,
+    /// The rooms of the item selected in Quantities.
+    highlighted: Vec<Contours>,
     /// The selected room and the openings closed to measure it.
     selected: Option<(Contours, Vec<[Point<Pixels>; 2]>)>,
+    /// The engineer's boundaries, open or closed as drawn.
+    boundaries: Vec<Vec<Point<Pixels>>>,
+    /// Where the engineer placed room tags.
+    tags: Vec<Point<Pixels>>,
+    /// The boundary or tag picked on the plan, as a line to highlight.
+    picked: Option<Vec<Point<Pixels>>>,
+    /// The boundary being drawn and where its next point would go.
+    drawing: Option<Drawn>,
+    snap: Option<(Point<Pixels>, SnapKind)>,
     line: Hsla,
     glow: Hsla,
     fill: Hsla,
@@ -611,6 +787,33 @@ impl Render for DrawingCanvas {
             .on_action(cx.listener(|c, _: &NudgeRight, _, cx| c.pan_fraction(0.02, 0.0, cx)))
             .on_action(cx.listener(|c, _: &NudgeUp, _, cx| c.pan_fraction(0.0, -0.02, cx)))
             .on_action(cx.listener(|c, _: &NudgeDown, _, cx| c.pan_fraction(0.0, 0.02, cx)))
+            // Tool keys pass on what they don't use (Esc then returns focus).
+            .on_action(cx.listener(|c, _: &FinishBoundary, _, cx| {
+                if !c.rooms.update(cx, |r, cx| r.finish_boundary(cx)) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|c, _: &CloseBoundary, _, cx| {
+                c.rooms.update(cx, |r, cx| r.close_boundary(cx));
+            }))
+            .on_action(cx.listener(|c, _: &UndoPoint, _, cx| {
+                if !c.rooms.update(cx, |r, cx| r.undo_point(cx)) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|c, _: &CancelTool, _, cx| {
+                c.snap = None;
+                if !c.rooms.update(cx, |r, cx| r.cancel_tool(cx) || r.clear_mark(cx)) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|c, _: &DeletePicked, _, cx| {
+                if c.rooms.read(cx).mark().is_some() {
+                    c.rooms.update(cx, |r, cx| r.delete_mark(cx));
+                } else {
+                    cx.propagate();
+                }
+            }))
             .size_full()
             .relative()
             .child(
@@ -632,6 +835,12 @@ impl Render for DrawingCanvas {
             // resizes the canvas.
             .when(ring, |this| this.child(focus_ring("canvas-focus-ring", ring_color)))
     }
+}
+
+/// The canvas matches the interface theme: dark UI with AutoCAD's dark
+/// model space, light UI with white (DESIGN §4.2).
+pub(crate) fn canvas_style(cx: &App) -> CanvasStyle {
+    if cx.theme().mode.is_dark() { CanvasStyle::DARK } else { CanvasStyle::LIGHT }
 }
 
 /// The 2 px inset keyboard-focus ring for a large region (DESIGN §11). Put it
@@ -673,31 +882,108 @@ fn room_path(
     builder.build().ok()
 }
 
-/// Rooms as suggestions: dashed outlines (DESIGN §8). The selected room gets
-/// a faint fill, the selection glow and keyline, and the openings closed to
-/// measure it, dashed in the glow colour.
+/// A path along `points`, offset to the canvas's origin, left open.
+fn polyline(mut builder: PathBuilder, origin: Point<Pixels>, points: &[Point<Pixels>]) -> Option<gpui_kit::Path> {
+    let (first, rest) = points.split_first()?;
+    builder.move_to(origin + *first);
+    for p in rest {
+        builder.line_to(origin + *p);
+    }
+    builder.build().ok()
+}
+
+/// Rooms as suggestions: dashed outlines (DESIGN §8), filled in their type's
+/// colour once they have one. The selected room gets a faint fill, the
+/// selection glow and keyline, and the openings closed to measure it,
+/// dashed in the glow colour. Then the engineer's boundaries and tags, and
+/// the tool at work (DESIGN §5.2b).
 fn paint_rooms(bounds: Bounds<Pixels>, rooms: &RoomOverlay, window: &mut Window) {
     let o = bounds.origin;
+    for (contours, colour) in &rooms.fills {
+        if let Some(path) = room_path(PathBuilder::fill(), o, contours) {
+            window.paint_path(path, *colour);
+        }
+    }
     for contours in &rooms.outlines {
         if let Some(path) = room_path(PathBuilder::stroke(px(1.5)).dash_array(&[px(6.), px(4.)]), o, contours) {
             window.paint_path(path, rooms.line);
         }
     }
-    let Some((contours, closures)) = &rooms.selected else { return };
-    if let Some(path) = room_path(PathBuilder::fill(), o, contours) {
-        window.paint_path(path, rooms.fill);
+    for outline in &rooms.untagged {
+        let contours = std::slice::from_ref(outline);
+        if let Some(path) = room_path(PathBuilder::stroke(px(1.)).dash_array(&[px(2.), px(3.)]), o, contours) {
+            window.paint_path(path, rooms.line);
+        }
     }
-    if let Some(path) = room_path(PathBuilder::stroke(px(4.)), o, contours) {
-        window.paint_path(path, rooms.glow);
+    for contours in &rooms.highlighted {
+        if let Some(path) = room_path(PathBuilder::fill(), o, contours) {
+            window.paint_path(path, rooms.fill);
+        }
+        if let Some(path) = room_path(PathBuilder::stroke(px(3.)), o, contours) {
+            window.paint_path(path, rooms.glow);
+        }
     }
-    if let Some(path) = room_path(PathBuilder::stroke(px(1.)), o, contours) {
-        window.paint_path(path, rooms.keyline);
+    if let Some((contours, closures)) = &rooms.selected {
+        if let Some(path) = room_path(PathBuilder::fill(), o, contours) {
+            window.paint_path(path, rooms.fill);
+        }
+        if let Some(path) = room_path(PathBuilder::stroke(px(4.)), o, contours) {
+            window.paint_path(path, rooms.glow);
+        }
+        if let Some(path) = room_path(PathBuilder::stroke(px(1.)), o, contours) {
+            window.paint_path(path, rooms.keyline);
+        }
+        for [a, b] in closures {
+            if let Some(path) = polyline(PathBuilder::stroke(px(2.)).dash_array(&[px(3.), px(3.)]), o, &[*a, *b]) {
+                window.paint_path(path, rooms.glow);
+            }
+        }
     }
-    for [a, b] in closures {
-        let mut builder = PathBuilder::stroke(px(2.)).dash_array(&[px(3.), px(3.)]);
-        builder.move_to(o + *a);
-        builder.line_to(o + *b);
-        if let Ok(path) = builder.build() {
+    if let Some(points) = &rooms.picked {
+        if let Some(path) = polyline(PathBuilder::stroke(px(5.)), o, points) {
+            window.paint_path(path, rooms.glow);
+        }
+        if let Some(path) = polyline(PathBuilder::stroke(px(1.)), o, points) {
+            window.paint_path(path, rooms.keyline);
+        }
+    }
+    for points in &rooms.boundaries {
+        if let Some(path) = polyline(PathBuilder::stroke(px(2.)), o, points) {
+            window.paint_path(path, rooms.line);
+        }
+        for p in points {
+            let square = Bounds::new(o + *p - point(px(2.), px(2.)), size(px(4.), px(4.)));
+            window.paint_quad(fill(square, rooms.line));
+        }
+    }
+    for at in &rooms.tags {
+        if let Some(path) = polyline(PathBuilder::stroke(px(1.5)), o, &diamond(*at, TAG_PX)) {
+            window.paint_path(path, rooms.line);
+        }
+    }
+    if let Some((placed, next)) = &rooms.drawing {
+        if let Some(path) = polyline(PathBuilder::stroke(px(2.)), o, placed) {
+            window.paint_path(path, rooms.glow);
+        }
+        if let (Some(last), Some(next)) = (placed.last(), next)
+            && let Some(path) = polyline(PathBuilder::stroke(px(1.)).dash_array(&[px(4.), px(3.)]), o, &[*last, *next])
+        {
+            window.paint_path(path, rooms.glow);
+        }
+    }
+    if let Some((at, kind)) = rooms.snap {
+        // AutoCAD's markers: a square at an end, an × on a line.
+        let h = px(5.);
+        let marker = match kind {
+            SnapKind::End => {
+                vec![at + point(-h, -h), at + point(h, -h), at + point(h, h), at + point(-h, h), at + point(-h, -h)]
+            }
+            SnapKind::Near => vec![at + point(-h, -h), at + point(h, h), at, at + point(h, -h), at + point(-h, h)],
+        };
+        if let Some(path) = polyline(PathBuilder::stroke(px(3.)), o, &marker) {
+            window.paint_path(path, rooms.keyline);
+        }
+        if let Some(path) = polyline(PathBuilder::stroke(px(1.5)), o, &marker) {
             window.paint_path(path, rooms.glow);
         }
     }

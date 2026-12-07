@@ -257,6 +257,74 @@ The first M1 step (ADR-0005) measures rooms, links them to the plan and exports 
   - failure: "Room detection stopped: <why>." / "Zoom in to one floor plan and detect again."
 - **Export.** The save dialog opens beside the drawing with "<drawing> rooms.xlsx"; the dialog asks before replacing a file (§6.5). The workbook is written off the UI thread. Done: notification "Exported to <name>" with Show in folder. Failed: "Couldn't save <name>: <cause>. If it is open in Excel, close it and export again." The sheet is Arabic, right to left: number, name, area, perimeter, a SUM total, a note on how areas are measured with the source drawing, the unmeasured tags, and a second sheet for closed spaces without a name. [§6.5; §9; ADR-0005]
 
+### 5.2b M2: from rooms to BOQ items
+
+M2 (ADR-0006) turns the rooms of one floor into item quantities. **Primary task:** give every room a type, divide the spaces that take more than one finish, and check each item against the plan before exporting. **Object:** the drawing's room setup (boundaries, tags, types, assignments), saved with the drawing in the app, never in the DWG.
+
+```
++---------------------------------------------------------------------------+
+| [ic] File  Edit  View  Rooms  Help   A102.dwg - Etqan Toolkit [_] [ ] [X] |
++-----------------+---------------------------------------------------------+
+| Layers Sheets   |  rooms with a type: filled in its colour (35%)          |
+| Room types      |  boundaries: solid 2 px, points as small squares        |
+| [Add room type] |  spaces without a tag: dotted outline                   |
+| # Prayer hall 3 |  while drawing: placed part in the glow colour, a       |
+| # WC          5 |  dashed rubber band, the snap marker under the pointer  |
+| …               |                                                         |
+| Name [WC      ] |                                                         |
+| Finishes        |                                                         |
+| [3-2 Wet-area ceilings              ]                                     |
+| [Ceiling area v]        [x]                                               |
+| [5-2 Wall tiles                     ]                                     |
+| [Walls x height v] [2.4] m [x]                                            |
+| [Add finish]  [Delete room type]                                          |
++-----------------+---------------------------------------------------------+
+| Rooms  Quantities  Issues (4)                                         [x] |
+| 8 items  [!] 3 rooms without a type                      Export to Excel… |
+| Item                                     Unit          Quantity           |
+| 3-1 Gypsum ceilings                      m²            1,103.93           |
++---------------------------------------------------------------------------+
+| Draw boundary: click the next point. Enter ends a line; …   mm  1,946%    |
++---------------------------------------------------------------------------+
+```
+
+- **Room types** (left dock, third tab; §5.2). The tab has an "Add room type" button, then the list of types: a swatch in the type's colour, the name, and how many measured rooms have it. The selected type's editor sits under the list:
+  - its name (an Input; a name in use or left empty shows the reason under the field, and the old name stays until it is fixed);
+  - its finishes, each one an item (an Input, placeholder "Item, number first"), how it is measured (a Select: Floor area, Ceiling area, Walls × height, Wall length), the height in metres for walls (a NumberInput), and a remove button;
+  - "Add finish", then "Delete room type" (a text button, last; undoable, so no confirmation).
+
+  A new type is named "Room type 2" and so on, and gets the next colour of the room palette (§4.2). Renaming a type keeps its rooms. [proposal; OST conditions; Bluebeam spaces]
+- **Rooms table** adds Type (swatch and name, "—" without one) after Name, and Walls (m) after Perimeter. Walls is the length wall finishes use; its header tooltip says how it is measured (ADR-0006). The Rooms header adds "Room type" (a DropdownMenu for the selected room: the types with the current one checked, then "No type"; disabled until a room is selected), "Draw boundary" and "Add room tag". Right-clicking a room on the plan selects it and offers the same "Room type" submenu. Types are kept by room number, so a room tagged with a name only can't take one: the button is disabled and its tooltip says to add a room tag with the number first. [§8; gpui-kit command surfaces]
+- **Quantities tab** (bottom dock: Rooms, Quantities, Issues). It lists the items: Item, Unit, Quantity (2 decimals, `tnum`), in item-number order. The header shows the item count and "[!] N rooms without a type" (they count towards nothing), and Export to Excel…. Selecting an item shows all its rooms on the plan with the selection glow and brings them into view; Enter or double-click frames them. Empty states:
+  - no rooms: "No rooms detected yet." / "Detect the rooms in view first (Ctrl+R).";
+  - no types: "No room types yet." / "Add room types and their finishes in Room types, then give each room a type." and an "Add room type" button;
+  - nothing counted: "Nothing to count yet." / "Give room types their finishes, and rooms their types.".
+
+  [§8 two-way link; CostX]
+- **Draw boundary** (Rooms menu, Rooms header, Ctrl+Shift+D). It works like AutoCAD's PLINE:
+  - click points; Enter ends an open line, which divides the spaces it crosses;
+  - clicking the first point again closes an outline, which becomes one space;
+  - Backspace removes the last point; Esc cancels; Shift holds the next segment horizontal or vertical (AutoCAD's temporary ortho);
+  - right-click opens Enter, Close, Undo point and Cancel, as AutoCAD's command menu does.
+
+  Points snap within 10 px: first to the ends of wall lines and boundary points (a square marker), then to the nearest point on a wall line (an × marker). The status bar's left side says what to do next. The tool needs rooms detected first, since boundaries divide what was found. [Autodesk PLINE, OSNAP, ortho; ADR-0006]
+- **Add room tag** (Rooms menu, Rooms header). Click a point on the plan, then a dialog "Room tag" asks for the number (required) and the name, with "Add tag" (primary, Enter) and Cancel. It names a space the drawing leaves unnamed, such as an outline just drawn. [ADR-0006]
+- **Changing boundaries and tags.** A click on the plan picks a boundary or a placed tag within 6 px before the room under it; the pick shows with the selection glow. Delete removes it, and so does "Delete boundary" (or "Delete room tag") in the context menu. Every change to boundaries, tags, types and assignments is one Ctrl+Z step, in order with layer changes; typing into one field is one step. After any new change, of either kind, there is nothing to redo. After a boundary or tag changes, rooms are detected again where they last were, in the same unit; nothing else moves the view. [§6.5]
+- **Canvas.** Colours come from the canvas theme:
+  - A room with a type is filled in its type's colour at 35%. The outline stays dashed, because review states come later (§8). Past 9 types the colours repeat; the type always shows in the table.
+  - Spaces without a tag have a dotted outline, so the engineer sees what still needs a tag.
+  - Boundaries are solid 2 px lines in the room outline colour, and placed tags are a small diamond.
+- **Arabic text in the interface** (room names, type names, items) is shown with a left-to-right mark first, so "4-1 بلاط" has its number on the left in the left-to-right tables, on Windows and Linux alike. Inputs show what was typed.
+- **Saving.** The setup is saved with the drawing's memory in the app as soon as it changes. Room detection isn't saved: after reopening, Ctrl+R measures again and the setup applies.
+- **Export.** Once any room has a type, Export to Excel… writes the bill of quantities, as "<drawing> quantities.xlsx": items with totals that add up the rows below, the per-room breakdown with formulas, rooms with their types and wall lengths, and untagged spaces (ADR-0006). Without types it writes the rooms workbook as before.
+- **Not in M2:**
+  - editing boundary points (delete and draw again instead);
+  - room labels on the canvas;
+  - types shared between drawings;
+  - assigning several rooms at once;
+  - hatches past 9 types;
+  - review states.
+
 ### 5.3 Sizes, persistence, narrowing
 
 | Region | Min | Default | Max | Source |
@@ -316,7 +384,7 @@ The first M1 step (ADR-0005) measures rooms, links them to the plan and exports 
 - AutoCAD keys keep AutoCAD meanings: Ctrl+1 Inspector (Properties); Ctrl+9 reserved for a command box; F3 reserved for snap in the canvas (find-next elsewhere); F8 reserved for ortho. Don't bind Ctrl+L. [Autodesk]
 - New keys only for frequent commands, from Win32's free set: Ctrl+G/J/K/M/R/T, Ctrl+digit, F7/F9/F12, Shift+F-keys, Alt+F-keys except F4; Ctrl+Shift+letter for less frequent ones. Never Alt+letter, Ctrl+Alt (AltGr), the Windows key, three modifiers, locale-specific characters (@ $ { } [ ] \ ~ | ^ ' < >) or Ctrl+Q. No single-letter keys in M0–M1: typing in the canvas is kept for a possible AutoCAD-style command box. [MS Win32; GNOME; research inference]
 - Bindings are scoped by context (Workspace, Canvas, Table, TextInput) and live in a user-editable keymap. Every shortcut must work with the Arabic keyboard layout active (test). [Zed; MS scoped accelerators]
-- New bindings in M0–M1: Ctrl+Shift+P palette; Ctrl+0 main content; Alt+Left/Right view history; Ctrl+G go to sheet; Ctrl+Shift+L layers dock; Ctrl+J bottom dock; Ctrl+M hide or show all docks; Ctrl+, settings; Ctrl+? shortcut sheet; M1: Ctrl+R detect rooms in view, Ctrl+1 inspector, Ctrl+Shift+E export to Excel. [proposal; research inference; GNOME]
+- New bindings in M0–M1: Ctrl+Shift+P palette; Ctrl+0 main content; Alt+Left/Right view history; Ctrl+G go to sheet; Ctrl+Shift+L layers dock; Ctrl+J bottom dock; Ctrl+M hide or show all docks; Ctrl+, settings; Ctrl+? shortcut sheet; M1: Ctrl+R detect rooms in view, Ctrl+1 inspector, Ctrl+Shift+E export to Excel. M2: Ctrl+Shift+D draw boundary; while a tool runs on the canvas, Enter, Backspace and Delete as in AutoCAD. [proposal; research inference; GNOME]
 
 ### 6.5 Menus, undo, saving, files
 
@@ -396,6 +464,9 @@ The first M1 step (ADR-0005) measures rooms, links them to the plan and exports 
 | room tag (M1) | the number and name written in a room, on an area or room layer | label, text, annotation |
 | not measured (M1) | a room tag with no closed outline around it | failed, error, missing |
 | drawing unit (M1) | what one unit of the drawing is in metres | scale, units setting |
+| boundary (M2) | a line the engineer draws on the plan: open, it divides spaces; closed, it is one space | zone, polygon, split |
+| finish, item (M2) | what a room type is finished with; the BOQ line it counts towards, number first | condition, assembly, part |
+| walls (M2) | the length wall finishes are measured on (ADR-0006) | perimeter (that is the room's outline) |
 
 Examples: "3 SHX fonts are missing, so 214 texts use a stand-in font; Arabic may show as Latin letters. Choose fonts folder…", not "Font error!". "Can't open plan.dwg: this DWG version isn't supported. In AutoCAD, save a copy in an older DWG format and open that.", not an error code. "Exported to BOQ-A102.xlsx" with Show in folder, not "Export completed successfully!".
 

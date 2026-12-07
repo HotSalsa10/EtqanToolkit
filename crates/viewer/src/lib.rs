@@ -5,6 +5,7 @@
 //! status bar. The shell (`etk-app`) owns the window, theme and menus.
 
 mod actions;
+mod boundary;
 mod canvas;
 mod document;
 mod format;
@@ -13,10 +14,12 @@ mod issues;
 mod layers;
 mod palette;
 pub mod persist;
+mod quantities;
 mod recent;
 mod rooms;
 mod sheets;
 mod tiles;
+mod types;
 mod workspace;
 
 pub use actions::*;

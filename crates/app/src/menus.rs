@@ -78,6 +78,10 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
                 MenuItem::action("Millimetres", RoomsInMillimetres),
             ])),
             MenuItem::separator(),
+            MenuItem::action("Draw boundary", DrawBoundary),
+            MenuItem::action("Add room tag", AddRoomTag),
+            MenuItem::action("Add room type", AddRoomType),
+            MenuItem::separator(),
             MenuItem::action("Export rooms to Excel…", ExportRooms),
         ]),
         Menu::new("Help").items([

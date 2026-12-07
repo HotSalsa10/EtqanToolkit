@@ -81,6 +81,8 @@ pub struct DrawingMemory {
     /// Layers the user turned on or off, by name. Layers not listed follow
     /// the file, so changes made later in AutoCAD still show.
     pub layers: BTreeMap<String, bool>,
+    /// The engineer's boundaries, tags and room types (DESIGN §5.2b).
+    pub setup: etk_rooms::boq::Setup,
 }
 
 /// A view independent of window size and display scaling.
@@ -97,7 +99,8 @@ pub struct Layout {
     pub layers_open: bool,
     pub issues_open: bool,
     pub left_tab: usize,
-    /// The bottom panel's tab: 0 Rooms, 1 Issues (as in M0, the default).
+    /// The bottom panel's tab: 0 Rooms, 1 Issues (as in M0, the default),
+    /// 2 Quantities.
     pub bottom_tab: usize,
     /// Logical pixels.
     pub left_width: Option<f32>,
@@ -160,10 +163,20 @@ impl State {
     }
 
     /// Store what the user did to a drawing, replacing older memory of it.
+    /// Views and layers of the oldest drawings drop off past
+    /// [`DRAWINGS_MAX`]; a drawing's room setup is hours of the engineer's
+    /// work, so a memory holding one is never dropped.
     pub fn remember(&mut self, memory: DrawingMemory) {
         self.drawings.retain(|d| !same_path(&d.path, &memory.path));
         self.drawings.insert(0, memory);
-        self.drawings.truncate(DRAWINGS_MAX);
+        let mut plain = 0;
+        self.drawings.retain(|d| {
+            if d.setup != etk_rooms::boq::Setup::default() {
+                return true;
+            }
+            plain += 1;
+            plain <= DRAWINGS_MAX
+        });
     }
 }
 
@@ -333,6 +346,21 @@ mod tests {
     }
 
     #[test]
+    fn old_views_drop_off_but_room_setups_stay() {
+        let mut s = State::default();
+        let mut setup = etk_rooms::boq::Setup::default();
+        setup.tags.push(etk_rooms::boq::Tag { number: "G-1".into(), name: String::new(), at: [0.0, 0.0] });
+        s.remember(DrawingMemory { path: "/d/setup.dwg".into(), setup, ..DrawingMemory::default() });
+        for i in 0..DRAWINGS_MAX + 5 {
+            s.remember(DrawingMemory { path: format!("/d/{i}.dwg").into(), ..DrawingMemory::default() });
+        }
+        assert_eq!(s.drawings.len(), DRAWINGS_MAX + 1);
+        assert!(s.memory(Path::new("/d/setup.dwg")).is_some(), "the oldest, but it holds a setup");
+        assert!(s.memory(Path::new("/d/0.dwg")).is_none(), "the oldest plain one dropped off");
+        assert!(s.memory(Path::new(&format!("/d/{}.dwg", DRAWINGS_MAX + 4))).is_some());
+    }
+
+    #[test]
     fn state_survives_a_round_trip_and_tolerates_missing_and_unknown_fields() {
         let mut s = State::default();
         s.theme = Some(ThemeChoice::Light);
@@ -342,6 +370,7 @@ mod tests {
             path: "/d/a.dwg".into(),
             view: Some(SavedView { center: [1.5, -2.0], scale: 0.25 }),
             layers: BTreeMap::from([("WALL".to_string(), false)]),
+            setup: etk_rooms::boq::Setup { boundaries: vec![vec![[0.0, 0.0], [5.0, 0.0]]], ..Default::default() },
         });
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), s);

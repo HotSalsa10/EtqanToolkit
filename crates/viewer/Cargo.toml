@@ -16,7 +16,7 @@ futures.workspace = true
 image.workspace = true
 smallvec.workspace = true
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true
 dirs = "6"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }

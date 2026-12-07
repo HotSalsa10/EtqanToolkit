@@ -41,7 +41,7 @@ actions!(
         ToggleLayersPanel,
         ToggleIssuesPanel,
         ToggleAllPanels,
-        /// Undo the last layer change.
+        /// Undo the last change to the layers or the room setup.
         Undo,
         Redo,
         /// Turn every layer off except the selected one.
@@ -76,6 +76,22 @@ actions!(
         RoomsInMetres,
         RoomsInCentimetres,
         RoomsInMillimetres,
+        /// Draw a line that divides rooms, or an outline that makes one.
+        DrawBoundary,
+        /// Name a space the drawing leaves unnamed.
+        AddRoomTag,
+        /// Add a room type, with no finishes yet.
+        AddRoomType,
+        /// End the boundary being drawn as an open line (Enter).
+        FinishBoundary,
+        /// Close the boundary being drawn into an outline.
+        CloseBoundary,
+        /// Take back the last point of the boundary being drawn (Backspace).
+        UndoPoint,
+        /// Stop the tool running on the plan, or drop what is picked (Esc).
+        CancelTool,
+        /// Delete the boundary or room tag picked on the plan.
+        DeletePicked,
     ]
 );
 
@@ -118,6 +134,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-y", Redo, ws),
         KeyBinding::new("ctrl-r", DetectRooms, ws),
         KeyBinding::new("ctrl-shift-e", ExportRooms, ws),
+        KeyBinding::new("ctrl-shift-d", DrawBoundary, ws),
+        // While a tool runs, as AutoCAD's command line takes them; each
+        // passes the key on when it has nothing to do.
+        KeyBinding::new("enter", FinishBoundary, canvas),
+        KeyBinding::new("backspace", UndoPoint, canvas),
+        KeyBinding::new("escape", CancelTool, canvas),
+        KeyBinding::new("delete", DeletePicked, canvas),
         KeyBinding::new("left", PanLeft, canvas),
         KeyBinding::new("right", PanRight, canvas),
         KeyBinding::new("up", PanUp, canvas),

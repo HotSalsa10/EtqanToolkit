@@ -1,12 +1,18 @@
-//! Rooms (docs/DESIGN.md §5.2a, ADR-0005): detect the rooms of the floor in
-//! view, list them with their areas, show the outline each one was measured
-//! by, and export them to Excel. Detection runs off the UI thread.
+//! Rooms (docs/DESIGN.md §5.2a, §5.2b; ADR-0005, ADR-0006): detect the rooms
+//! of the floor in view, list them with their areas, show the outline each
+//! one was measured by, and export them to Excel. Detection runs off the UI
+//! thread.
+//!
+//! The engineer's setup lives here too: boundaries and tags drawn on the
+//! plan, room types with their finishes, and each room's type. Every change
+//! to it is one undo step; the quantities follow from it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use etk_drawing::{Drawing, Rect};
+use etk_rooms::boq::{Finish, Measure, RoomType, Setup, TakeOff, take_off};
 use etk_rooms::{Found, Label, Settings};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -20,6 +26,7 @@ use gpui_kit::{
 };
 
 use crate::canvas::DrawingCanvas;
+use crate::document::Latest;
 use crate::format::number;
 
 /// Background work shows nothing for its first 300 ms (DESIGN §7).
@@ -32,6 +39,8 @@ pub(crate) const MAX_LINES: usize = 150_000;
 pub(crate) const NUMBER_W: Rems = Rems(7.0);
 pub(crate) const AREA_W: Rems = Rems(7.0);
 pub(crate) const PERIMETER_W: Rems = Rems(7.0);
+pub(crate) const TYPE_W: Rems = Rems(10.0);
+pub(crate) const WALLS_W: Rems = Rems(6.0);
 pub(crate) const ICON_W: Rems = Rems(1.25);
 
 /// Tabular figures, so decimal points line up (DESIGN §4.4).
@@ -50,10 +59,13 @@ pub(crate) enum Outcome {
 
 pub(crate) struct Measured {
     pub found: Found,
-    /// The tags in view; rooms and open tags point into it.
+    /// The tags in view and those the engineer placed; rooms and open tags
+    /// point into it.
     pub labels: Vec<Label>,
     /// Wall lines in view.
     pub lines: usize,
+    /// The wall lines themselves, for boundaries to snap to.
+    pub walls: Vec<[[f64; 2]; 2]>,
     pub unit_m: f64,
     /// The unit was guessed from the room tags, not chosen.
     pub guessed: bool,
@@ -107,6 +119,17 @@ impl Measured {
         r
     }
 
+    /// What a set of rooms covers in the drawing.
+    pub fn bounds_of(&self, rooms: impl IntoIterator<Item = usize>) -> Rect {
+        let mut r = Rect::EMPTY;
+        for i in rooms {
+            for p in self.found.rooms[i].outline.iter().flatten() {
+                r.include(*p);
+            }
+        }
+        r
+    }
+
     /// The room at a point of the drawing. Rooms don't overlap: one inside
     /// another is a hole in it.
     pub fn room_at(&self, p: [f64; 2]) -> Option<usize> {
@@ -127,37 +150,41 @@ impl Measured {
     }
 }
 
-/// Metres per unit of a DWG `INSUNITS` code, for the units rooms come in.
-fn insunits_m(code: i16) -> Option<f64> {
-    match code {
-        4 => Some(0.001),
-        5 => Some(0.01),
-        6 => Some(1.0),
-        _ => None,
-    }
-}
-
 /// Find the rooms of `d` inside `area`, in `unit_m` metres per drawing unit
-/// or a unit guessed from the room tags.
-pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>) -> Outcome {
+/// or a unit guessed from the room tags, with the engineer's boundaries and
+/// tags (`setup`) added. A guessed unit is guessed from the drawing's own
+/// tags; the setup is added in it.
+pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup) -> Outcome {
     let run = || {
         let plan = etk_rooms::plan(d, area);
         if plan.lines.len() > MAX_LINES {
             return Outcome::TooMuch(plan.lines.len());
         }
-        let (unit_m, found, guessed) = match unit_m {
-            Some(u) => (u, etk_rooms::find(&plan, &Settings::new(u)), false),
+        let (unit_m, guessed, found) = match unit_m {
+            Some(u) => (u, false, None),
             None => match etk_rooms::guess_unit(&plan) {
-                Some((u, found)) => (u, found, true),
+                Some((u, found)) => (u, true, Some(found)),
                 // Nothing looks like a room in any unit: say what was found
                 // in the drawing's own unit.
-                None => {
-                    let u = insunits_m(d.units).unwrap_or(0.001);
-                    (u, etk_rooms::find(&plan, &Settings::new(u)), true)
-                }
+                None => (etk_rooms::insunits_m(d.units).unwrap_or(0.001), true, None),
             },
         };
-        Outcome::Measured(Measured { found, lines: plan.lines.len(), labels: plan.labels, unit_m, guessed })
+        let (plan, found) = match found {
+            Some(found) if !setup.changes_plan() => (plan, found),
+            _ => {
+                let plan = if setup.changes_plan() { setup.apply(&plan, unit_m) } else { plan };
+                let found = etk_rooms::find(&plan, &Settings::new(unit_m));
+                (plan, found)
+            }
+        };
+        Outcome::Measured(Measured {
+            found,
+            lines: plan.lines.len(),
+            walls: plan.lines,
+            labels: plan.labels,
+            unit_m,
+            guessed,
+        })
     };
     // A geometry library panic on an odd drawing ends as a message, not a crash.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|panic| {
@@ -181,17 +208,51 @@ pub(crate) fn unit_label(unit_m: f64) -> &'static str {
     }
 }
 
-/// Where an export goes by default: "<drawing> rooms.xlsx" beside the drawing.
-pub(crate) fn export_name(drawing: &Path) -> (PathBuf, String) {
+/// Where an export goes by default, beside the drawing: "<drawing>
+/// quantities.xlsx" for a bill of quantities, else "<drawing> rooms.xlsx".
+pub(crate) fn export_name(drawing: &Path, quantities: bool) -> (PathBuf, String) {
     let stem = drawing.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Drawing".into());
     let dir = drawing.parent().filter(|d| d.is_dir()).map(Path::to_path_buf);
     let dir = dir.or_else(dirs::document_dir).or_else(dirs::home_dir).unwrap_or_default();
-    (dir, format!("{stem} rooms.xlsx"))
+    (dir, format!("{stem} {}.xlsx", if quantities { "quantities" } else { "rooms" }))
 }
 
 /// A click on the plan: the row of the room there, for the table to select
 /// and scroll to, or `None` to clear it.
 pub(crate) struct Picked(pub Option<usize>);
+
+/// The setup changed and is to be saved. `replan`: its boundaries or tags
+/// did, so the rooms are to be found again.
+pub(crate) struct SetupChanged {
+    pub replan: bool,
+}
+
+/// The engineer clicked where a room tag goes: ask for its number and name.
+pub(crate) struct TagAt(pub [f64; 2]);
+
+/// A tool running on the plan (DESIGN §5.2b).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Tool {
+    /// Draw boundary: the points placed so far.
+    Boundary(Vec<[f64; 2]>),
+    /// Add room tag: waiting for the click.
+    Tag,
+}
+
+/// Something of the setup picked on the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Boundary(usize),
+    Tag(usize),
+}
+
+/// A field of the room type editor. Typing into one field is one undo step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Field {
+    TypeName(usize),
+    Item(usize, usize),
+    Height(usize, usize),
+}
 
 struct Running {
     /// Past `REVEAL_AFTER`: the status bar says so.
@@ -201,7 +262,7 @@ struct Running {
 }
 
 /// The rooms of the open drawing: the last detection, the selected row and
-/// the unit to measure in.
+/// the unit to measure in; the engineer's setup and what it counts.
 pub struct Rooms {
     outcome: Option<Arc<Outcome>>,
     selected: Option<Row>,
@@ -210,13 +271,48 @@ pub struct Rooms {
     /// Where the last detection looked, to detect again in another unit.
     area: Option<Rect>,
     running: Option<Running>,
+    setup: Setup,
+    /// Earlier setups, each with its step number, the latest last.
+    undo: Vec<(u64, Setup)>,
+    /// Each also with the latest change when it was undone.
+    redo: Vec<(u64, u64, Setup)>,
+    /// Shared with the drawing's layer history (DrawingDoc).
+    latest: Latest,
+    /// The field being typed into, whose first change made the last undo step.
+    typing: Option<Field>,
+    tool: Option<Tool>,
+    mark: Option<Mark>,
+    /// The quantities of the measured rooms.
+    takeoff: TakeOff,
+    /// The item selected in the Quantities tab.
+    item: Option<usize>,
+    /// The room type selected in Room types.
+    type_ix: Option<usize>,
 }
 
 impl EventEmitter<Picked> for Rooms {}
+impl EventEmitter<SetupChanged> for Rooms {}
+impl EventEmitter<TagAt> for Rooms {}
 
 impl Rooms {
-    pub fn new() -> Self {
-        Self { outcome: None, selected: None, unit: None, area: None, running: None }
+    pub(crate) fn new(setup: Setup, latest: Latest) -> Self {
+        Self {
+            outcome: None,
+            selected: None,
+            unit: None,
+            area: None,
+            running: None,
+            setup,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            latest,
+            typing: None,
+            tool: None,
+            mark: None,
+            takeoff: TakeOff::default(),
+            item: None,
+            type_ix: None,
+        }
     }
 
     pub(crate) fn outcome(&self) -> Option<&Arc<Outcome>> {
@@ -255,17 +351,52 @@ impl Rooms {
         self.measured().is_some_and(|m| !m.found.rooms.is_empty())
     }
 
+    pub fn setup(&self) -> &Setup {
+        &self.setup
+    }
+
+    pub(crate) fn takeoff(&self) -> &TakeOff {
+        &self.takeoff
+    }
+
+    pub(crate) fn tool(&self) -> Option<&Tool> {
+        self.tool.as_ref()
+    }
+
+    pub(crate) fn mark(&self) -> Option<Mark> {
+        self.mark
+    }
+
+    pub(crate) fn item(&self) -> Option<usize> {
+        self.item
+    }
+
+    /// The rooms counted in the selected item.
+    pub(crate) fn item_rooms(&self) -> Vec<usize> {
+        let Some(line) = self.item.and_then(|i| self.takeoff.lines.get(i)) else { return Vec::new() };
+        let mut rooms: Vec<usize> = line.parts.iter().map(|p| p.room).collect();
+        rooms.dedup();
+        rooms
+    }
+
+    /// Whether any measured room has a type, so an export is a bill of quantities.
+    pub(crate) fn has_types_in_use(&self) -> bool {
+        self.measured().is_some_and(|m| m.found.rooms.iter().any(|r| self.setup.type_of(&r.number).is_some()))
+    }
+
     /// Detect the rooms of `drawing` inside `area`. A newer detection
     /// replaces a running one; its result is dropped.
     pub(crate) fn detect(&mut self, drawing: Arc<Drawing>, area: Rect, cx: &mut Context<Self>) {
         let unit = self.unit;
+        let setup = self.setup.clone();
         self.area = Some(area);
         let task = cx.spawn(async move |this, cx| {
-            let outcome = cx.background_spawn(async move { detect(&drawing, area, unit) }).await;
+            let outcome = cx.background_spawn(async move { detect(&drawing, area, unit, &setup) }).await;
             let _ = this.update(cx, |rooms, cx| {
                 rooms.running = None;
                 rooms.outcome = Some(Arc::new(outcome));
                 rooms.selected = None;
+                rooms.refresh_takeoff();
                 cx.notify();
             });
         });
@@ -301,19 +432,404 @@ impl Rooms {
         }
     }
 
-    /// A click on the plan at `p`: select the room there, or nothing.
-    pub(crate) fn pick_at(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
+    /// A click on the plan at `p`, `tolerance` drawing units being a few
+    /// pixels: pick the boundary or tag there, else the room, else nothing.
+    pub(crate) fn pick_at(&mut self, p: [f64; 2], tolerance: f64, cx: &mut Context<Self>) {
+        let mark = crate::boundary::mark_at(&self.setup, p, tolerance);
+        if mark != self.mark {
+            self.mark = mark;
+            cx.notify();
+        }
         let Some(m) = self.measured() else { return };
-        let row = m.room_at(p).map(Row::Room);
+        let row = if mark.is_some() { None } else { m.room_at(p).map(Row::Room) };
         let index = row.map(|r| m.index(r));
         self.select(row, cx);
         cx.emit(Picked(index));
     }
+
+    pub(crate) fn select_item(&mut self, item: Option<usize>, cx: &mut Context<Self>) {
+        if self.item != item {
+            self.item = item;
+            cx.notify();
+        }
+    }
+
+    fn refresh_takeoff(&mut self) {
+        self.takeoff = match self.measured() {
+            Some(m) => take_off(&m.found, &self.setup),
+            None => TakeOff::default(),
+        };
+        if self.item.is_some_and(|i| i >= self.takeoff.lines.len()) {
+            self.item = None;
+        }
+    }
+
+    // Changing the setup.
+
+    /// Change the setup as one undo step, or as part of the last one while
+    /// the same field is typed into.
+    pub(crate) fn change(&mut self, field: Option<Field>, cx: &mut Context<Self>, f: impl FnOnce(&mut Setup)) {
+        let mut next = self.setup.clone();
+        f(&mut next);
+        if next == self.setup {
+            return;
+        }
+        // Typing on in one field adds to its step, as long as nothing else,
+        // such as a layer change, came after it. Either way this is the
+        // latest change: what was undone elsewhere can't be redone.
+        let before = self.latest.get();
+        let step = self.latest.new_change();
+        match self.undo.last_mut() {
+            Some((last, _)) if field.is_some() && field == self.typing && *last == before => *last = step,
+            _ => self.undo.push((step, self.setup.clone())),
+        }
+        self.typing = field;
+        self.redo.clear();
+        self.replace(next, cx);
+    }
+
+    /// Typing into `field` ended: the next change is a new undo step.
+    pub(crate) fn end_typing(&mut self) {
+        self.typing = None;
+    }
+
+    fn replace(&mut self, next: Setup, cx: &mut Context<Self>) {
+        let replan = next.boundaries != self.setup.boundaries || next.tags != self.setup.tags;
+        self.setup = next;
+        if let Some(Mark::Boundary(i)) = self.mark
+            && i >= self.setup.boundaries.len()
+        {
+            self.mark = None;
+        }
+        if let Some(Mark::Tag(i)) = self.mark
+            && i >= self.setup.tags.len()
+        {
+            self.mark = None;
+        }
+        if self.type_ix.is_some_and(|t| t >= self.setup.types.len()) {
+            self.type_ix = self.setup.types.len().checked_sub(1);
+        }
+        self.refresh_takeoff();
+        cx.emit(SetupChanged { replan });
+        cx.notify();
+    }
+
+    pub fn undo_step(&self) -> Option<u64> {
+        self.undo.last().map(|(step, _)| *step)
+    }
+
+    pub fn redo_step(&self) -> Option<u64> {
+        self.redo.last().filter(|(_, at, _)| *at == self.latest.get()).map(|(step, ..)| *step)
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some((step, prev)) = self.undo.pop() {
+            self.typing = None;
+            self.redo.push((step, self.latest.get(), self.setup.clone()));
+            self.replace(prev, cx);
+        }
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.redo_step().is_none() {
+            self.redo.clear();
+            return;
+        }
+        if let Some((step, _, next)) = self.redo.pop() {
+            self.typing = None;
+            self.undo.push((step, self.setup.clone()));
+            self.replace(next, cx);
+        }
+    }
+
+    /// Give the room numbered `number` the type named `name`, or none.
+    pub(crate) fn set_type(&mut self, number: &str, name: Option<&str>, cx: &mut Context<Self>) {
+        if number.trim().is_empty() {
+            return;
+        }
+        self.change(None, cx, |s| match name {
+            Some(name) => {
+                s.assign.insert(number.to_string(), name.to_string());
+            }
+            None => {
+                s.assign.remove(number);
+            }
+        });
+    }
+
+    /// Delete the boundary or tag picked on the plan.
+    pub(crate) fn delete_mark(&mut self, cx: &mut Context<Self>) {
+        let Some(mark) = self.mark.take() else { return };
+        self.change(None, cx, |s| match mark {
+            Mark::Boundary(i) if i < s.boundaries.len() => {
+                s.boundaries.remove(i);
+            }
+            Mark::Tag(i) if i < s.tags.len() => {
+                s.tags.remove(i);
+            }
+            _ => {}
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn clear_mark(&mut self, cx: &mut Context<Self>) -> bool {
+        let had = self.mark.take().is_some();
+        if had {
+            cx.notify();
+        }
+        had
+    }
+
+    // The tools.
+
+    pub(crate) fn start_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.tool = Some(tool);
+        self.mark = None;
+        cx.notify();
+    }
+
+    /// Esc: stop the tool. False if none was running.
+    pub(crate) fn cancel_tool(&mut self, cx: &mut Context<Self>) -> bool {
+        let had = self.tool.take().is_some();
+        if had {
+            cx.notify();
+        }
+        had
+    }
+
+    /// A click on the plan while a tool runs, at the snapped point `p`.
+    /// Clicking the first point of a boundary again closes it.
+    pub(crate) fn tool_click(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
+        match &mut self.tool {
+            Some(Tool::Boundary(points)) => {
+                if points.len() >= 3 && points.first() == Some(&p) {
+                    self.close_boundary(cx);
+                    return;
+                }
+                if points.last() != Some(&p) {
+                    points.push(p);
+                }
+                cx.notify();
+            }
+            Some(Tool::Tag) => {
+                self.tool = None;
+                cx.emit(TagAt(p));
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    /// Backspace: take back the last point.
+    pub(crate) fn undo_point(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(Tool::Boundary(points)) = &mut self.tool
+            && points.pop().is_some()
+        {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Enter: end the boundary as an open line. With fewer than two points
+    /// there is nothing to keep and the tool just stops.
+    pub(crate) fn finish_boundary(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Tool::Boundary(points)) = self.tool.take() else { return false };
+        if points.len() >= 2 {
+            self.change(None, cx, |s| s.boundaries.push(points));
+        }
+        cx.notify();
+        true
+    }
+
+    /// Close the boundary into an outline, if it has three points or more.
+    pub(crate) fn close_boundary(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Tool::Boundary(points)) = &self.tool else { return false };
+        if points.len() < 3 {
+            return false;
+        }
+        let mut points = points.clone();
+        points.push(points[0]);
+        self.tool = None;
+        self.change(None, cx, |s| s.boundaries.push(points));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn add_tag(&mut self, tag: etk_rooms::boq::Tag, cx: &mut Context<Self>) {
+        self.change(None, cx, |s| s.tags.push(tag));
+    }
+
+    // Room types.
+
+    pub(crate) fn selected_type(&self) -> Option<usize> {
+        self.type_ix
+    }
+
+    pub(crate) fn select_type(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        let ix = ix.filter(|i| *i < self.setup.types.len());
+        if self.type_ix != ix {
+            self.type_ix = ix;
+            self.typing = None;
+            cx.notify();
+        }
+    }
+
+    /// How many measured rooms have the type named `name`.
+    pub(crate) fn rooms_of_type(&self, name: &str) -> usize {
+        self.measured().map_or(0, |m| {
+            m.found.rooms.iter().filter(|r| self.setup.type_of(&r.number).is_some_and(|t| t.name == name)).count()
+        })
+    }
+
+    /// Add "Room type N", the first such name not in use, and select it.
+    pub(crate) fn add_type(&mut self, cx: &mut Context<Self>) -> usize {
+        let taken = |n: &str| self.setup.types.iter().any(|t| t.name == n);
+        let name =
+            (self.setup.types.len() + 1..).map(|n| format!("Room type {n}")).find(|n| !taken(n)).unwrap_or_default();
+        self.change(None, cx, |s| s.types.push(RoomType { name, finishes: Vec::new() }));
+        let ix = self.setup.types.len() - 1;
+        self.select_type(Some(ix), cx);
+        ix
+    }
+
+    /// Delete a type; its rooms are left without one. Undoable.
+    pub(crate) fn delete_type(&mut self, t: usize, cx: &mut Context<Self>) {
+        let Some(name) = self.setup.types.get(t).map(|ty| ty.name.clone()) else { return };
+        self.change(None, cx, |s| {
+            s.types.remove(t);
+            s.assign.retain(|_, ty| *ty != name);
+        });
+        self.type_ix = if self.setup.types.is_empty() { None } else { Some(t.min(self.setup.types.len() - 1)) };
+        cx.notify();
+    }
+
+    /// Rename a type, keeping its rooms. An empty name, or one another type
+    /// has, is refused with the reason; the type keeps its old name.
+    pub(crate) fn rename_type(&mut self, t: usize, name: &str, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let name = name.trim();
+        let Some(old) = self.setup.types.get(t).map(|ty| ty.name.clone()) else { return Ok(()) };
+        if name.is_empty() {
+            return Err("Name the room type.");
+        }
+        if self.setup.types.iter().enumerate().any(|(i, ty)| i != t && ty.name == name) {
+            return Err("Another room type has this name.");
+        }
+        self.change(Some(Field::TypeName(t)), cx, |s| {
+            s.types[t].name = name.to_string();
+            for ty in s.assign.values_mut().filter(|ty| **ty == old) {
+                *ty = name.to_string();
+            }
+        });
+        Ok(())
+    }
+
+    pub(crate) fn add_finish(&mut self, t: usize, cx: &mut Context<Self>) {
+        self.change(None, cx, |s| {
+            if let Some(ty) = s.types.get_mut(t) {
+                ty.finishes.push(Finish { item: String::new(), measure: Measure::Floor });
+            }
+        });
+    }
+
+    pub(crate) fn remove_finish(&mut self, t: usize, f: usize, cx: &mut Context<Self>) {
+        self.change(None, cx, |s| {
+            if let Some(ty) = s.types.get_mut(t)
+                && f < ty.finishes.len()
+            {
+                ty.finishes.remove(f);
+            }
+        });
+    }
+
+    fn edit_finish(
+        &mut self,
+        t: usize,
+        f: usize,
+        field: Option<Field>,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Finish),
+    ) {
+        self.change(field, cx, |s| {
+            if let Some(finish) = s.types.get_mut(t).and_then(|ty| ty.finishes.get_mut(f)) {
+                edit(finish);
+            }
+        });
+    }
+
+    pub(crate) fn set_item(&mut self, t: usize, f: usize, item: &str, cx: &mut Context<Self>) {
+        let item = item.trim().to_string();
+        self.edit_finish(t, f, Some(Field::Item(t, f)), cx, |finish| finish.item = item);
+    }
+
+    /// How a finish is measured. A wall finish keeps the height it had, or
+    /// starts at 3 m.
+    pub(crate) fn set_measure(&mut self, t: usize, f: usize, kind: MeasureKind, cx: &mut Context<Self>) {
+        self.edit_finish(t, f, None, cx, |finish| {
+            let height_m = match finish.measure {
+                Measure::Walls { height_m } => height_m,
+                _ => 3.0,
+            };
+            finish.measure = match kind {
+                MeasureKind::Floor => Measure::Floor,
+                MeasureKind::Ceiling => Measure::Ceiling,
+                MeasureKind::Walls => Measure::Walls { height_m },
+                MeasureKind::WallLength => Measure::WallLength,
+            };
+        });
+    }
+
+    pub(crate) fn set_height(&mut self, t: usize, f: usize, height_m: f64, cx: &mut Context<Self>) {
+        self.edit_finish(t, f, Some(Field::Height(t, f)), cx, |finish| {
+            if let Measure::Walls { height_m: h } = &mut finish.measure {
+                *h = height_m;
+            }
+        });
+    }
+}
+
+/// The ways a finish is measured, as the editor offers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeasureKind {
+    Floor,
+    Ceiling,
+    Walls,
+    WallLength,
+}
+
+impl MeasureKind {
+    pub const ALL: [MeasureKind; 4] =
+        [MeasureKind::Floor, MeasureKind::Ceiling, MeasureKind::Walls, MeasureKind::WallLength];
+
+    pub fn of(m: Measure) -> MeasureKind {
+        match m {
+            Measure::Floor => MeasureKind::Floor,
+            Measure::Ceiling => MeasureKind::Ceiling,
+            Measure::Walls { .. } => MeasureKind::Walls,
+            Measure::WallLength => MeasureKind::WallLength,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MeasureKind::Floor => "Floor area",
+            MeasureKind::Ceiling => "Ceiling area",
+            MeasureKind::Walls => "Walls × height",
+            MeasureKind::WallLength => "Wall length",
+        }
+    }
+}
+
+/// A height typed by the engineer, in metres: "3.2" or "3,2", above 0 and
+/// below 100 m.
+pub(crate) fn parse_height(text: &str) -> Option<f64> {
+    let h: f64 = text.trim().replace(',', ".").parse().ok()?;
+    (h > 0.0 && h < 100.0).then_some(h)
 }
 
 impl Default for Rooms {
     fn default() -> Self {
-        Self::new()
+        Self::new(Setup::default(), Latest::default())
     }
 }
 
@@ -355,16 +871,27 @@ impl ListDelegate for RoomList {
                 let who =
                     [r.number.as_str(), r.name.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>();
                 let label = format!("{}: {area} m²", who.join(" "));
-                (r.number.clone().into(), r.name.clone().into(), area, number(r.perimeter_m, 2), label)
+                (r.number.clone().into(), crate::format::ltr(&r.name), area, number(r.perimeter_m, 2), label)
             }
             Row::OpenTag(i) => {
                 let text = m.labels[m.found.open_tags[i]].text.trim().to_string();
                 let is_number = etk_rooms::is_room_number(&text);
                 let label = format!("{text}: not measured, no closed outline around its tag");
                 let (number, name) = if is_number { (text, String::new()) } else { (String::new(), text) };
-                (number.into(), name.into(), "—".into(), "—".into(), label)
+                (number.into(), crate::format::ltr(&name), "—".into(), "—".into(), label)
             }
         };
+        // The room's type and wall length (DESIGN §5.2b).
+        let (ty, walls) = match row {
+            Row::Room(i) => {
+                let r = &m.found.rooms[i];
+                let setup = rooms.setup();
+                let ty = setup.type_of(&r.number).and_then(|t| setup.types.iter().position(|ty| ty.name == t.name));
+                (ty.map(|ix| (ix, setup.types[ix].name.clone())), crate::format::number(r.wall_m, 2))
+            }
+            Row::OpenTag(_) => (None, "—".to_string()),
+        };
+        let border = theme.border;
         let open = matches!(row, Row::OpenTag(_));
         Some(
             ListItem::new(("room", ix.row)).selected(selected).h_7().py_0().px_3().child(
@@ -381,8 +908,24 @@ impl ListDelegate for RoomList {
                     )
                     .child(div().w(NUMBER_W).flex_none().truncate().child(number))
                     .child(div().flex_1().min_w_0().truncate().when(open, |this| this.text_color(muted)).child(name))
+                    .child(h_flex().w(TYPE_W).flex_none().min_w_0().gap_2().map(|this| {
+                        match ty {
+                            Some((ix, name)) => this
+                                .child(
+                                    div()
+                                        .size_3()
+                                        .flex_none()
+                                        .bg(crate::types::swatch(ix, cx))
+                                        .border_1()
+                                        .border_color(border),
+                                )
+                                .child(div().min_w_0().truncate().child(crate::format::ltr(&name))),
+                            None => this.text_color(muted).child("—"),
+                        }
+                    }))
                     .child(div().w(AREA_W).flex_none().text_right().font_features(tnum()).child(area))
-                    .child(div().w(PERIMETER_W).flex_none().text_right().font_features(tnum()).child(perimeter)),
+                    .child(div().w(PERIMETER_W).flex_none().text_right().font_features(tnum()).child(perimeter))
+                    .child(div().w(WALLS_W).flex_none().text_right().font_features(tnum()).child(walls)),
             ),
         )
     }
@@ -437,6 +980,92 @@ pub(crate) fn summary(m: &Measured) -> (f64, Vec<(String, f64)>) {
     (m.unit_m, m.found.rooms.iter().map(|r| (r.number.clone(), r.area_m2)).collect())
 }
 
+/// Add room tag: ask for the number and name of the space at `at`
+/// (DESIGN §5.2b). The number has focus; Enter adds the tag, Esc cancels.
+pub(crate) fn open_tag_dialog(rooms: Entity<Rooms>, at: [f64; 2], window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::{
+        Disableable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        input::{Input, InputEvent, InputState},
+        v_flex,
+    };
+    let number = cx.new(|cx| InputState::new(window, cx).placeholder("G-40"));
+    let name = cx.new(|cx| InputState::new(window, cx));
+    let add = {
+        // Weak: the fields' own subscriptions hold this, and strong handles
+        // would keep the fields alive after the dialog closes.
+        let (rooms, number, name) = (rooms.downgrade(), number.downgrade(), name.downgrade());
+        move |window: &mut Window, cx: &mut App| {
+            let (Some(rooms), Some(number), Some(name)) = (rooms.upgrade(), number.upgrade(), name.upgrade()) else {
+                return;
+            };
+            let n = number.read(cx).value().trim().to_string();
+            if n.is_empty() {
+                return;
+            }
+            let tag = etk_rooms::boq::Tag { number: n, name: name.read(cx).value().trim().to_string(), at };
+            rooms.update(cx, |r, cx| r.add_tag(tag, cx));
+            window.close_dialog(cx);
+        }
+    };
+    let add = std::rc::Rc::new(add);
+    for input in [&number, &name] {
+        let add = add.clone();
+        // Enter in either field adds the tag; typing shows whether it can.
+        window
+            .subscribe(input, cx, move |_, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => add(window, cx),
+                InputEvent::Change => window.refresh(),
+                _ => {}
+            })
+            .detach();
+    }
+    let first_frame = std::cell::Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        // On the first frame, as for the shortcut sheet (help.rs).
+        if first_frame.replace(false) {
+            number.update(cx, |s, cx| s.focus(window, cx));
+        }
+        let ready = !number.read(cx).value().trim().is_empty();
+        let muted = cx.theme().muted_foreground;
+        let add = add.clone();
+        dialog
+            .w(gpui_kit::px(400.))
+            .title("Room tag")
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(div().text_sm().text_color(muted).child("Names the space where you clicked."))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().child("Number"))
+                            .child(Input::new(&number).aria_label("Number")),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().child("Name"))
+                            .child(Input::new(&name).aria_label("Name")),
+                    ),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("tag-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(
+                        Button::new("tag-add")
+                            .primary()
+                            .label("Add tag")
+                            .disabled(!ready)
+                            .on_click(move |_, window, cx| add(window, cx)),
+                    ),
+            )
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,7 +1090,9 @@ mod tests {
     #[test]
     fn detection_measures_rooms_in_a_guessed_unit_and_keeps_open_tags() {
         let d = walls_and_tags();
-        let Outcome::Measured(m) = detect(&d, Rect::new([-1_000.0, -1_000.0], [13_000.0, 4_000.0]), None) else {
+        let Outcome::Measured(m) =
+            detect(&d, Rect::new([-1_000.0, -1_000.0], [13_000.0, 4_000.0]), None, &Setup::default())
+        else {
             panic!("measured");
         };
         assert_eq!(m.unit_m, 0.001);
@@ -491,7 +1122,8 @@ mod tests {
             ],
         )
         .with_labels(&[(1, "G-1", [3.0, 8.0], 0.3), (1, "G-2", [10.0, 4.5], 0.3)]);
-        let Outcome::Measured(m) = detect(&d, Rect::new([-1.0, -1.0], [21.0, 11.0]), Some(1.0)) else {
+        let Outcome::Measured(m) = detect(&d, Rect::new([-1.0, -1.0], [21.0, 11.0]), Some(1.0), &Setup::default())
+        else {
             panic!("measured");
         };
         let (_, rooms) = summary(&m);
@@ -501,9 +1133,36 @@ mod tests {
     }
 
     #[test]
+    fn the_engineers_boundaries_and_tags_apply_in_the_guessed_unit() {
+        // G-2 (6 × 3 m) divided 2 m from its left wall, and the part named.
+        let d = walls_and_tags();
+        let setup = Setup {
+            boundaries: vec![vec![[6_000.0, 0.0], [6_000.0, 3_000.0]]],
+            tags: vec![etk_rooms::boq::Tag { number: "G-2a".into(), name: "Store".into(), at: [5_000.0, 1_500.0] }],
+            ..Setup::default()
+        };
+        let Outcome::Measured(m) = detect(&d, Rect::new([-1_000.0, -1_000.0], [13_000.0, 4_000.0]), None, &setup)
+        else {
+            panic!("measured");
+        };
+        assert_eq!(m.unit_m, 0.001, "guessed from the drawing's own tags");
+        let (_, rooms) = summary(&m);
+        let area = |n: &str| rooms.iter().find(|r| r.0 == n).map(|r| r.1);
+        assert!((area("G-2").unwrap() - 12.0).abs() < 0.01, "{rooms:?}");
+        assert!((area("G-2a").unwrap() - 6.0).abs() < 0.01, "{rooms:?}");
+        assert!((area("G-1").unwrap() - 12.0).abs() < 0.01, "{rooms:?}");
+        assert_eq!(m.walls.len(), m.lines);
+        // The engineer's tag is among the labels, named as typed.
+        let g2a = m.found.rooms.iter().find(|r| r.number == "G-2a").unwrap();
+        assert_eq!(g2a.name, "Store");
+    }
+
+    #[test]
     fn a_chosen_unit_is_used_as_is() {
         let d = walls_and_tags();
-        let Outcome::Measured(m) = detect(&d, Rect::new([-1_000.0, -1_000.0], [13_000.0, 4_000.0]), Some(0.01)) else {
+        let Outcome::Measured(m) =
+            detect(&d, Rect::new([-1_000.0, -1_000.0], [13_000.0, 4_000.0]), Some(0.01), &Setup::default())
+        else {
             panic!("measured");
         };
         assert!(!m.guessed);
@@ -515,7 +1174,14 @@ mod tests {
         assert_eq!(unit_label(1.0), "1 unit = 1 m");
         assert_eq!(unit_label(0.01), "1 unit = 1 cm");
         assert_eq!(unit_label(0.001), "1 unit = 1 mm");
-        let (_, name) = export_name(Path::new("/nowhere/A102 plan.dwg"));
+        let (_, name) = export_name(Path::new("/nowhere/A102 plan.dwg"), false);
         assert_eq!(name, "A102 plan rooms.xlsx");
+        let (_, name) = export_name(Path::new("/nowhere/A102 plan.dwg"), true);
+        assert_eq!(name, "A102 plan quantities.xlsx");
+        assert_eq!(parse_height(" 3,2 "), Some(3.2));
+        assert_eq!(parse_height("4"), Some(4.0));
+        assert_eq!(parse_height("0"), None);
+        assert_eq!(parse_height("100"), None);
+        assert_eq!(parse_height("tall"), None);
     }
 }

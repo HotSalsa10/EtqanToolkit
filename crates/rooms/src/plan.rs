@@ -7,6 +7,12 @@ use etk_drawing::{Drawing, Rect, flags, to_drawing};
 pub struct Plan {
     pub lines: Vec<[[f64; 2]; 2]>,
     pub labels: Vec<Label>,
+    /// Lines the engineer drew across spaces ([`crate::boq::Setup`]): they
+    /// divide spaces like walls do, but are never walls themselves.
+    pub splits: Vec<[[f64; 2]; 2]>,
+    /// Outlines the engineer drew, closed: each is one space, whatever lines
+    /// run inside it. Where a drawn line runs along one, that is a wall.
+    pub zones: Vec<Vec<[f64; 2]>>,
 }
 
 /// A line of a room tag: the middle of where it is written, and how tall.
@@ -86,7 +92,7 @@ pub fn plan(d: &Drawing, area: Rect) -> Plan {
         }
         labels.push(Label { text: t.text[i].to_string(), at, height });
     }
-    Plan { lines, labels }
+    Plan { lines, labels, splits: Vec::new(), zones: Vec::new() }
 }
 
 #[cfg(test)]

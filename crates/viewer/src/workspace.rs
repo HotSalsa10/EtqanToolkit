@@ -38,11 +38,14 @@ use crate::format::{count, number, plural, units};
 use crate::issues::{Effect, Issue, fonts_missing, issues, summary};
 use crate::layers::LayerList;
 use crate::persist::{self, DrawingMemory, Layout, Persist, RecentDrawing, same_path};
+use crate::quantities::{ItemList, QUANTITY_W, UNIT_W};
 use crate::recent::{RecentList, check_exist};
 use crate::rooms::{
-    AREA_W, ICON_W, NUMBER_W, Outcome, PERIMETER_W, Picked, RoomList, Rooms, export_name, tnum, unit_label,
+    AREA_W, ICON_W, NUMBER_W, Outcome, PERIMETER_W, Picked, RoomList, Rooms, Row, SetupChanged, TYPE_W, TagAt, Tool,
+    WALLS_W, export_name, tnum, unit_label,
 };
 use crate::sheets::SheetList;
+use crate::types::RoomTypes;
 
 pub const APP_NAME: &str = "Etqan Toolkit";
 
@@ -58,9 +61,15 @@ pub enum Region {
     BottomPanel,
 }
 
-/// Tabs of the bottom panel.
+/// Tabs of the bottom panel, by what is remembered (Issues was the second
+/// before Quantities came). They show as Rooms, Quantities, Issues.
 const ROOMS_TAB: usize = 0;
 const ISSUES_TAB: usize = 1;
+const QUANTITIES_TAB: usize = 2;
+const BOTTOM_TABS: [usize; 3] = [ROOMS_TAB, QUANTITIES_TAB, ISSUES_TAB];
+/// Tabs of the left panel.
+const LAYERS_TAB: usize = 0;
+const TYPES_TAB: usize = 2;
 
 /// A drawing reopened at start-up counts as safe after this long on screen.
 const RESTORE_SAFE_AFTER: Duration = Duration::from_secs(5);
@@ -73,6 +82,8 @@ struct Open {
     sheets: Entity<ListState<SheetList>>,
     rooms: Entity<Rooms>,
     room_list: Entity<ListState<RoomList>>,
+    types: Entity<RoomTypes>,
+    items: Entity<ListState<ItemList>>,
     issues: Vec<Issue>,
     summary: Option<String>,
     banner_dismissed: bool,
@@ -167,8 +178,8 @@ impl Workspace {
             failure_details: false,
             layers_open: layout.layers_open,
             issues_open: layout.issues_open,
-            left_tab: layout.left_tab.min(1),
-            bottom_tab: layout.bottom_tab.min(ISSUES_TAB),
+            left_tab: layout.left_tab.min(TYPES_TAB),
+            bottom_tab: layout.bottom_tab.min(QUANTITIES_TAB),
             window_title: SharedString::default(),
             recent,
             recent_seen: Vec::new(),
@@ -249,11 +260,24 @@ impl Workspace {
                 return self.focus_recent(window, cx);
             }
             (Region::LeftPanel, Some(open)) if self.opening.is_none() => {
-                return if self.left_tab == 0 {
-                    open.layers.update(cx, |l, cx| l.focus(window, cx))
-                } else {
-                    open.sheets.update(cx, |l, cx| l.focus(window, cx))
+                return match self.left_tab {
+                    LAYERS_TAB => open.layers.update(cx, |l, cx| l.focus(window, cx)),
+                    TYPES_TAB if !open.rooms.read(cx).setup().types.is_empty() => {
+                        open.types.read(cx).list().update(cx, |l, cx| l.focus(window, cx))
+                    }
+                    TYPES_TAB => {}
+                    _ => open.sheets.update(cx, |l, cx| l.focus(window, cx)),
                 };
+            }
+            (Region::BottomPanel, Some(open))
+                if self.bottom_tab == QUANTITIES_TAB && !open.rooms.read(cx).takeoff().lines.is_empty() =>
+            {
+                return open.items.update(cx, |l, cx| {
+                    if l.selected_index().is_none() {
+                        l.set_selected_index(Some(IndexPath::new(0)), window, cx);
+                    }
+                    l.focus(window, cx)
+                });
             }
             (Region::BottomPanel, Some(open))
                 if self.bottom_tab == ROOMS_TAB && open.rooms.read(cx).measured().is_some_and(|m| m.rows() > 0) =>
@@ -348,6 +372,7 @@ impl Workspace {
             path: open.path.clone(),
             view: open.canvas.read(cx).saved_view(),
             layers: open.doc.read(cx).layer_changes(),
+            setup: open.rooms.read(cx).setup().clone(),
         });
         persist::update(cx, |s| {
             s.layout = layout;
@@ -379,10 +404,8 @@ impl Workspace {
         layout
     }
 
-    /// The canvas matches the interface theme: dark UI with AutoCAD's dark
-    /// model space, light UI with white (DESIGN §4.2).
     fn canvas_style(cx: &App) -> CanvasStyle {
-        if cx.theme().mode.is_dark() { CanvasStyle::DARK } else { CanvasStyle::LIGHT }
+        crate::canvas::canvas_style(cx)
     }
 
     fn apply_canvas_style(&mut self, cx: &mut Context<Self>) {
@@ -523,9 +546,12 @@ impl Workspace {
         let found_issues = issues(&drawing);
         let found_summary = summary(&drawing);
         let doc = cx.new(|_| DrawingDoc::new(drawing, &memory.layers));
-        let rooms = cx.new(|_| Rooms::new());
+        let latest = doc.read(cx).latest();
+        let rooms = cx.new(|_| Rooms::new(memory.setup.clone(), latest));
         let canvas = cx.new(|cx| DrawingCanvas::new(doc.clone(), rooms.clone(), style, memory.view, cx));
         let room_list = cx.new(|cx| ListState::new(RoomList::new(rooms.clone(), &canvas), window, cx));
+        let types = cx.new(|cx| RoomTypes::new(rooms.clone(), window, cx));
+        let items = cx.new(|cx| ListState::new(ItemList::new(rooms.clone(), &canvas), window, cx));
         let layer_list = LayerList::new(doc.clone(), style, cx);
         let layers = cx.new(|cx| ListState::new(layer_list, window, cx).searchable(true));
         let sheet_list = SheetList::new(doc.read(cx).drawing(), &canvas);
@@ -542,11 +568,23 @@ impl Workspace {
             }),
             // The panel and status bar show the rooms and the running detection.
             cx.observe(&rooms, {
-                let room_list = room_list.clone();
+                let (room_list, items) = (room_list.clone(), items.clone());
                 move |_, _, cx| {
                     room_list.update(cx, |_, cx| cx.notify());
+                    items.update(cx, |_, cx| cx.notify());
                     cx.notify();
                 }
+            }),
+            // The setup is saved as it changes; boundaries and tags change
+            // the rooms, found again where they last were.
+            cx.subscribe_in(&rooms, window, |ws, rooms, SetupChanged { replan }, window, cx| {
+                ws.remember(cx);
+                if *replan && let Some(area) = rooms.read(cx).area() {
+                    ws.start_detection(area, window, cx);
+                }
+            }),
+            cx.subscribe_in(&rooms, window, |_, rooms, TagAt(at), window, cx| {
+                crate::rooms::open_tag_dialog(rooms.clone(), *at, window, cx);
             }),
             // A room picked on the plan is selected in the table and scrolled to.
             cx.subscribe_in(&rooms, window, {
@@ -588,6 +626,8 @@ impl Workspace {
             sheets,
             rooms,
             room_list,
+            types,
+            items,
             issues: found_issues,
             summary: found_summary,
             banner_dismissed: false,
@@ -693,7 +733,7 @@ impl Workspace {
     fn reset_layout(&mut self, _: &ResetLayout, _: &mut Window, cx: &mut Context<Self>) {
         self.layers_open = true;
         self.issues_open = false;
-        self.left_tab = 0;
+        self.left_tab = LAYERS_TAB;
         self.bottom_tab = ISSUES_TAB;
         // Fresh split states take the panels' starting sizes again.
         self.columns = cx.new(|_| ResizableState::default());
@@ -716,8 +756,67 @@ impl Workspace {
         open.room_list.update(cx, |l, cx| l.set_selected_index(None, window, cx));
         open.rooms.update(cx, |r, cx| r.detect(drawing, area, cx));
         self.issues_open = true;
-        self.bottom_tab = ROOMS_TAB;
+        if self.bottom_tab == ISSUES_TAB {
+            self.bottom_tab = ROOMS_TAB;
+        }
         cx.notify();
+    }
+
+    /// Rooms > Draw boundary or Add room tag: start the tool on the plan,
+    /// which takes the keys (Enter, Backspace, Esc).
+    fn start_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        open.rooms.update(cx, |r, cx| r.start_tool(tool, cx));
+        window.focus(&open.canvas.focus_handle(cx), cx);
+    }
+
+    /// Rooms > Add room type: in the Room types tab.
+    fn add_room_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        self.layers_open = true;
+        self.left_tab = TYPES_TAB;
+        open.types.update(cx, |t, cx| t.add_type(window, cx));
+        cx.notify();
+    }
+
+    /// What Undo takes back: the latest change, to layers or to rooms.
+    fn undo_target(&self, cx: &App) -> Option<UndoTarget> {
+        let open = self.open.as_ref()?;
+        match (open.doc.read(cx).undo_step(), open.rooms.read(cx).undo_step()) {
+            (Some(a), Some(b)) if a > b => Some(UndoTarget::Layers),
+            (_, Some(_)) => Some(UndoTarget::Rooms),
+            (Some(_), None) => Some(UndoTarget::Layers),
+            (None, None) => None,
+        }
+    }
+
+    /// What Redo puts back: the change undone last, the earliest of the two.
+    fn redo_target(&self, cx: &App) -> Option<UndoTarget> {
+        let open = self.open.as_ref()?;
+        match (open.doc.read(cx).redo_step(), open.rooms.read(cx).redo_step()) {
+            (Some(a), Some(b)) if a < b => Some(UndoTarget::Layers),
+            (_, Some(_)) => Some(UndoTarget::Rooms),
+            (Some(_), None) => Some(UndoTarget::Layers),
+            (None, None) => None,
+        }
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        match self.undo_target(cx) {
+            Some(UndoTarget::Layers) => open.doc.update(cx, |d, cx| d.undo(cx)),
+            Some(UndoTarget::Rooms) => open.rooms.update(cx, |r, cx| r.undo(cx)),
+            None => {}
+        }
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        match self.redo_target(cx) {
+            Some(UndoTarget::Layers) => open.doc.update(cx, |d, cx| d.redo(cx)),
+            Some(UndoTarget::Rooms) => open.rooms.update(cx, |r, cx| r.redo(cx)),
+            None => {}
+        }
     }
 
     /// Rooms > Drawing unit: measure in this unit (`None`: guess it), again
@@ -735,7 +834,7 @@ impl Workspace {
     /// the drawing by default.
     fn export_rooms(&mut self, _: &ExportRooms, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let (dir, name) = export_name(&open.path);
+        let (dir, name) = export_name(&open.path, open.rooms.read(cx).has_types_in_use());
         let chosen = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = chosen.await {
@@ -749,13 +848,19 @@ impl Workspace {
     /// they went (or why they didn't).
     pub fn export_rooms_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let Some(outcome) = open.rooms.read(cx).outcome().cloned() else { return };
+        let rooms = open.rooms.read(cx);
+        let Some(outcome) = rooms.outcome().cloned() else { return };
+        // With room types in use, the bill of quantities; else the rooms.
+        let setup = rooms.has_types_in_use().then(|| rooms.setup().clone());
         let source = file_name(&open.path).to_string();
         let write = cx.background_spawn({
             let path = path.clone();
             async move {
-                match &*outcome {
-                    Outcome::Measured(m) => etk_rooms::xlsx::write(&m.found, &m.labels, &source, &path),
+                match (&*outcome, setup) {
+                    (Outcome::Measured(m), Some(setup)) => {
+                        etk_rooms::xlsx::write_boq(&m.found, &m.labels, &setup, &source, &path)
+                    }
+                    (Outcome::Measured(m), None) => etk_rooms::xlsx::write(&m.found, &m.labels, &source, &path),
                     _ => Err(anyhow::anyhow!("no rooms were measured")),
                 }
             }
@@ -792,6 +897,22 @@ impl Workspace {
     /// and area.
     pub fn measured_rooms(&self, cx: &App) -> Option<(f64, Vec<(String, f64)>)> {
         self.open.as_ref()?.rooms.read(cx).measured().map(crate::rooms::summary)
+    }
+
+    /// Where a drawing point is on the canvas, from its top left corner (tests).
+    pub fn plan_offset(&self, p: [f64; 2], cx: &App) -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
+        self.open.as_ref()?.canvas.read(cx).offset_of(p)
+    }
+
+    /// The open drawing's room setup (tests).
+    pub fn room_setup(&self, cx: &App) -> Option<etk_rooms::boq::Setup> {
+        Some(self.open.as_ref()?.rooms.read(cx).setup().clone())
+    }
+
+    /// The quantities of the measured rooms: each item and its quantity (tests).
+    pub fn quantities(&self, cx: &App) -> Vec<(String, f64)> {
+        let Some(open) = &self.open else { return Vec::new() };
+        open.rooms.read(cx).takeoff().lines.iter().map(|l| (l.item.clone(), l.quantity)).collect()
     }
 
     /// The number of the room selected in the table or on the plan.
@@ -833,9 +954,57 @@ impl Workspace {
         let doc = open.doc.read(cx);
         self.view_items(menu, cx)
             .separator()
-            .menu_with_disabled("Undo", Box::new(Undo), !doc.has_undo())
-            .menu_with_disabled("Redo", Box::new(Redo), !doc.has_redo())
+            .menu_with_disabled("Undo", Box::new(Undo), self.undo_target(cx).is_none())
+            .menu_with_disabled("Redo", Box::new(Redo), self.redo_target(cx).is_none())
             .menu_with_disabled("Unisolate layers", Box::new(UnisolateLayers), !doc.is_isolated())
+    }
+
+    /// Right-click on the plan. While a tool runs: AutoCAD's command menu.
+    /// Else what was picked comes first (a room's type, deleting a
+    /// boundary or tag), then the drawing's commands.
+    fn plan_menu(ws: &Entity<Self>, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        let this = ws.read(cx);
+        let Some(open) = &this.open else { return menu };
+        let rooms = open.rooms.clone();
+        let r = rooms.read(cx);
+        match r.tool() {
+            Some(Tool::Boundary(points)) => {
+                let n = points.len();
+                return menu
+                    .menu("Enter", Box::new(FinishBoundary))
+                    .menu_with_disabled("Close", Box::new(CloseBoundary), n < 3)
+                    .menu_with_disabled("Undo point", Box::new(UndoPoint), n == 0)
+                    .separator()
+                    .menu("Cancel", Box::new(CancelTool));
+            }
+            Some(Tool::Tag) => return menu.menu("Cancel", Box::new(CancelTool)),
+            None => {}
+        }
+        let mark = r.mark();
+        let room = match (r.selected(), r.measured()) {
+            (Some(Row::Room(i)), Some(m)) => Some(m.found.rooms[i].number.clone()),
+            _ => None,
+        };
+        let mut menu = menu;
+        // A room without a number can't take a type (Setup::type_of).
+        if let Some(number) = room.filter(|n| !n.trim().is_empty()) {
+            let types: Vec<String> = r.setup().types.iter().map(|t| t.name.clone()).collect();
+            let current = r.setup().assign.get(&number).cloned();
+            let rooms = rooms.downgrade();
+            menu = menu
+                .submenu("Room type", window, cx, move |menu, _, _| {
+                    type_items(menu, &rooms, &number, &types, current.as_deref())
+                })
+                .separator();
+        }
+        if let Some(mark) = mark {
+            let label = match mark {
+                crate::rooms::Mark::Boundary(_) => "Delete boundary",
+                crate::rooms::Mark::Tag(_) => "Delete room tag",
+            };
+            menu = menu.menu(label, Box::new(DeletePicked)).separator();
+        }
+        ws.read(cx).drawing_menu(menu, cx)
     }
 
     /// The view commands both drawing menus share, with Previous and Next
@@ -869,8 +1038,8 @@ impl Workspace {
         .menu_with_disabled("Isolate layer", Box::new(IsolateLayer), layer.is_none())
         .menu_with_disabled("Unisolate layers", Box::new(UnisolateLayers), !doc.is_isolated())
         .separator()
-        .menu_with_disabled("Undo", Box::new(Undo), !doc.has_undo())
-        .menu_with_disabled("Redo", Box::new(Redo), !doc.has_redo())
+        .menu_with_disabled("Undo", Box::new(Undo), self.undo_target(cx).is_none())
+        .menu_with_disabled("Redo", Box::new(Redo), self.redo_target(cx).is_none())
     }
 
     fn selected_layer(&self, cx: &App) -> Option<usize> {
@@ -982,6 +1151,18 @@ impl Render for Workspace {
             .when(self.open.as_ref().is_some_and(|o| o.rooms.read(cx).has_rooms()), |this| {
                 this.on_action(cx.listener(Self::export_rooms))
             })
+            // Boundaries divide rooms found, so drawing needs them detected.
+            .when(self.open.as_ref().is_some_and(|o| o.rooms.read(cx).measured().is_some()), |this| {
+                this.on_action(
+                    cx.listener(|ws, _: &DrawBoundary, window, cx| {
+                        ws.start_tool(Tool::Boundary(Vec::new()), window, cx)
+                    }),
+                )
+                .on_action(cx.listener(|ws, _: &AddRoomTag, window, cx| ws.start_tool(Tool::Tag, window, cx)))
+            })
+            .when(self.open.is_some(), |this| {
+                this.on_action(cx.listener(|ws, _: &AddRoomType, window, cx| ws.add_room_type(window, cx)))
+            })
             .when(self.open.is_some(), |this| {
                 this.on_action(cx.listener(|ws, _: &ZoomIn, _, cx| ws.with_canvas(cx, |c, cx| c.zoom_in(cx))))
                     .on_action(cx.listener(|ws, _: &ZoomOut, _, cx| ws.with_canvas(cx, |c, cx| c.zoom_out(cx))))
@@ -996,12 +1177,8 @@ impl Render for Workspace {
             .when(self.canvas_state(cx, |c| c.can_go_forward()), |this| {
                 this.on_action(cx.listener(|ws, _: &NextView, _, cx| ws.with_canvas(cx, |c, cx| c.go_forward(cx))))
             })
-            .when(self.doc_state(cx, |d| d.has_undo()), |this| {
-                this.on_action(cx.listener(|ws, _: &Undo, _, cx| ws.with_doc(cx, |d, cx| d.undo(cx))))
-            })
-            .when(self.doc_state(cx, |d| d.has_redo()), |this| {
-                this.on_action(cx.listener(|ws, _: &Redo, _, cx| ws.with_doc(cx, |d, cx| d.redo(cx))))
-            })
+            .when(self.undo_target(cx).is_some(), |this| this.on_action(cx.listener(|ws, _: &Undo, _, cx| ws.undo(cx))))
+            .when(self.redo_target(cx).is_some(), |this| this.on_action(cx.listener(|ws, _: &Redo, _, cx| ws.redo(cx))))
             .when(self.doc_state(cx, |d| d.is_isolated()), |this| {
                 this.on_action(cx.listener(|ws, _: &UnisolateLayers, _, cx| ws.with_doc(cx, |d, cx| d.unisolate(cx))))
             })
@@ -1158,11 +1335,13 @@ impl Workspace {
                 cx.notify();
             }))
             .child(Tab::new().label("Layers"))
-            .child(Tab::new().label("Sheets"));
+            .child(Tab::new().label("Sheets"))
+            .child(Tab::new().label("Room types"));
         let theme = cx.theme();
         let loading = self.opening.as_ref().is_some_and(|o| o.shown);
         let placeholder = match (&self.open, loading) {
-            (_, true) if self.left_tab == 0 => Some("Reading layers…"),
+            (_, true) if self.left_tab == LAYERS_TAB => Some("Reading layers…"),
+            (_, true) if self.left_tab == TYPES_TAB => Some("Opening…"),
             (_, true) => Some("Finding sheets…"),
             (None, false) => Some("No drawing open"),
             (Some(_), false) => None,
@@ -1177,7 +1356,9 @@ impl Workspace {
         };
         let isolated = open.doc.read(cx).is_isolated();
         let has_selection = open.layers.read(cx).delegate().selected_layer().is_some();
-        let content = if self.left_tab == 0 {
+        let content = if self.left_tab == TYPES_TAB {
+            div().size_full().child(open.types.clone()).into_any_element()
+        } else if self.left_tab == LAYERS_TAB {
             v_flex()
                 .size_full()
                 .key_context("LayerList")
@@ -1289,8 +1470,8 @@ impl Workspace {
             .child({
                 let ws = cx.weak_entity();
                 div().id("drawing-area").flex_1().min_h_0().child(open.canvas.clone()).context_menu(
-                    move |menu, _, cx| match ws.upgrade() {
-                        Some(ws) => ws.read(cx).drawing_menu(menu, cx),
+                    move |menu, window, cx| match ws.upgrade() {
+                        Some(ws) => Self::plan_menu(&ws, menu, window, cx),
                         None => menu,
                     },
                 )
@@ -1517,12 +1698,13 @@ impl Workspace {
         let tabs = TabBar::new("bottom-tabs")
             .underline()
             .small()
-            .selected_index(self.bottom_tab)
+            .selected_index(BOTTOM_TABS.iter().position(|t| *t == self.bottom_tab).unwrap_or(0))
             .on_click(cx.listener(|ws, ix: &usize, _, cx| {
-                ws.bottom_tab = *ix;
+                ws.bottom_tab = BOTTOM_TABS[*ix];
                 cx.notify();
             }))
             .child(Tab::new().label("Rooms"))
+            .child(Tab::new().label("Quantities"))
             .child(Tab::new().label(format!("Issues ({})", open.issues.len())))
             .suffix(
                 h_flex().h_full().px_1().child(
@@ -1537,8 +1719,11 @@ impl Workspace {
                         })),
                 ),
             );
-        let content =
-            if self.bottom_tab == ROOMS_TAB { self.render_rooms(open, window, cx) } else { self.render_issues(cx) };
+        let content = match self.bottom_tab {
+            ROOMS_TAB => self.render_rooms(open, window, cx),
+            QUANTITIES_TAB => self.render_quantities(open, window, cx),
+            _ => self.render_issues(cx),
+        };
         v_flex()
             .size_full()
             .bg(background)
@@ -1606,6 +1791,31 @@ impl Workspace {
             },
         );
         let has_rooms = rooms.has_rooms();
+        let measured_any = measured.is_some();
+        // The selected room's type (DESIGN §5.2b).
+        let selected_room = match (rooms.selected(), measured) {
+            (Some(Row::Room(i)), Some(m)) => Some(m.found.rooms[i].number.clone()),
+            _ => None,
+        };
+        let type_button = {
+            let types: Vec<String> = rooms.setup().types.iter().map(|t| t.name.clone()).collect();
+            let current = selected_room.as_ref().and_then(|n| rooms.setup().type_of(n)).map(|t| t.name.clone());
+            let weak = open.rooms.downgrade();
+            let number = selected_room.clone().unwrap_or_default();
+            let numbered = !number.trim().is_empty();
+            Button::new("rooms-type")
+                .ghost()
+                .small()
+                .label("Room type")
+                .disabled(!numbered)
+                .tooltip(match &selected_room {
+                    Some(_) if numbered => "Give the selected room a type",
+                    // Types are kept by room number.
+                    Some(_) => "This room has no number. Add a room tag with its number first",
+                    None => "Select a room to give it a type",
+                })
+                .dropdown_menu(move |menu, _, _| type_items(menu, &weak, &number, &types, current.as_deref()))
+        };
         let header = h_flex()
             .px_3()
             .h_7()
@@ -1614,6 +1824,25 @@ impl Workspace {
             .border_color(border)
             .child(summary)
             .child(unit_button)
+            .child(type_button)
+            .child(
+                Button::new("rooms-draw-boundary")
+                    .ghost()
+                    .small()
+                    .label("Draw boundary")
+                    .disabled(!measured_any)
+                    .tooltip("Draw boundary (Ctrl+Shift+D): a line divides rooms, an outline makes one")
+                    .on_click(cx.listener(|ws, _, window, cx| ws.start_tool(Tool::Boundary(Vec::new()), window, cx))),
+            )
+            .child(
+                Button::new("rooms-add-tag")
+                    .ghost()
+                    .small()
+                    .label("Add room tag")
+                    .disabled(!measured_any)
+                    .tooltip("Name a space the drawing leaves unnamed")
+                    .on_click(cx.listener(|ws, _, window, cx| ws.start_tool(Tool::Tag, window, cx))),
+            )
             .child(
                 Button::new("rooms-detect")
                     .ghost()
@@ -1707,8 +1936,23 @@ impl Workspace {
                     .child(div().w(ICON_W).flex_none())
                     .child(column("Room").w(NUMBER_W).flex_none())
                     .child(column("Name").flex_1())
+                    .child(column("Type").w(TYPE_W).flex_none())
                     .child(column("Area (m²)").w(AREA_W).flex_none().text_right())
-                    .child(column("Perimeter (m)").w(PERIMETER_W).flex_none().text_right());
+                    .child(column("Perimeter (m)").w(PERIMETER_W).flex_none().text_right())
+                    .child(
+                        div()
+                            .id("walls-header")
+                            .w(WALLS_W)
+                            .flex_none()
+                            .text_right()
+                            .child("Walls (m)")
+                            .tooltip(|window, cx| {
+                                Tooltip::new(
+                                    "What wall finishes are measured on: the perimeter less the boundaries you drew, plus partitions inside your outlines. Doors are not taken off.",
+                                )
+                                .build(window, cx)
+                            }),
+                    );
                 let total = h_flex()
                     .id("rooms-total")
                     .test_support()
@@ -1722,8 +1966,10 @@ impl Workspace {
                     .child(div().w(ICON_W).flex_none())
                     .child(div().w(NUMBER_W).flex_none().child("Total"))
                     .child(div().flex_1())
+                    .child(div().w(TYPE_W).flex_none())
                     .child(div().w(AREA_W).flex_none().text_right().child(number(m.found.total_m2(), 2)))
-                    .child(div().w(PERIMETER_W).flex_none());
+                    .child(div().w(PERIMETER_W).flex_none())
+                    .child(div().w(WALLS_W).flex_none());
                 v_flex()
                     .size_full()
                     .child(head)
@@ -1741,6 +1987,97 @@ impl Workspace {
                     .when(!m.found.rooms.is_empty(), |this| this.child(total))
                     .into_any_element()
             }
+        };
+        v_flex().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
+    }
+
+    /// The Quantities tab (DESIGN §5.2b): the items the typed rooms count
+    /// towards; or what to do first.
+    fn render_quantities(&self, open: &Open, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let rooms = open.rooms.read(cx);
+        let takeoff = rooms.takeoff();
+        let theme = cx.theme();
+        let (muted, warning, border) = (theme.muted_foreground, theme.warning, theme.border);
+        let mut summary = h_flex().flex_1().min_w_0().gap_3().text_sm();
+        if !takeoff.lines.is_empty() {
+            let text: SharedString = plural(takeoff.lines.len(), "item", "items").into();
+            summary = summary.child(div().id("items-summary").test_support().aria_label(text.clone()).child(text));
+        }
+        if rooms.measured().is_some() && !takeoff.untyped.is_empty() && !rooms.setup().types.is_empty() {
+            let k = takeoff.untyped.len();
+            let text: SharedString = format!("{} without a type", plural(k, "room", "rooms")).into();
+            summary = summary.child(
+                h_flex()
+                    .id("rooms-untyped")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .gap_1()
+                    .child(Icon::new(Lucide::TriangleAlert).small().text_color(warning))
+                    .child(text)
+                    .tooltip(|window, cx| Tooltip::new("They count towards no item").build(window, cx)),
+            );
+        }
+        let header = h_flex().px_3().h_7().gap_2().border_b_1().border_color(border).child(summary).child(
+            Button::new("quantities-export")
+                .ghost()
+                .small()
+                .label("Export to Excel…")
+                .disabled(!rooms.has_rooms())
+                .tooltip("Export rooms to Excel (Ctrl+Shift+E)")
+                .on_click(cx.listener(|ws, _, window, cx| ws.export_rooms(&ExportRooms, window, cx))),
+        );
+        let note = |title: &'static str, next: &'static str| {
+            v_flex()
+                .id("quantities-note")
+                .test_support()
+                .aria_label(title)
+                .p_3()
+                .gap_2()
+                .items_start()
+                .child(div().child(title))
+                .child(div().text_sm().text_color(muted).child(next))
+        };
+        let body = if rooms.measured().is_none() {
+            note("No rooms detected yet.", "Detect the rooms in view first (Ctrl+R).").into_any_element()
+        } else if rooms.setup().types.is_empty() {
+            note("No room types yet.", "Add room types and their finishes in Room types, then give each room a type.")
+                .child(
+                    Button::new("quantities-add-type")
+                        .label("Add room type")
+                        .on_click(cx.listener(|ws, _, window, cx| ws.add_room_type(window, cx))),
+                )
+                .into_any_element()
+        } else if takeoff.lines.is_empty() {
+            note("Nothing to count yet.", "Give room types their finishes, and rooms their types.").into_any_element()
+        } else {
+            let column = |text: &'static str| div().child(text);
+            let head = h_flex()
+                .px_3()
+                .h_7()
+                .gap_2()
+                .border_b_1()
+                .border_color(border)
+                .bg(theme.table_head)
+                .text_xs()
+                .text_color(muted)
+                .child(column("Item").flex_1())
+                .child(column("Unit").w(UNIT_W).flex_none())
+                .child(column("Quantity").w(QUANTITY_W).flex_none().text_right());
+            v_flex()
+                .size_full()
+                .child(head)
+                .child(
+                    div()
+                        .id("item-list")
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(List::new(&open.items).small())
+                        .when(keyboard_focused(&open.items, window, cx), |this| {
+                            this.child(focus_ring("items-focus-ring", theme.ring))
+                        }),
+                )
+                .into_any_element()
         };
         v_flex().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
     }
@@ -1861,6 +2198,9 @@ impl Workspace {
                 );
             }
         }
+        if let Some(prompt) = self.open.as_ref().and_then(|o| tool_prompt(o.rooms.read(cx).tool())) {
+            left = left.child(div().id("tool-prompt").test_support().aria_label(prompt).child(prompt));
+        }
         if let Some(open) = self.open.as_ref().filter(|o| o.rooms.read(cx).shows_progress()) {
             let rooms = open.rooms.clone();
             left = left.child("Detecting rooms…").child(
@@ -1898,4 +2238,56 @@ impl Workspace {
             .child(div().flex_1())
             .child(right)
     }
+}
+
+/// Which undo history a step belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UndoTarget {
+    Layers,
+    Rooms,
+}
+
+/// The status bar's prompt while a tool runs (DESIGN §5.2b).
+fn tool_prompt(tool: Option<&Tool>) -> Option<&'static str> {
+    Some(match tool? {
+        Tool::Boundary(points) if points.is_empty() => "Draw boundary: click the first point. Esc cancels.",
+        Tool::Boundary(points) if points.len() < 3 => {
+            "Draw boundary: click the next point. Enter ends a line; Backspace removes a point."
+        }
+        Tool::Boundary(_) => {
+            "Draw boundary: click the next point. Enter ends a line; click the first point to close an outline."
+        }
+        Tool::Tag => "Add room tag: click in the space to name. Esc cancels.",
+    })
+}
+
+/// The room types to choose for room `number`, the current one checked,
+/// then "No type".
+fn type_items(
+    mut menu: PopupMenu,
+    rooms: &gpui_kit::WeakEntity<Rooms>,
+    number: &str,
+    types: &[String],
+    current: Option<&str>,
+) -> PopupMenu {
+    use gpui_kit::component::menu::PopupMenuItem;
+    let choose = |name: Option<String>| {
+        let (rooms, number) = (rooms.clone(), number.to_string());
+        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            if let Some(rooms) = rooms.upgrade() {
+                rooms.update(cx, |r, cx| r.set_type(&number, name.as_deref(), cx));
+            }
+        }
+    };
+    if types.is_empty() {
+        menu = menu.item(PopupMenuItem::new("No room types yet").disabled(true));
+    }
+    for t in types {
+        menu = menu.item(
+            PopupMenuItem::new(crate::format::ltr(t))
+                .checked(current == Some(t.as_str()))
+                .on_click(choose(Some(t.clone()))),
+        );
+    }
+    menu.separator().item(PopupMenuItem::new("No type").checked(current.is_none()).on_click(choose(None)))
 }

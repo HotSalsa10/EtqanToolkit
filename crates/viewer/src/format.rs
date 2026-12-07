@@ -25,6 +25,15 @@ pub(crate) fn number(v: f64, decimals: usize) -> String {
     out
 }
 
+/// Text from the drawing or the engineer, for a left-to-right label: with
+/// Arabic in it, a left-to-right mark first. The interface reads left to
+/// right, so "4-1 بلاط" shows its number on the left, as on Windows; and on
+/// Linux, cosmic-text 0.19 drops a number that starts a right-to-left line.
+pub(crate) fn ltr(text: &str) -> gpui_kit::SharedString {
+    let rtl = |c: char| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}');
+    if text.chars().any(rtl) { format!("\u{200E}{text}").into() } else { text.to_string().into() }
+}
+
 pub(crate) fn count(n: usize) -> String {
     number(n as f64, 0)
 }
@@ -69,6 +78,15 @@ pub(crate) fn when(opened: i64, now: i64, offset: chrono::FixedOffset) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arabic_labels_read_left_to_right() {
+        assert_eq!(ltr("4-1 بلاط").as_ref(), "\u{200E}4-1 بلاط");
+        assert_eq!(ltr("غرفة").as_ref(), "\u{200E}غرفة");
+        // Latin text is left as it is.
+        assert_eq!(ltr("G-2 Store").as_ref(), "G-2 Store");
+        assert_eq!(ltr("").as_ref(), "");
+    }
 
     #[test]
     fn numbers_group_thousands_and_use_a_real_minus() {

@@ -1929,6 +1929,8 @@ dependencies = [
  "etk-drawing",
  "i_overlay",
  "rust_xlsxwriter",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

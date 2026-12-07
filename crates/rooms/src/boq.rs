@@ -1,0 +1,617 @@
+//! Bills of quantities from rooms (ADR-0006). The engineer gives each room a
+//! type and each type its finishes; a finish is a BOQ item measured on the
+//! room: its floor or ceiling area, its walls to a height, or their length.
+//!
+//! Open spaces that take several finishes (carpet and walkways in one hall,
+//! a double-height part beside a ceiling) are divided by boundaries the
+//! engineer draws. A line drawn across a space divides it as a wall would,
+//! but is never a wall itself ([`crate::Room::wall_m`]). A closed outline
+//! makes one space of everything inside it (a WC block with its cubicles,
+//! as the engineer hatches it), and where it runs along drawn lines, those
+//! are its walls.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Found, Label, Plan};
+
+/// What the engineer adds to a drawing's rooms. Saved with the drawing's
+/// state, never in the DWG.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    /// Boundary lines, each a run of points in drawing units; closed when
+    /// the last point is the first.
+    pub boundaries: Vec<Vec<[f64; 2]>>,
+    /// Tags placed by the engineer, for spaces the drawing doesn't name.
+    pub tags: Vec<Tag>,
+    pub types: Vec<RoomType>,
+    /// Room number → type name.
+    pub assign: BTreeMap<String, String>,
+}
+
+/// A room tag placed by the engineer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    pub number: String,
+    #[serde(default)]
+    pub name: String,
+    /// Where it is, in drawing units.
+    pub at: [f64; 2],
+}
+
+/// A kind of room and what it is finished with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomType {
+    pub name: String,
+    /// None means the room is typed but counts towards no item (a shaft, the outside).
+    #[serde(default)]
+    pub finishes: Vec<Finish>,
+}
+
+/// One BOQ item and how it is measured on a room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Finish {
+    /// The item as the BOQ names it, its number first ("3-1 Gypsum ceilings").
+    pub item: String,
+    pub measure: Measure,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    /// The room's area.
+    Floor,
+    /// The room's area, as a ceiling.
+    Ceiling,
+    /// The room's wall length times a height, in metres.
+    Walls { height_m: f64 },
+    /// The room's wall length (skirting, cornices).
+    WallLength,
+}
+
+impl Measure {
+    pub fn unit(self) -> &'static str {
+        match self {
+            Measure::Floor | Measure::Ceiling | Measure::Walls { .. } => "m²",
+            Measure::WallLength => "m",
+        }
+    }
+}
+
+impl Setup {
+    /// `plan` with these boundaries and tags. An open line is lengthened by
+    /// 1 cm at each end, so one that stops at a wall's face, as a click on
+    /// it can, still crosses the room's outline. Tags are written 0.3 m
+    /// tall, a name line under its number.
+    pub fn apply(&self, plan: &Plan, unit_m: f64) -> Plan {
+        let mut out = plan.clone();
+        let reach = 0.01 / unit_m;
+        let beyond = |from: [f64; 2], to: [f64; 2]| {
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let len = dx.hypot(dy);
+            if len > 0.0 { [to[0] + dx / len * reach, to[1] + dy / len * reach] } else { to }
+        };
+        for b in &self.boundaries {
+            if b.len() >= 4 && b.first() == b.last() {
+                out.zones.push(b.clone());
+            } else if b.len() >= 2 {
+                let mut b = b.clone();
+                let n = b.len();
+                b[0] = beyond(b[1], b[0]);
+                b[n - 1] = beyond(b[n - 2], b[n - 1]);
+                out.splits.extend(b.windows(2).map(|w| [w[0], w[1]]));
+            }
+        }
+        let height = 0.3 / unit_m;
+        for t in &self.tags {
+            out.labels.push(Label { text: t.number.clone(), at: t.at, height });
+            if !t.name.trim().is_empty() {
+                out.labels.push(Label { text: t.name.clone(), at: [t.at[0], t.at[1] - 1.5 * height], height });
+            }
+        }
+        out
+    }
+
+    /// The type given to the room numbered `number`. A room without a
+    /// number has none: types are kept by number, and rooms tagged with a
+    /// name only would all share one.
+    pub fn type_of(&self, number: &str) -> Option<&RoomType> {
+        if number.trim().is_empty() {
+            return None;
+        }
+        let name = self.assign.get(number)?;
+        self.types.iter().find(|t| &t.name == name)
+    }
+
+    pub fn read(path: &std::path::Path) -> anyhow::Result<Setup> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    }
+
+    pub fn write(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        std::fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    /// Whether there is anything to add to a plan.
+    pub fn changes_plan(&self) -> bool {
+        !self.boundaries.is_empty() || !self.tags.is_empty()
+    }
+}
+
+/// The quantities of a set of rooms.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TakeOff {
+    /// One per item and unit, in the items' number order.
+    pub lines: Vec<Line>,
+    /// Rooms without a type: counted in no item, listed so none is missed.
+    pub untyped: Vec<usize>,
+}
+
+/// One BOQ item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub item: String,
+    pub unit: &'static str,
+    pub quantity: f64,
+    /// Each room's share, in room order.
+    pub parts: Vec<Part>,
+}
+
+/// A room's share of an item, and how it was measured.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// Index into [`Found::rooms`].
+    pub room: usize,
+    pub measure: Measure,
+    pub quantity: f64,
+}
+
+/// Measure every typed room's finishes.
+pub fn take_off(found: &Found, setup: &Setup) -> TakeOff {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut untyped = Vec::new();
+    for (ri, room) in found.rooms.iter().enumerate() {
+        let Some(t) = setup.type_of(&room.number) else {
+            untyped.push(ri);
+            continue;
+        };
+        // A finish still being written (no item yet) counts towards nothing.
+        for f in t.finishes.iter().filter(|f| !f.item.trim().is_empty()) {
+            let quantity = match f.measure {
+                Measure::Floor | Measure::Ceiling => room.area_m2,
+                Measure::Walls { height_m } => room.wall_m * height_m,
+                Measure::WallLength => room.wall_m,
+            };
+            let unit = f.measure.unit();
+            let i = match lines.iter().position(|l| l.item == f.item && l.unit == unit) {
+                Some(i) => i,
+                None => {
+                    lines.push(Line { item: f.item.clone(), unit, quantity: 0.0, parts: Vec::new() });
+                    lines.len() - 1
+                }
+            };
+            lines[i].quantity += quantity;
+            lines[i].parts.push(Part { room: ri, measure: f.measure, quantity });
+        }
+    }
+    lines.sort_by_key(|l| natural(&l.item));
+    TakeOff { lines, untyped }
+}
+
+/// Item numbers sort as numbers: "3-2" before "3-10".
+fn natural(s: &str) -> Vec<(u64, String)> {
+    let mut out = Vec::new();
+    let mut chars = s.chars().peekable();
+    while chars.peek().is_some() {
+        let digits: String = std::iter::from_fn(|| chars.next_if(|c| c.is_ascii_digit())).collect();
+        let text: String = std::iter::from_fn(|| chars.next_if(|c| !c.is_ascii_digit())).collect();
+        out.push((digits.parse().unwrap_or(0), text));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Settings, find};
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[[f64; 2]; 2]> {
+        vec![[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]]
+    }
+
+    fn label(text: &str, x: f64, y: f64) -> Label {
+        Label { text: text.into(), at: [x, y], height: 0.3 }
+    }
+
+    fn finish(item: &str, measure: Measure) -> Finish {
+        Finish { item: item.into(), measure }
+    }
+
+    /// A 20 × 10 m hall and a 4 × 10 m WC beside it, in metres.
+    fn hall_and_wc() -> Plan {
+        let mut lines = rect(0.0, 0.0, 24.0, 10.0);
+        lines.push([[20.0, 0.0], [20.0, 10.0]]);
+        Plan {
+            lines,
+            labels: vec![label("G-1", 10.0, 5.0), label("G-2", 22.0, 5.0)],
+            splits: Vec::new(),
+            zones: Vec::new(),
+        }
+    }
+
+    fn types() -> Vec<RoomType> {
+        vec![
+            RoomType {
+                name: "Hall".into(),
+                finishes: vec![
+                    finish("4-1 Carpet", Measure::Floor),
+                    finish("3-1 Gypsum ceiling", Measure::Ceiling),
+                    finish("1-1 Plaster", Measure::Walls { height_m: 4.0 }),
+                    finish("10-1 Skirting", Measure::WallLength),
+                ],
+            },
+            RoomType {
+                name: "WC".into(),
+                finishes: vec![
+                    finish("4-2 Porcelain", Measure::Floor),
+                    finish("3-2 Wet ceiling", Measure::Ceiling),
+                    finish("1-1 Plaster", Measure::Walls { height_m: 4.0 }),
+                ],
+            },
+        ]
+    }
+
+    fn quantities(t: &TakeOff) -> Vec<(&str, &str, f64)> {
+        t.lines.iter().map(|l| (l.item.as_str(), l.unit, (l.quantity * 100.0).round() / 100.0)).collect()
+    }
+
+    #[test]
+    fn each_room_adds_its_finishes_to_their_items() {
+        let found = find(&hall_and_wc(), &Settings::new(1.0));
+        let mut setup = Setup { types: types(), ..Setup::default() };
+        setup.assign.insert("G-1".into(), "Hall".into());
+        setup.assign.insert("G-2".into(), "WC".into());
+        let t = take_off(&found, &setup);
+        assert_eq!(
+            quantities(&t),
+            [
+                ("1-1 Plaster", "m²", 4.0 * 60.0 + 4.0 * 28.0),
+                ("3-1 Gypsum ceiling", "m²", 200.0),
+                ("3-2 Wet ceiling", "m²", 40.0),
+                ("4-1 Carpet", "m²", 200.0),
+                ("4-2 Porcelain", "m²", 40.0),
+                ("10-1 Skirting", "m", 60.0),
+            ]
+        );
+        assert!(t.untyped.is_empty());
+        // Every quantity says where it came from.
+        let plaster = &t.lines[0];
+        assert_eq!(plaster.parts.len(), 2);
+        assert_eq!(plaster.parts[1].measure, Measure::Walls { height_m: 4.0 });
+    }
+
+    #[test]
+    fn lengths_and_areas_of_one_item_stay_apart() {
+        // Skirting priced by the metre in one room and, by mistake, by the
+        // square metre in another: two lines, never added together.
+        let found = find(&hall_and_wc(), &Settings::new(1.0));
+        let mut setup = Setup {
+            types: vec![
+                RoomType { name: "A".into(), finishes: vec![finish("10-1 Skirting", Measure::WallLength)] },
+                RoomType {
+                    name: "B".into(),
+                    finishes: vec![finish("10-1 Skirting", Measure::Walls { height_m: 0.1 })],
+                },
+            ],
+            ..Setup::default()
+        };
+        setup.assign.insert("G-1".into(), "A".into());
+        setup.assign.insert("G-2".into(), "B".into());
+        let t = take_off(&found, &setup);
+        assert_eq!(quantities(&t), [("10-1 Skirting", "m", 60.0), ("10-1 Skirting", "m²", 2.8)]);
+    }
+
+    #[test]
+    fn rooms_without_a_type_are_counted_nowhere_and_listed() {
+        let found = find(&hall_and_wc(), &Settings::new(1.0));
+        let mut setup = Setup { types: types(), ..Setup::default() };
+        setup.assign.insert("G-1".into(), "Hall".into());
+        let t = take_off(&found, &setup);
+        assert_eq!(t.untyped.len(), 1);
+        assert_eq!(found.rooms[t.untyped[0]].number, "G-2");
+        assert!(t.lines.iter().all(|l| l.parts.iter().all(|p| found.rooms[p.room].number == "G-1")));
+    }
+
+    #[test]
+    fn a_boundary_divides_a_hall_but_isnt_plastered() {
+        // The hall's left 8 m is double height, with no gypsum ceiling: the
+        // engineer draws a line across it and tags the part.
+        let mut setup = Setup {
+            boundaries: vec![vec![[8.0, 0.0], [8.0, 10.0]]],
+            tags: vec![Tag { number: "G-1a".into(), name: "Double height".into(), at: [4.0, 5.0] }],
+            types: vec![
+                RoomType {
+                    name: "Hall".into(),
+                    finishes: vec![
+                        finish("3-1 Gypsum ceiling", Measure::Ceiling),
+                        finish("1-1 Plaster", Measure::Walls { height_m: 4.0 }),
+                    ],
+                },
+                RoomType {
+                    name: "Open".into(),
+                    finishes: vec![finish("1-1 Plaster", Measure::Walls { height_m: 4.0 })],
+                },
+            ],
+            assign: [("G-1".to_string(), "Hall".to_string()), ("G-1a".to_string(), "Open".to_string())].into(),
+        };
+        let plan = setup.apply(&hall_and_wc(), 1.0);
+        let found = find(&plan, &Settings::new(1.0));
+        let room = |n: &str| found.rooms.iter().find(|r| r.number == n).unwrap();
+        assert!((room("G-1").area_m2 - 120.0).abs() < 0.01, "{}", room("G-1").area_m2);
+        assert!((room("G-1a").area_m2 - 80.0).abs() < 0.01);
+        assert_eq!(room("G-1a").name, "Double height");
+        // Walls: 12 + 10 + 12 m for G-1 and 8 + 10 + 8 m for G-1a; the 10 m line between isn't a wall.
+        assert!((room("G-1").wall_m - 34.0).abs() < 0.01, "{}", room("G-1").wall_m);
+        assert!((room("G-1").perimeter_m - 44.0).abs() < 0.01);
+        assert!((room("G-1a").wall_m - 26.0).abs() < 0.01, "{}", room("G-1a").wall_m);
+        let t = take_off(&found, &setup);
+        assert_eq!(quantities(&t), [("1-1 Plaster", "m²", 4.0 * 60.0), ("3-1 Gypsum ceiling", "m²", 120.0)]);
+        // Lengths are of walls too, not of the line across.
+        setup.types[0].finishes.push(finish("10-1 Skirting", Measure::WallLength));
+        assert_eq!(quantities(&take_off(&found, &setup))[2], ("10-1 Skirting", "m", 34.0));
+    }
+
+    #[test]
+    fn an_island_drawn_in_a_hall_is_taken_out_of_it() {
+        // A 6 × 4 m carpet area in the middle of the hall, drawn closed.
+        let setup = Setup {
+            boundaries: vec![vec![[7.0, 3.0], [13.0, 3.0], [13.0, 7.0], [7.0, 7.0], [7.0, 3.0]]],
+            tags: vec![Tag { number: "C-1".into(), name: String::new(), at: [10.0, 4.0] }],
+            ..Setup::default()
+        };
+        let mut plan = setup.apply(&hall_and_wc(), 1.0);
+        plan.labels[0].at = [3.0, 5.0];
+        let found = find(&plan, &Settings::new(1.0));
+        let room = |n: &str| found.rooms.iter().find(|r| r.number == n).unwrap();
+        assert!((room("C-1").area_m2 - 24.0).abs() < 0.01, "{}", room("C-1").area_m2);
+        assert!((room("G-1").area_m2 - 176.0).abs() < 0.01, "{}", room("G-1").area_m2);
+        // Untagged, the hall around it is listed at what is left of it.
+        let mut bare = setup.apply(&hall_and_wc(), 1.0);
+        bare.labels.retain(|l| l.text != "G-1");
+        let found = find(&bare, &Settings::new(1.0));
+        assert_eq!(found.untagged.len(), 1);
+        assert!((found.untagged[0].area_m2 - 176.0).abs() < 0.01, "{}", found.untagged[0].area_m2);
+        assert!(room("C-1").wall_m.abs() < 0.01);
+        assert!((room("G-1").wall_m - 60.0).abs() < 0.01, "{}", room("G-1").wall_m);
+    }
+
+    #[test]
+    fn an_outline_drawn_along_walls_leaves_them_walls() {
+        // The engineer outlined the hall's right part along its walls: those
+        // sides are still plastered, the side across the hall is not.
+        let setup = Setup {
+            boundaries: vec![vec![[8.0, 0.0], [20.0, 0.0], [20.0, 10.0], [8.0, 10.0], [8.0, 0.0]]],
+            ..Setup::default()
+        };
+        let mut plan = setup.apply(&hall_and_wc(), 1.0);
+        plan.labels[0].at = [14.0, 5.0];
+        let found = find(&plan, &Settings::new(1.0));
+        let g1 = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
+        assert!((g1.area_m2 - 120.0).abs() < 0.01, "{}", g1.area_m2);
+        assert!((g1.wall_m - 34.0).abs() < 0.01, "{}", g1.wall_m);
+    }
+
+    #[test]
+    fn untagged_spaces_lose_what_an_outline_takes() {
+        // The hall has no tag. An outline over the WC reaches 4 m into it; a
+        // second one, untagged, stands in the hall.
+        let mut plan = hall_and_wc();
+        plan.labels.retain(|l| l.text != "G-1");
+        let setup = Setup {
+            boundaries: vec![
+                vec![[16.0, 0.0], [24.0, 0.0], [24.0, 10.0], [16.0, 10.0], [16.0, 0.0]],
+                vec![[4.0, 4.0], [6.0, 4.0], [6.0, 6.0], [4.0, 6.0], [4.0, 4.0]],
+            ],
+            ..Setup::default()
+        };
+        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let wc = found.rooms.iter().find(|r| r.number == "G-2").unwrap();
+        assert!((wc.area_m2 - 80.0).abs() < 0.01, "{}", wc.area_m2);
+        let areas: Vec<f64> = found.untagged.iter().map(|u| (u.area_m2 * 100.0).round() / 100.0).collect();
+        assert_eq!(areas, [156.0, 4.0]);
+    }
+
+    #[test]
+    fn a_line_drawn_over_one_that_is_no_wall_is_no_wall() {
+        // A dashed slab edge across the hall, stopping short of its walls;
+        // the engineer draws over it from wall to wall.
+        let mut plan = hall_and_wc();
+        plan.lines.extend((0..10).map(|i| [[0.05 + 2.0 * f64::from(i), 5.0], [1.95 + 2.0 * f64::from(i), 5.0]]));
+        // A column standing in the hall is no wall of it either.
+        plan.lines.extend(rect(9.8, 7.8, 10.2, 8.2));
+        plan.labels[0].at = [10.0, 7.5];
+        plan.labels.push(label("G-1a", 10.0, 2.5));
+        assert!(
+            find(&plan, &Settings::new(1.0)).rooms.iter().any(|r| r.number == "G-1 + G-1a"),
+            "the dashes alone don't divide it"
+        );
+        let setup = Setup { boundaries: vec![vec![[0.0, 5.0], [20.0, 5.0]]], ..Setup::default() };
+        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        for n in ["G-1", "G-1a"] {
+            let r = found.rooms.iter().find(|r| r.number == n).unwrap();
+            assert!((r.area_m2 - 100.0).abs() < 0.01, "{n} {}", r.area_m2);
+            assert!((r.wall_m - 30.0).abs() < 0.01, "{n} {}", r.wall_m);
+        }
+    }
+
+    #[test]
+    fn a_line_closes_a_space_open_to_the_outside() {
+        // An arcade: a 30 × 3 m corridor whose outer side is open but for its
+        // two ends; the engineer draws a line along it and tags it.
+        // A closed store beside it has no tag.
+        let mut lines = vec![[[0.0, 0.0], [30.0, 0.0]], [[0.0, 0.0], [0.0, 3.0]], [[30.0, 0.0], [30.0, 3.0]]];
+        lines.extend(rect(40.0, 0.0, 44.0, 3.0));
+        let plan = Plan { lines, labels: vec![label("R-1", 15.0, 1.5)], ..Plan::default() };
+        assert_eq!(find(&plan, &Settings::new(1.0)).open_tags, [0]);
+        let setup = Setup { boundaries: vec![vec![[0.0, 3.0], [30.0, 3.0]]], ..Setup::default() };
+        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 1);
+        assert!(found.open_tags.is_empty());
+        assert_eq!(found.untagged.len(), 1, "the store, once: {:?}", found.untagged);
+        assert!((found.untagged[0].area_m2 - 12.0).abs() < 0.01);
+        let r = &found.rooms[0];
+        assert!((r.area_m2 - 90.0).abs() < 0.01, "{}", r.area_m2);
+        assert!((r.wall_m - 36.0).abs() < 0.01, "{}", r.wall_m);
+        // Without its tag it is listed, not lost.
+        let untagged = find(&setup.apply(&Plan { labels: Vec::new(), ..plan }, 1.0), &Settings::new(1.0));
+        let areas: Vec<f64> = untagged.untagged.iter().map(|u| (u.area_m2 * 100.0).round() / 100.0).collect();
+        assert_eq!(areas, [90.0, 12.0]);
+    }
+
+    #[test]
+    fn a_door_in_a_partition_inside_an_outline_is_no_wall() {
+        // A 0.1 m partition across the WC with a 1 m door in it, and a door
+        // out through the WC's 0.2 m outer wall, which the outline runs along.
+        let mut plan = hall_and_wc();
+        plan.lines.retain(|l| *l != [[24.0, 0.0], [24.0, 10.0]]);
+        plan.lines.extend([
+            [[24.0, 0.0], [24.0, 4.0]],
+            [[24.0, 5.0], [24.0, 10.0]],
+            [[24.2, -0.2], [24.2, 4.0]],
+            [[24.2, 5.0], [24.2, 10.2]],
+            [[24.0, 4.0], [24.2, 4.0]],
+            [[24.0, 5.0], [24.2, 5.0]],
+        ]);
+        plan.lines.extend([
+            [[20.0, 3.0], [21.0, 3.0]],
+            [[22.0, 3.0], [24.0, 3.0]],
+            [[20.0, 3.1], [21.0, 3.1]],
+            [[22.0, 3.1], [24.0, 3.1]],
+            [[21.0, 3.0], [21.0, 3.1]],
+            [[22.0, 3.0], [22.0, 3.1]],
+        ]);
+        let before = find(&plan, &Settings::new(1.0));
+        assert!(before.closures.iter().any(|c| c[0][1] == 3.0 || c[0][1] == 3.1), "the door is found");
+        let setup = Setup {
+            boundaries: vec![vec![[20.0, 0.0], [24.0, 0.0], [24.0, 10.0], [20.0, 10.0], [20.0, 0.0]]],
+            ..Setup::default()
+        };
+        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let wc = found.rooms.iter().find(|r| r.number == "G-2").unwrap();
+        // 28 m round it, the outer door with them, as the office measures; the
+        // partition's two faces (3 + 3 m) and its ends at the door, not the door.
+        assert!(before.closures.iter().any(|c| c[0][0] == 24.0), "the outer door is found");
+        assert!((wc.wall_m - 34.2).abs() < 0.01, "{}", wc.wall_m);
+    }
+
+    #[test]
+    fn a_line_close_to_a_wall_leaves_no_sliver_listed() {
+        let mut plan = hall_and_wc();
+        plan.labels[0].at = [10.0, 5.0];
+        let setup = Setup { boundaries: vec![vec![[0.3, 0.0], [0.3, 10.0]]], ..Setup::default() };
+        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        assert!(found.untagged.is_empty(), "{:?}", found.untagged);
+        let g1 = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
+        assert!((g1.area_m2 - 197.0).abs() < 0.01, "{}", g1.area_m2);
+    }
+
+    #[test]
+    fn a_line_that_stops_at_the_walls_faces_still_divides() {
+        // Snapped to the walls on screen, a click can land a hair inside them.
+        for short in [1e-9, 0.004] {
+            let setup = Setup { boundaries: vec![vec![[8.0, short], [8.0, 10.0 - short]]], ..Setup::default() };
+            let found = find(&setup.apply(&hall_and_wc(), 1.0), &Settings::new(1.0));
+            let g1 = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
+            assert!((g1.area_m2 - 120.0).abs() < 0.01, "{short}: {}", g1.area_m2);
+            assert_eq!(found.untagged.iter().map(|s| s.area_m2.round()).collect::<Vec<_>>(), [80.0], "{short}");
+        }
+        // Lengthened a little, a line ending on a wall doesn't cut the room
+        // behind it.
+        let setup = Setup { boundaries: vec![vec![[8.0, 3.0], [20.0, 3.0]]], ..Setup::default() };
+        let found = find(&setup.apply(&hall_and_wc(), 1.0), &Settings::new(1.0));
+        let area = |n: &str| found.rooms.iter().find(|r| r.number == n).unwrap().area_m2;
+        assert!((area("G-1") - 200.0).abs() < 0.01 && (area("G-2") - 40.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_boundary_that_closes_nothing_changes_nothing() {
+        let setup = Setup { boundaries: vec![vec![[5.0, 2.0], [5.0, 8.0]]], ..Setup::default() };
+        let found = find(&setup.apply(&hall_and_wc(), 1.0), &Settings::new(1.0));
+        let g1 = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
+        assert!((g1.area_m2 - 200.0).abs() < 0.01, "{}", g1.area_m2);
+        assert!((g1.wall_m - 60.0).abs() < 0.01, "{}", g1.wall_m);
+    }
+
+    #[test]
+    fn a_closed_boundary_makes_one_space_of_the_cubicles_inside_it() {
+        // The WC is split into two 2 × 3 m cubicles and a 4 × 7 m passage by
+        // partitions; the engineer outlines the whole WC along its walls.
+        let mut plan = hall_and_wc();
+        plan.lines.push([[20.0, 3.0], [24.0, 3.0]]);
+        plan.lines.push([[22.0, 0.0], [22.0, 3.0]]);
+        plan.labels.push(label("G-3", 21.0, 1.5));
+        let before = find(&plan, &Settings::new(1.0));
+        assert!(before.rooms.iter().any(|r| r.number == "G-3"));
+        let setup = Setup {
+            boundaries: vec![vec![[20.0, 0.0], [24.0, 0.0], [24.0, 10.0], [20.0, 10.0], [20.0, 0.0]]],
+            ..Setup::default()
+        };
+        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let wc: Vec<_> = found.rooms.iter().filter(|r| r.number.contains("G-2")).collect();
+        assert_eq!(wc.len(), 1);
+        assert_eq!(wc[0].number, "G-2 + G-3");
+        assert!((wc[0].area_m2 - 40.0).abs() < 0.01, "{}", wc[0].area_m2);
+        // Its outline runs on the walls, so it is all wall, and so are both
+        // partitions (4 + 3 m); the hall keeps its own.
+        assert!((wc[0].wall_m - 35.0).abs() < 0.01, "{}", wc[0].wall_m);
+        assert!(found.untagged.is_empty(), "the cubicles are part of it: {:?}", found.untagged);
+        let hall = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
+        assert!((hall.wall_m - 60.0).abs() < 0.01, "{}", hall.wall_m);
+    }
+
+    #[test]
+    fn setups_read_back_as_written() {
+        let mut setup = Setup { types: types(), ..Setup::default() };
+        setup.boundaries.push(vec![[1.0, 2.0], [3.0, 4.0]]);
+        setup.tags.push(Tag { number: "C-1".into(), name: "سجاد".into(), at: [5.0, 6.0] });
+        setup.assign.insert("G-1".into(), "Hall".into());
+        let json = serde_json::to_string(&setup).unwrap();
+        assert!(json.contains(r#""measure":{"walls":{"height_m":4.0}}"#), "{json}");
+        assert_eq!(serde_json::from_str::<Setup>(&json).unwrap(), setup);
+        assert_eq!(serde_json::from_str::<Setup>("{}").unwrap(), Setup::default());
+    }
+
+    #[test]
+    fn a_room_without_a_number_takes_no_type() {
+        // Rooms tagged with a name only all have the number "": a type given
+        // to one would go to every one of them.
+        let mut setup = Setup::default();
+        setup.types.push(RoomType { name: "WC".into(), finishes: Vec::new() });
+        for number in ["", " ", "G-1"] {
+            setup.assign.insert(number.into(), "WC".into());
+        }
+        assert!(setup.type_of("").is_none());
+        assert!(setup.type_of(" ").is_none());
+        assert_eq!(setup.type_of("G-1").map(|t| t.name.as_str()), Some("WC"));
+    }
+
+    #[test]
+    fn a_finish_without_an_item_counts_nowhere() {
+        let mut setup = Setup { types: types(), ..Setup::default() };
+        setup.types[0].finishes.push(finish("  ", Measure::Floor));
+        setup.assign.insert("G-1".into(), "Hall".into());
+        let found = find(&hall_and_wc(), &Settings::new(1.0));
+        let t = take_off(&found, &setup);
+        assert!(t.lines.iter().all(|l| !l.item.trim().is_empty()));
+        assert_eq!(t.lines.len(), 4);
+    }
+
+    #[test]
+    fn item_numbers_sort_as_numbers() {
+        let mut items = vec!["10-1 a", "3-10 b", "3-2 c", "1-1 d"];
+        items.sort_by_key(|s| natural(s));
+        assert_eq!(items, ["1-1 d", "3-2 c", "3-10 b", "10-1 a"]);
+    }
+}

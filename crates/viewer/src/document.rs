@@ -105,13 +105,42 @@ pub(crate) fn file_name(path: &Path) -> SharedString {
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string()).into()
 }
 
+/// A number for each undoable change, increasing, so changes to layers and
+/// to rooms undo in the order they were made.
+fn next_step() -> u64 {
+    static STEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    STEP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The latest new change to a drawing's layers or rooms, shared by their two
+/// undo histories. Redo puts back only what was undone since: after a new
+/// change, of either kind, there is nothing to redo, as in any editor.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Latest(Arc<std::sync::atomic::AtomicU64>);
+
+impl Latest {
+    /// A new change: its step number, which is now the latest.
+    pub(crate) fn new_change(&self) -> u64 {
+        let step = next_step();
+        self.0.store(step, std::sync::atomic::Ordering::Relaxed);
+        step
+    }
+
+    pub(crate) fn get(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// An open drawing and the user's view state that belongs to it: which
 /// layers are on. Layer changes never touch the DWG; they are undoable.
 pub struct DrawingDoc {
     drawing: Arc<Drawing>,
     visible: Arc<Vec<bool>>,
-    undo: Vec<Arc<Vec<bool>>>,
-    redo: Vec<Arc<Vec<bool>>>,
+    /// Each with its step number ([`next_step`]); redo's also with the
+    /// latest change when it was undone ([`Latest`]).
+    undo: Vec<(u64, Arc<Vec<bool>>)>,
+    redo: Vec<(u64, u64, Arc<Vec<bool>>)>,
+    latest: Latest,
     /// Visibility before Isolate, restored by Unisolate.
     before_isolate: Option<Arc<Vec<bool>>>,
 }
@@ -128,7 +157,19 @@ impl DrawingDoc {
                 .map(|l| changes.get(&l.name).copied().unwrap_or_else(|| l.visible_in_file()))
                 .collect(),
         );
-        Self { drawing: Arc::new(drawing), visible, undo: Vec::new(), redo: Vec::new(), before_isolate: None }
+        Self {
+            drawing: Arc::new(drawing),
+            visible,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            latest: Latest::default(),
+            before_isolate: None,
+        }
+    }
+
+    /// The marker of the latest change, for the room setup's history.
+    pub(crate) fn latest(&self) -> Latest {
+        self.latest.clone()
     }
 
     pub fn drawing(&self) -> &Arc<Drawing> {
@@ -150,12 +191,13 @@ impl DrawingDoc {
             .collect()
     }
 
-    pub fn has_undo(&self) -> bool {
-        !self.undo.is_empty()
+    /// The step Undo would take back, to order it among other undoable changes.
+    pub fn undo_step(&self) -> Option<u64> {
+        self.undo.last().map(|(step, _)| *step)
     }
 
-    pub fn has_redo(&self) -> bool {
-        !self.redo.is_empty()
+    pub fn redo_step(&self) -> Option<u64> {
+        self.redo.last().filter(|(_, at, _)| *at == self.latest.get()).map(|(step, ..)| *step)
     }
 
     pub fn is_isolated(&self) -> bool {
@@ -166,7 +208,7 @@ impl DrawingDoc {
         if next == *self.visible {
             return;
         }
-        self.undo.push(self.visible.clone());
+        self.undo.push((self.latest.new_change(), self.visible.clone()));
         self.redo.clear();
         self.visible = Arc::new(next);
         cx.notify();
@@ -200,16 +242,20 @@ impl DrawingDoc {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.visible, prev));
+        if let Some((step, prev)) = self.undo.pop() {
+            self.redo.push((step, self.latest.get(), std::mem::replace(&mut self.visible, prev)));
             self.before_isolate = None;
             cx.notify();
         }
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.visible, next));
+        if self.redo_step().is_none() {
+            self.redo.clear();
+            return;
+        }
+        if let Some((step, _, next)) = self.redo.pop() {
+            self.undo.push((step, std::mem::replace(&mut self.visible, next)));
             self.before_isolate = None;
             cx.notify();
         }

@@ -3,7 +3,7 @@
 //! ```text
 //! etk info <file.dwg>              (fonts: ETK_FONT_DIRS, separated like PATH)
 //! etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size 1920x1080] [--light] [--wide-lines] [--repeat N]
-//! etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--xlsx <out.xlsx>]
+//! etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--xlsx <out.xlsx>]
 //! ```
 
 use std::time::Instant;
@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
         Some("rooms") => rooms(&args[1..]),
         _ => {
             eprintln!(
-                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--xlsx <out.xlsx>]"
+                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--xlsx <out.xlsx>]"
             );
             std::process::exit(2);
         }
@@ -155,7 +155,7 @@ fn view_rect(d: &Drawing, view: &str) -> anyhow::Result<Rect> {
 /// Rooms in a view of the drawing, as a table, and optionally as an Excel sheet.
 fn rooms(args: &[String]) -> anyhow::Result<()> {
     let Some(input) = args.first() else { bail!("usage: etk rooms <file.dwg> [options]") };
-    let (mut view, mut unit, mut xlsx) = ("saved".to_string(), None, None);
+    let (mut view, mut unit, mut xlsx, mut setup) = ("saved".to_string(), None, None, None);
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -169,16 +169,32 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
                 })
             }
             "--xlsx" => xlsx = Some(it.next().context("--xlsx needs a file")?.clone()),
+            "--setup" => {
+                let file = it.next().context("--setup needs a file")?;
+                setup = Some(etk_rooms::boq::Setup::read(std::path::Path::new(file)).context(file.clone())?);
+            }
             other => bail!("unknown option {other}"),
         }
     }
     let d = open(input)?;
-    let plan = etk_rooms::plan(&d, view_rect(&d, &view)?);
+    let mut plan = etk_rooms::plan(&d, view_rect(&d, &view)?);
     let t = Instant::now();
-    let (unit_m, found) = match unit {
+    let (unit_m, mut found) = match unit {
         Some(u) => (u, etk_rooms::find(&plan, &etk_rooms::Settings::new(u))),
-        None => etk_rooms::guess_unit(&plan).context("no rooms found in any unit; try --unit")?,
+        None => match etk_rooms::guess_unit(&plan) {
+            Some(guess) => guess,
+            // Rooms only the setup closes: the drawing's own unit, as the viewer does.
+            None if setup.as_ref().is_some_and(|s| s.changes_plan()) => {
+                let u = etk_rooms::insunits_m(d.units).context("no rooms found in any unit; try --unit")?;
+                (u, etk_rooms::Found::default())
+            }
+            None => bail!("no rooms found in any unit; try --unit"),
+        },
     };
+    if let Some(setup) = setup.as_ref().filter(|s| s.changes_plan()) {
+        plan = setup.apply(&plan, unit_m);
+        found = etk_rooms::find(&plan, &etk_rooms::Settings::new(unit_m));
+    }
     println!(
         "{} lines, {} tag lines | unit {unit_m} m | {} rooms, {:.2} m² | {} openings closed | {:.0} ms",
         plan.lines.len(),
@@ -189,7 +205,11 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         t.elapsed().as_secs_f64() * 1000.0
     );
     for r in &found.rooms {
-        println!("{:>10.2} m²  {:>8.2} m  {:<10} {}", r.area_m2, r.perimeter_m, r.number, r.name);
+        let kind = setup.as_ref().and_then(|s| s.type_of(&r.number)).map_or("", |t| t.name.as_str());
+        println!(
+            "{:>10.2} m²  {:>8.2} m  {:>8.2} m walls  {:<10} {} {}",
+            r.area_m2, r.perimeter_m, r.wall_m, r.number, r.name, kind
+        );
     }
     if !found.untagged.is_empty() {
         let list: Vec<String> = found.untagged.iter().map(|s| format!("{:.2}", s.area_m2)).collect();
@@ -199,9 +219,24 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         let list: Vec<&str> = found.open_tags.iter().map(|&i| plan.labels[i].text.as_str()).collect();
         println!("tags not in an enclosed space: {}", list.join(" | "));
     }
+    if let Some(setup) = &setup {
+        let take = etk_rooms::boq::take_off(&found, setup);
+        println!("bill of quantities:");
+        for l in &take.lines {
+            println!("{:>12.2} {:<3} {}", l.quantity, l.unit, l.item);
+        }
+        if !take.untyped.is_empty() {
+            let list: Vec<&str> = take.untyped.iter().map(|&i| found.rooms[i].number.as_str()).collect();
+            println!("rooms without a type: {}", list.join(", "));
+        }
+    }
     if let Some(out) = xlsx {
         let name = d.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        etk_rooms::xlsx::write(&found, &plan.labels, &name, std::path::Path::new(&out))?;
+        let path = std::path::Path::new(&out);
+        match &setup {
+            Some(setup) => etk_rooms::xlsx::write_boq(&found, &plan.labels, setup, &name, path)?,
+            None => etk_rooms::xlsx::write(&found, &plan.labels, &name, path)?,
+        }
         println!("wrote {out}");
     }
     Ok(())

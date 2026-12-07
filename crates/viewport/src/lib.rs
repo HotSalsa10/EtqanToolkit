@@ -29,9 +29,33 @@ pub struct CanvasStyle {
     /// the two shows against any layer colour (DESIGN §4.2). RGBA.
     pub selection_glow: [u8; 4],
     pub selection_keyline: [u8; 4],
+    /// Room type colours ([`ROOM_TYPES`]); past nine types they repeat.
+    pub room_types: [[u8; 3]; 9],
+    /// Opacity of a typed room's fill: 35%, so the plan shows through.
+    pub room_type_fill_alpha: u8,
 }
 
+/// Room type colours: Paul Tol's Muted palette, colour-blind safe, with no
+/// medium blue or clear red, so selection and errors keep theirs (docs/
+/// DESIGN.md §4.2). The same on both canvases.
+const ROOM_TYPES: [[u8; 3]; 9] = [
+    [204, 102, 119],
+    [51, 34, 136],
+    [221, 204, 119],
+    [17, 119, 51],
+    [136, 204, 238],
+    [136, 34, 85],
+    [68, 170, 153],
+    [153, 153, 51],
+    [170, 68, 153],
+];
+
 impl CanvasStyle {
+    /// The colour of the room type at `index`.
+    pub fn room_type(&self, index: usize) -> [u8; 3] {
+        self.room_types[index % self.room_types.len()]
+    }
+
     /// AutoCAD's default dark model-space background (RGB 33, 40, 48).
     pub const DARK: CanvasStyle = CanvasStyle {
         background: [33, 40, 48],
@@ -41,6 +65,8 @@ impl CanvasStyle {
         room: [221, 221, 221],
         selection_glow: [95, 167, 255, 166],
         selection_keyline: [0, 0, 0, 204],
+        room_types: ROOM_TYPES,
+        room_type_fill_alpha: 89,
     };
     pub const LIGHT: CanvasStyle = CanvasStyle {
         background: [255, 255, 255],
@@ -50,6 +76,8 @@ impl CanvasStyle {
         room: [119, 119, 119],
         selection_glow: [31, 104, 188, 166],
         selection_keyline: [255, 255, 255, 230],
+        room_types: ROOM_TYPES,
+        room_type_fill_alpha: 89,
     };
 }
 

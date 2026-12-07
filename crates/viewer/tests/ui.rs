@@ -914,3 +914,472 @@ fn detecting_rooms_where_there_are_none_says_what_is_missing(cx: &mut TestAppCon
     })
     .unwrap();
 }
+
+/// Click the element labelled `label` (a tab, a menu item) at its centre.
+fn click_label(window: &mut Window, label: &str, cx: &mut App) {
+    use gpui_kit::test::TestEventExt as _;
+    let b = window.find_by_label(label).bounds();
+    let at = b.center();
+    window.pointer_move(at, None, cx);
+    window.pointer_down(at, MouseButton::Left, cx);
+    window.pointer_up(at, MouseButton::Left, cx);
+}
+
+/// Click the open menu's item labelled `label`.
+fn click_menu_item(window: &mut Window, label: &str, cx: &mut App) {
+    use gpui_kit::test::TestEventExt as _;
+    let items = window.find_all_by_role(Role::MenuItem);
+    let item = items.iter().find(|e| e.label() == Some(label)).unwrap_or_else(|| panic!("no menu item {label}"));
+    let at = item.bounds().center();
+    window.pointer_move(at, None, cx);
+    window.pointer_down(at, MouseButton::Left, cx);
+    window.pointer_up(at, MouseButton::Left, cx);
+}
+
+/// Click the plan at a drawing point.
+fn click_plan(window: &mut Window, ws: &Entity<Workspace>, p: [f64; 2], cx: &mut App) {
+    let offset = ws.read(cx).plan_offset(p, cx).expect("the canvas has a camera");
+    window.click_at("drawing-canvas", offset, cx);
+}
+
+#[gpui_kit::test]
+fn rooms_get_types_boundaries_and_tags_and_count_towards_items(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+
+    // A room type with two finishes, from the keyboard where it can be.
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(label_of(window, ("room-type-row", 0usize)), "Room type 1: 0 rooms");
+        // The new type's name has the cursor.
+        window.press("ctrl-a", cx);
+        window.input("Office", cx);
+    })
+    .unwrap();
+    // Each step settles, as real input does between events.
+    let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+        cx.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+        settle(cx, handle);
+    };
+    step(cx, &|window, cx| window.click("add-finish", cx));
+    step(cx, &|window, cx| window.input("3-1 Gypsum ceiling", cx));
+    step(cx, &|window, cx| window.click("add-finish", cx));
+    step(cx, &|window, cx| window.input("1-1 Plaster", cx));
+    step(cx, &|window, cx| window.click(("finish-measure", 1usize), cx));
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(menu_items(window), ["Floor area", "Ceiling area", "Walls × height", "Wall length"]);
+        click_label(window, "Walls × height", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let setup = ws.read(cx).room_setup(cx).unwrap();
+        assert_eq!(setup.types[0].name, "Office");
+        let items: Vec<&str> = setup.types[0].finishes.iter().map(|f| f.item.as_str()).collect();
+        assert_eq!(items, ["3-1 Gypsum ceiling", "1-1 Plaster"]);
+        assert_eq!(setup.types[0].finishes[1].measure, etk_rooms::boq::Measure::Walls { height_m: 3.0 });
+        // A wrong height keeps the last good one.
+        window.click(("finish-height", 1usize), cx);
+        window.press("ctrl-a", cx);
+        window.input("tall", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let setup = ws.read(cx).room_setup(cx).unwrap();
+        assert_eq!(setup.types[0].finishes[1].measure, etk_rooms::boq::Measure::Walls { height_m: 3.0 });
+        window.press("ctrl-a", cx);
+        window.input("4", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let setup = ws.read(cx).room_setup(cx).unwrap();
+        assert_eq!(setup.types[0].finishes[1].measure, etk_rooms::boq::Measure::Walls { height_m: 4.0 });
+
+        // G-2 (6 × 3 m) gets the type from the Rooms tab.
+        window.click(("room-row", 0usize), cx);
+        window.render_frame(cx);
+        window.click("rooms-type", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(menu_items(window), ["Office", "No type"]);
+        click_label(window, "Office", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            ws.read(cx).quantities(cx),
+            [("1-1 Plaster".to_string(), 72.0), ("3-1 Gypsum ceiling".to_string(), 18.0)],
+            "walls 18 m × 4 m, ceiling 6 × 3 m"
+        );
+        click_label(window, "Quantities", cx);
+        window.render_frame(cx);
+        assert_eq!(label_of(window, ("item-row", 0usize)), "1-1 Plaster: 72.00 m²");
+        assert_eq!(label_of(window, "rooms-untyped"), "1 room without a type");
+
+        // A boundary across G-2, 2 m from its left wall: two clicks snapped
+        // to the walls, then Enter.
+        window.press("ctrl-shift-d", cx);
+        window.render_frame(cx);
+        assert!(label_of(window, "tool-prompt").starts_with("Draw boundary: click the first point"));
+        click_plan(window, &ws, [6_000.0, 40.0], cx);
+        click_plan(window, &ws, [6_000.0, 2_960.0], cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        let setup = ws.read(cx).room_setup(cx).unwrap();
+        // Onto the walls exactly; along them, where clicked (to a pixel).
+        let b = &setup.boundaries[..];
+        assert!(b.len() == 1 && b[0].len() == 2, "{b:?}");
+        assert_eq!((b[0][0][1], b[0][1][1]), (0.0, 3_000.0), "snapped onto the walls: {b:?}");
+        assert!(b[0].iter().all(|p| (p[0] - 6_000.0).abs() < 20.0), "{b:?}");
+        assert!(window.try_find("tool-prompt").is_none(), "Enter ends the tool");
+        click_label(window, "Rooms", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "G-2 divided", |window| label_of(window, "rooms-summary") == "2 rooms  24.00 m²");
+    cx.update_window(handle, |_, window, cx| {
+        // The boundary isn't plastered: G-2's walls are 4 + 3 + 4 m.
+        let (item, plaster) = ws.read(cx).quantities(cx)[0].clone();
+        assert_eq!(item, "1-1 Plaster");
+        assert!((plaster - 44.0).abs() < 0.01, "{plaster}");
+        // Name the part cut off.
+        window.dispatch_action(Box::new(etk_viewer::AddRoomTag), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(label_of(window, "tool-prompt").starts_with("Add room tag"));
+        click_plan(window, &ws, [5_000.0, 1_500.0], cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("G-2a", cx);
+        window.press("tab", cx);
+        window.input("Store", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the store named", |window| label_of(window, "rooms-summary") == "3 rooms  30.00 m²");
+    cx.update_window(handle, |_, window, cx| {
+        let setup = ws.read(cx).room_setup(cx).unwrap();
+        assert_eq!(setup.tags.len(), 1);
+        assert_eq!((setup.tags[0].number.as_str(), setup.tags[0].name.as_str()), ("G-2a", "Store"));
+        // Undo takes the tag back; the room it named is a space again.
+        window.press("ctrl-z", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the tag undone", |window| label_of(window, "rooms-summary") == "2 rooms  24.00 m²");
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-y", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the tag redone", |window| label_of(window, "rooms-summary") == "3 rooms  30.00 m²");
+    cx.update_window(handle, |_, window, cx| {
+        // A click on the boundary picks it; Delete removes it.
+        click_plan(window, &ws, [6_000.0, 2_000.0], cx);
+        window.render_frame(cx);
+        window.press("delete", cx);
+        assert!(ws.read(cx).room_setup(cx).unwrap().boundaries.is_empty());
+    })
+    .unwrap();
+    wait_for(cx, handle, "G-2 whole again", |window| label_of(window, "rooms-summary") == "2 rooms  30.00 m²");
+
+    // The setup is remembered with the drawing.
+    cx.update(|cx| {
+        let path = rooms_plan().path;
+        let memory = persist::state(cx).and_then(|s| s.memory(&path)).cloned().unwrap();
+        assert_eq!(memory.setup.types[0].name, "Office");
+        assert_eq!(memory.setup.tags.len(), 1);
+    });
+
+    // With a room typed, the export is the bill of quantities.
+    let out = std::env::temp_dir().join(format!("etk-ui-boq-{}.xlsx", std::process::id()));
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "a save dialog opened");
+    cx.simulate_new_path_selection(|_| Some(out.clone()));
+    let start = Instant::now();
+    while !out.exists() {
+        cx.run_until_parked();
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the export");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(&bytes[..2], b"PK", "an xlsx is a zip file");
+    std::fs::remove_file(&out).unwrap();
+}
+
+/// Right-click the plan at a drawing point.
+fn right_click_plan(window: &mut Window, ws: &Entity<Workspace>, p: [f64; 2], cx: &mut App) {
+    let offset = ws.read(cx).plan_offset(p, cx).expect("the canvas has a camera");
+    window.click_with_options(
+        "drawing-canvas",
+        ClickOptions::new().with_offset(offset).with_button(MouseButton::Right),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn the_plan_menu_follows_what_is_picked_and_the_tool_running(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    cx.update_window(handle, |_, window, cx| right_click_plan(window, &ws, [2_000.0, 1_000.0], cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        // Right-clicking a room picks it first, as in Explorer; its type comes first.
+        assert_eq!(ws.read(cx).selected_room(cx).as_deref(), Some("G-1"));
+        let items = menu_items(window);
+        assert_eq!(items.first().map(String::as_str), Some("Room type"), "{items:?}");
+        assert!(items.contains(&"Zoom extents".to_string()), "then the drawing's commands: {items:?}");
+        window.press("escape", cx);
+        window.press("ctrl-shift-d", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| right_click_plan(window, &ws, [2_000.0, 1_000.0], cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        // While drawing: AutoCAD's command menu, nothing else.
+        assert_eq!(menu_items(window), ["Enter", "Close (off)", "Undo point (off)", "Cancel"]);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(label_of(window, "tool-prompt").starts_with("Draw boundary"), "closing the menu keeps the tool");
+        click_plan(window, &ws, [1_000.0, 1_000.0], cx);
+        window.render_frame(cx);
+        assert!(label_of(window, "tool-prompt").contains("next point"));
+        // Backspace takes the point back; Esc stops the tool.
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert!(label_of(window, "tool-prompt").contains("first point"));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tool-prompt").is_none());
+        assert!(ws.read(cx).room_setup(cx).unwrap().boundaries.is_empty(), "nothing was drawn");
+        // Enter with no tool running does nothing to the setup.
+        window.press("enter", cx);
+        assert!(ws.read(cx).room_setup(cx).unwrap().boundaries.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undo_takes_back_layer_and_room_changes_in_the_order_made(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    let types = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().types.len());
+    let name = |cx: &mut TestAppContext| {
+        cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().types.first().map(|t| t.name.clone()))
+    };
+    let layer_on = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).is_layer_on(0, cx));
+    let act = |cx: &mut TestAppContext, action: Box<dyn gpui_kit::Action>| {
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(action, cx)).unwrap();
+        settle(cx, handle);
+    };
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("layer-on", 0usize), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(layer_on(cx), Some(false));
+    act(cx, Box::new(etk_viewer::AddRoomType));
+    // Typing a name in two goes is one step.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Off", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.input("ice", cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(name(cx).as_deref(), Some("Office"));
+
+    act(cx, Box::new(etk_viewer::Undo));
+    assert_eq!(name(cx).as_deref(), Some("Room type 1"), "the typing, in one step");
+    assert_eq!(layer_on(cx), Some(false));
+    act(cx, Box::new(etk_viewer::Undo));
+    assert_eq!(types(cx), 0, "then the new room type");
+    assert_eq!(layer_on(cx), Some(false), "the layer change was made before it");
+    act(cx, Box::new(etk_viewer::Undo));
+    assert_eq!(layer_on(cx), Some(true), "then the layer");
+
+    act(cx, Box::new(etk_viewer::Redo));
+    assert_eq!((layer_on(cx), types(cx)), (Some(false), 0), "redo starts with the layer");
+    act(cx, Box::new(etk_viewer::Redo));
+    assert_eq!(types(cx), 1);
+    act(cx, Box::new(etk_viewer::Redo));
+    assert_eq!(name(cx).as_deref(), Some("Office"));
+
+    // A new change after an undo drops what could be redone.
+    act(cx, Box::new(etk_viewer::Undo));
+    act(cx, Box::new(etk_viewer::AddRoomType));
+    assert_eq!(types(cx), 2);
+    act(cx, Box::new(etk_viewer::Redo));
+    assert_eq!(types(cx), 2, "nothing to redo");
+    assert_eq!(name(cx).as_deref(), Some("Room type 1"));
+
+    // Of either kind: a layer change undone, then a room change, and the
+    // layer change can't come back.
+    cx.update_window(handle, |_, window, cx| click_label(window, "Layers", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click(("layer-on", 0usize), cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(layer_on(cx), Some(true));
+    act(cx, Box::new(etk_viewer::Undo));
+    assert_eq!(layer_on(cx), Some(false));
+    act(cx, Box::new(etk_viewer::AddRoomType));
+    act(cx, Box::new(etk_viewer::Undo));
+    assert_eq!(types(cx), 2, "the room type undone");
+    act(cx, Box::new(etk_viewer::Redo));
+    assert_eq!(types(cx), 3, "redo puts it back");
+    act(cx, Box::new(etk_viewer::Redo));
+    assert_eq!(layer_on(cx), Some(false), "the layer change stays undone");
+    assert_eq!(types(cx), 3);
+
+    // And the other way: a room change undone, then a layer change.
+    act(cx, Box::new(etk_viewer::Undo));
+    assert_eq!(types(cx), 2);
+    cx.update_window(handle, |_, window, cx| click_label(window, "Layers", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click(("layer-on", 0usize), cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(layer_on(cx), Some(true));
+    act(cx, Box::new(etk_viewer::Redo));
+    assert_eq!(types(cx), 2, "the room type stays undone");
+}
+
+#[gpui_kit::test]
+fn room_types_keep_their_rooms_through_renames_and_drop_them_when_deleted(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    let setup = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap());
+    let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+        cx.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+        settle(cx, handle);
+    };
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx));
+    step(cx, &|window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Office", cx);
+    });
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx));
+    // Another type's name is refused; the type keeps its own.
+    step(cx, &|window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Office", cx);
+    });
+    let names = |cx: &mut TestAppContext| setup(cx).types.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(cx), ["Office", "Room type 2"]);
+    step(cx, &|window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Store", cx);
+    });
+    assert_eq!(names(cx), ["Office", "Store"]);
+
+    // G-2 becomes a store, then the type is renamed: G-2 follows.
+    step(cx, &|window, cx| window.click(("room-row", 0usize), cx));
+    step(cx, &|window, cx| window.click("rooms-type", cx));
+    step(cx, &|window, cx| click_menu_item(window, "Store", cx));
+    assert_eq!(setup(cx).assign.get("G-2").map(String::as_str), Some("Store"));
+    step(cx, &|window, cx| window.click("type-name", cx));
+    step(cx, &|window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Storage", cx);
+    });
+    assert_eq!(setup(cx).assign.get("G-2").map(String::as_str), Some("Storage"));
+
+    // A wall finish keeps its height when "Walls × height" is chosen again.
+    step(cx, &|window, cx| window.click("add-finish", cx));
+    step(cx, &|window, cx| window.input("1-1 Plaster", cx));
+    for _ in 0..2 {
+        step(cx, &|window, cx| window.click(("finish-measure", 0usize), cx));
+        step(cx, &|window, cx| click_menu_item(window, "Walls × height", cx));
+        step(cx, &|window, cx| {
+            window.click(("finish-height", 0usize), cx);
+            window.press("ctrl-a", cx);
+            window.input("2.5", cx);
+        });
+    }
+    step(cx, &|window, cx| window.click(("finish-measure", 0usize), cx));
+    step(cx, &|window, cx| click_menu_item(window, "Walls × height", cx));
+    assert_eq!(setup(cx).types[1].finishes[0].measure, etk_rooms::boq::Measure::Walls { height_m: 2.5 });
+
+    // Deleting the type leaves G-2 without one.
+    step(cx, &|window, cx| window.click("delete-room-type", cx));
+    assert_eq!(names(cx), ["Office"]);
+    assert!(setup(cx).assign.is_empty(), "{:?}", setup(cx).assign);
+}
+
+#[gpui_kit::test]
+fn typing_after_another_change_is_a_step_of_its_own(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    let name = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().types[0].name.clone());
+    let layer_on = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).is_layer_on(0, cx));
+    let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+        cx.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+        settle(cx, handle);
+    };
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("layer", 0usize), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx));
+    step(cx, &|window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Off", cx);
+    });
+    // A layer change while the name keeps the cursor, then more typing.
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::ToggleSelectedLayer), cx));
+    assert_eq!(layer_on(cx), Some(false));
+    step(cx, &|window, cx| window.input("ice", cx));
+    assert_eq!(name(cx), "Office");
+
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::Undo), cx));
+    assert_eq!((name(cx).as_str(), layer_on(cx)), ("Off", Some(false)), "the typing after the layer change");
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::Undo), cx));
+    assert_eq!((name(cx).as_str(), layer_on(cx)), ("Off", Some(true)), "then the layer");
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::Undo), cx));
+    assert_eq!(name(cx), "Room type 1", "then the typing before it");
+}

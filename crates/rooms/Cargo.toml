@@ -9,6 +9,8 @@ publish.workspace = true
 etk-drawing.workspace = true
 i_overlay.workspace = true
 rust_xlsxwriter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]

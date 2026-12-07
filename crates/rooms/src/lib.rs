@@ -11,7 +11,12 @@
 //!    off, as the office measures; a tagged room inside it is. Areas are
 //!    measured to the lines' centres, as AutoCAD measures a boundary drawn on
 //!    them.
+//! 4. Lines and outlines the engineer draws ([`Plan::splits`],
+//!    [`Plan::zones`]) then divide the rooms found. Dividing the found shape,
+//!    not the lines, keeps every square metre: lines drawn close beside the
+//!    engineer's (a slab edge, a beam) leave no slivers.
 
+pub mod boq;
 mod openings;
 mod plan;
 pub mod xlsx;
@@ -19,6 +24,7 @@ pub mod xlsx;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::float::slice::FloatSlice;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::stroke::offset::StrokeOffset;
 use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
@@ -63,6 +69,12 @@ pub struct Room {
     pub outline: Vec<Vec<[f64; 2]>>,
     pub area_m2: f64,
     pub perimeter_m: f64,
+    /// The length wall finishes are measured on: the perimeter less what
+    /// runs along the engineer's lines ([`Plan::splits`]) or along an
+    /// outline of theirs where no wall is drawn ([`Plan::zones`]); inside
+    /// such an outline, each wall line drawn in it too (a WC block's
+    /// partitions). Doors are not taken off.
+    pub wall_m: f64,
     /// Indexes into [`Plan::labels`].
     pub labels: Vec<usize>,
 }
@@ -132,6 +144,15 @@ impl Hole {
 
 /// Rooms in `plan`, measured with `s`.
 pub fn find(plan: &Plan, s: &Settings) -> Found {
+    let base = detect(plan, &[], s);
+    if (plan.splits.is_empty() && plan.zones.is_empty()) || plan.lines.is_empty() || !(s.unit_m > 0.0) {
+        return base;
+    }
+    divide(plan, s, base)
+}
+
+/// Spaces enclosed by the plan's lines and `extra`, with their tags.
+fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     if !(s.unit_m > 0.0) || plan.lines.is_empty() {
         return Found { open_tags: (0..plan.labels.len()).collect(), ..Found::default() };
     }
@@ -143,7 +164,9 @@ pub fn find(plan: &Plan, s: &Settings) -> Found {
     let origin = plan.lines[0][0];
     let local = |p: [f64; 2]| [p[0] - origin[0], p[1] - origin[1]];
     let world = |p: &[f64; 2]| [p[0] + origin[0], p[1] + origin[1]];
-    let paths: Vec<Contour> = plan.lines.iter().chain(&closures).map(|[a, b]| vec![local(*a), local(*b)]).collect();
+    // Lines the engineer drew close spaces too, but don't open or close doors.
+    let paths: Vec<Contour> =
+        plan.lines.iter().chain(&closures).chain(extra).map(|[a, b]| vec![local(*a), local(*b)]).collect();
     let style = StrokeStyle::new(width).start_cap(LineCap::Square).end_cap(LineCap::Square);
     let shapes = paths.stroke(style, false);
 
@@ -224,6 +247,7 @@ pub fn find(plan: &Plan, s: &Settings) -> Found {
             outline: piece.iter().map(|c| c.iter().map(world).collect()).collect(),
             area_m2: area * m2,
             perimeter_m: perimeter * s.unit_m,
+            wall_m: perimeter * s.unit_m,
             labels,
         });
     }
@@ -242,6 +266,174 @@ pub fn find(plan: &Plan, s: &Settings) -> Found {
     rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     Found { rooms, untagged, open_tags, closures }
+}
+
+/// The rooms of `base` divided by the engineer's lines, with the spaces only
+/// those lines close, and each of the engineer's outlines a space of its own.
+fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
+    let origin = plan.lines[0][0];
+    let local = |p: &[f64; 2]| [p[0] - origin[0], p[1] - origin[1]];
+    let world = |p: &[f64; 2]| [p[0] + origin[0], p[1] + origin[1]];
+    let to_local = |c: &Vec<[f64; 2]>| c.iter().map(local).collect::<Contour>();
+    let splits: Vec<Contour> = plan.splits.iter().map(|[a, b]| vec![local(a), local(b)]).collect();
+    let zones: Vec<Contour> = plan
+        .zones
+        .iter()
+        .map(|z| {
+            let mut z = to_local(z);
+            if z.len() > 1 && z.first() == z.last() {
+                z.pop();
+            }
+            z
+        })
+        .collect();
+
+    // Rooms cut along the lines; spaces only the lines close come from finding again with them.
+    let mut shapes: Vec<Vec<Contour>> = Vec::new();
+    // Which shapes are (what is left of) the engineer's outlines.
+    let mut outlined: Vec<bool> = Vec::new();
+    for room in &base.rooms {
+        let outline: Vec<Contour> = room.outline.iter().map(to_local).collect();
+        if splits.is_empty() {
+            shapes.push(outline);
+        } else {
+            shapes.extend(outline.slice_by(&splits, FillRule::EvenOdd));
+        }
+    }
+    // Untagged spaces, out to the lines' centres as rooms are.
+    let half = s.gap_m / s.unit_m / 2.0;
+    let to_centres = |c: &Vec<[f64; 2]>| -> Vec<Vec<Contour>> {
+        let region: Contour = c.iter().rev().map(local).collect();
+        vec![region].outline(&OutlineStyle::new(half).line_join(LineJoin::Miter(0.1)))
+    };
+    let mut spaces: Vec<Vec<Contour>> = base.untagged.iter().flat_map(|u| to_centres(&u.outline)).collect();
+    if !splits.is_empty() {
+        let closed = detect(plan, &plan.splits, s);
+        for r in closed.rooms.iter().filter(|r| r.labels.iter().all(|l| base.open_tags.contains(l))) {
+            shapes.push(r.outline.iter().map(to_local).collect());
+        }
+        outlined.resize(shapes.len(), false);
+        // A space already known holds any point of this one's outline: rooms
+        // and spaces here reach out to the lines' centres, half a line past it.
+        let known = |p: [f64; 2]| shapes.iter().chain(&spaces).any(|sh| contains(&sh[0], p));
+        let new: Vec<Vec<Contour>> = closed
+            .untagged
+            .iter()
+            .filter(|u| !known(local(&u.outline[0])))
+            .flat_map(|u| to_centres(&u.outline))
+            .collect();
+        spaces.extend(new);
+    }
+
+    // Each outline is one space, taken out of whatever it overlaps.
+    outlined.resize(shapes.len(), false);
+    for z in &zones {
+        let cut = |sh: &Vec<Contour>| sh.overlay(z, OverlayRule::Difference, FillRule::EvenOdd);
+        let (mut next, mut flags) = (Vec::new(), Vec::new());
+        for (sh, &o) in shapes.iter().zip(&outlined) {
+            for piece in cut(sh) {
+                next.push(piece);
+                flags.push(o);
+            }
+        }
+        (shapes, outlined) = (next, flags);
+        spaces = spaces.iter().flat_map(cut).collect();
+        shapes.push(vec![z.clone()]);
+        outlined.push(true);
+    }
+
+    // Tags and measures.
+    let tol = 2.0 * s.gap_m / s.unit_m;
+    // Walls, doors included: no door is taken off a wall, as the office measures.
+    let lines: Vec<[[f64; 2]; 2]> =
+        plan.lines.iter().chain(&base.closures).map(|[a, b]| [local(a), local(b)]).collect();
+    let splits: Vec<[[f64; 2]; 2]> = plan.splits.iter().map(|[a, b]| [local(a), local(b)]).collect();
+    let edges: Vec<[[f64; 2]; 2]> =
+        zones.iter().flat_map(|z| (0..z.len()).map(move |i| [z[i], z[(i + 1) % z.len()]])).collect();
+    let m2 = s.unit_m * s.unit_m;
+    let mut found = Found { closures: base.closures, ..Found::default() };
+    for (sh, outlined) in shapes.into_iter().zip(outlined) {
+        let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
+        let tags: Vec<usize> = (0..plan.labels.len()).filter(|&i| within(&sh, local(&plan.labels[i].at))).collect();
+        let perimeter: f64 = sh.iter().map(|c| perimeter(c)).sum();
+        if tags.is_empty() {
+            spaces.push(sh);
+            continue;
+        }
+        let (number, name) = names(plan, &tags);
+        let not_walls = not_walls(&sh, &splits, &edges, &lines, tol);
+        // Inside an outline, each wall line drawn is a wall face: a WC block's
+        // partitions. Not the lines across openings: inside an outline drawn
+        // along a wall, those are its other face's doors and arches.
+        let inner: f64 =
+            if outlined { lines[..plan.lines.len()].iter().map(|l| length_inside(*l, &sh, tol)).sum() } else { 0.0 };
+        found.rooms.push(Room {
+            number,
+            name,
+            outline: sh.iter().map(|c| c.iter().map(world).collect()).collect(),
+            area_m2: area * m2,
+            perimeter_m: perimeter * s.unit_m,
+            wall_m: (perimeter - not_walls + inner) * s.unit_m,
+            labels: tags,
+        });
+    }
+    for sh in spaces {
+        let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
+        let p: f64 = sh.iter().map(|c| perimeter(c)).sum();
+        if area * m2 >= 1.0 && 2.0 * area / p * s.unit_m >= 0.5 {
+            found.untagged.push(Space { outline: sh[0].iter().map(world).collect(), area_m2: area * m2 });
+        }
+    }
+    found.open_tags = (0..plan.labels.len()).filter(|i| !found.rooms.iter().any(|r| r.labels.contains(i))).collect();
+    found.rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
+    found.untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
+    found
+}
+
+/// How much of `line` runs inside `shape`, more than `tol` from its edges.
+fn length_inside(line: [[f64; 2]; 2], shape: &[Contour], tol: f64) -> f64 {
+    let [a, b] = line;
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let mut ts = vec![0.0, 1.0];
+    for c in shape {
+        for i in 0..c.len() {
+            let (p, q) = (c[i], c[(i + 1) % c.len()]);
+            let e = [q[0] - p[0], q[1] - p[1]];
+            let den = d[0] * e[1] - d[1] * e[0];
+            if den.abs() < 1e-12 {
+                continue;
+            }
+            let w = [p[0] - a[0], p[1] - a[1]];
+            let (t, u) = ((w[0] * e[1] - w[1] * e[0]) / den, (w[0] * d[1] - w[1] * d[0]) / den);
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                ts.push(t);
+            }
+        }
+    }
+    ts.sort_by(f64::total_cmp);
+    let at = |t: f64| [a[0] + d[0] * t, a[1] + d[1] * t];
+    let near_edge = |p: [f64; 2]| {
+        shape.iter().any(|c| (0..c.len()).any(|i| segment_distance(p, c[i], c[(i + 1) % c.len()]) <= tol))
+    };
+    ts.windows(2)
+        .filter(|w| {
+            let mid = at((w[0] + w[1]) / 2.0);
+            w[1] > w[0] && within(shape, mid) && !near_edge(mid)
+        })
+        .map(|w| (w[1] - w[0]) * dist(a, b))
+        .sum()
+}
+
+fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    let t = if len2 == 0.0 { 0.0 } else { (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0) };
+    dist(p, [a[0] + d[0] * t, a[1] + d[1] * t])
+}
+
+/// `p` is inside `shape`: in its outside contour and in none of its holes.
+fn within(shape: &[Contour], p: [f64; 2]) -> bool {
+    contains(&shape[0], p) && !shape[1..].iter().any(|h| contains(h, p))
 }
 
 /// A hole big enough to be a space: at least 1 m² and 0.5 m across, not a
@@ -306,6 +498,16 @@ pub fn is_room_number(text: &str) -> bool {
         && (letters > 0 || rest.len() == t.len())
 }
 
+/// Metres per unit of a DWG `INSUNITS` code, for the units rooms come in.
+pub fn insunits_m(code: i16) -> Option<f64> {
+    match code {
+        4 => Some(0.001),
+        5 => Some(0.01),
+        6 => Some(1.0),
+        _ => None,
+    }
+}
+
 /// The drawing unit that makes the rooms look like rooms, from metres,
 /// centimetres and millimetres. Room tags are written about 0.3 m tall on
 /// the floor, so their height suggests a unit; it is taken when the rooms it
@@ -353,6 +555,99 @@ pub fn guess_unit(plan: &Plan) -> Option<(f64, Found)> {
     best
 }
 
+/// How much of `contours` is not wall, within `tol`: where it runs along
+/// `splits`, or along `edges` with no line of `walls` there too.
+fn not_walls(
+    contours: &[Contour],
+    splits: &[[[f64; 2]; 2]],
+    edges: &[[[f64; 2]; 2]],
+    walls: &[[[f64; 2]; 2]],
+    tol: f64,
+) -> f64 {
+    let mut total = 0.0;
+    for c in contours {
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            let len = dist(a, b);
+            if len <= tol {
+                continue;
+            }
+            let on = |segs: &mut dyn Iterator<Item = &[[f64; 2]; 2]>| {
+                let mut spans: Vec<[f64; 2]> = segs.filter_map(|s| covered(a, b, s, tol)).collect();
+                merge(&mut spans);
+                spans
+            };
+            let (mut open, edge_spans) = (on(&mut splits.iter()), on(&mut edges.iter()));
+            if edge_spans.is_empty() {
+                total += len * measure(&open);
+                continue;
+            }
+            let (lo, hi) = ([a[0].min(b[0]) - tol, a[1].min(b[1]) - tol], [a[0].max(b[0]) + tol, a[1].max(b[1]) + tol]);
+            let near = |w: &&[[f64; 2]; 2]| {
+                w[0][0].max(w[1][0]) >= lo[0]
+                    && w[0][0].min(w[1][0]) <= hi[0]
+                    && w[0][1].max(w[1][1]) >= lo[1]
+                    && w[0][1].min(w[1][1]) <= hi[1]
+            };
+            let wall_spans = on(&mut walls.iter().filter(near));
+            open.extend(subtract(&edge_spans, &wall_spans));
+            merge(&mut open);
+            total += len * measure(&open);
+        }
+    }
+    total
+}
+
+/// The part of edge `a`–`b` (as 0..1 along it) that segment `s` runs along, within `tol`.
+fn covered(a: [f64; 2], b: [f64; 2], s: &[[f64; 2]; 2], tol: f64) -> Option<[f64; 2]> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    let len = len2.sqrt();
+    let off = |p: [f64; 2]| ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() / len;
+    if off(s[0]) > tol || off(s[1]) > tol {
+        return None;
+    }
+    let t = |p: [f64; 2]| ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2;
+    let (t0, t1) = (t(s[0]).min(t(s[1])).max(0.0), t(s[0]).max(t(s[1])).min(1.0));
+    (t1 > t0).then_some([t0, t1])
+}
+
+fn merge(spans: &mut Vec<[f64; 2]>) {
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for s in spans.drain(..) {
+        match out.last_mut() {
+            Some(last) if s[0] <= last[1] => last[1] = last[1].max(s[1]),
+            _ => out.push(s),
+        }
+    }
+    *spans = out;
+}
+
+fn measure(spans: &[[f64; 2]]) -> f64 {
+    spans.iter().map(|s| s[1] - s[0]).sum()
+}
+
+/// The parts of merged spans `a` outside merged spans `b` (both sorted).
+fn subtract(a: &[[f64; 2]], b: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for &[mut lo, hi] in a {
+        for y in b {
+            if y[1] <= lo || y[0] >= hi {
+                continue;
+            }
+            if y[0] > lo {
+                out.push([lo, y[0]]);
+            }
+            lo = y[1];
+        }
+        if hi > lo {
+            out.push([lo, hi]);
+        }
+    }
+    out
+}
+
 pub(crate) fn signed_area(c: &[[f64; 2]]) -> f64 {
     let mut a = 0.0;
     for i in 0..c.len() {
@@ -388,6 +683,14 @@ pub fn contains(c: &[[f64; 2]], p: [f64; 2]) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn spans_take_away_what_they_share() {
+        assert_eq!(subtract(&[[0.0, 1.0]], &[[0.2, 0.3], [0.5, 0.6]]), [[0.0, 0.2], [0.3, 0.5], [0.6, 1.0]]);
+        assert_eq!(subtract(&[[0.0, 0.4], [0.5, 1.0]], &[[0.3, 0.6]]), [[0.0, 0.3], [0.6, 1.0]]);
+        assert_eq!(subtract(&[[0.2, 0.4]], &[[0.0, 1.0]]), Vec::<[f64; 2]>::new());
+        assert_eq!(subtract(&[[0.2, 0.4]], &[[0.5, 1.0]]), [[0.2, 0.4]]);
+    }
+
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[[f64; 2]; 2]> {
         vec![[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]]
     }
@@ -398,7 +701,7 @@ mod tests {
 
     #[test]
     fn a_closed_room_measures_to_its_lines() {
-        let plan = Plan { lines: rect(0.0, 0.0, 10.0, 4.0), labels: vec![label("G-1", 5.0, 2.0)] };
+        let plan = Plan { lines: rect(0.0, 0.0, 10.0, 4.0), labels: vec![label("G-1", 5.0, 2.0)], ..Plan::default() };
         let found = find(&plan, &Settings::new(1.0));
         assert_eq!(found.rooms.len(), 1);
         let room = &found.rooms[0];
@@ -411,7 +714,11 @@ mod tests {
     #[test]
     fn units_scale_the_area() {
         // The same room drawn in millimetres.
-        let mut plan = Plan { lines: rect(0.0, 0.0, 10_000.0, 4_000.0), labels: vec![label("G-1", 5_000.0, 2_000.0)] };
+        let mut plan = Plan {
+            lines: rect(0.0, 0.0, 10_000.0, 4_000.0),
+            labels: vec![label("G-1", 5_000.0, 2_000.0)],
+            ..Plan::default()
+        };
         let found = find(&plan, &Settings::new(0.001));
         assert!((found.rooms[0].area_m2 - 40.0).abs() < 0.01, "{}", found.rooms[0].area_m2);
         // Its tag is 0.3 units tall, which suggests metres: a 40 million m²
@@ -424,7 +731,11 @@ mod tests {
     #[test]
     fn the_tag_height_settles_a_unit_that_fits_either_way() {
         // 2,000 units square: 400 m² in centimetres, 4 m² in millimetres.
-        let mut plan = Plan { lines: rect(0.0, 0.0, 2_000.0, 2_000.0), labels: vec![label("G-1", 1_000.0, 1_000.0)] };
+        let mut plan = Plan {
+            lines: rect(0.0, 0.0, 2_000.0, 2_000.0),
+            labels: vec![label("G-1", 1_000.0, 1_000.0)],
+            ..Plan::default()
+        };
         plan.labels[0].height = 30.0;
         assert_eq!(guess_unit(&plan).map(|g| g.0), Some(0.01));
         plan.labels[0].height = 300.0;
@@ -436,13 +747,13 @@ mod tests {
         // The last wall stops 2 mm short.
         let mut lines = rect(0.0, 0.0, 5.0, 5.0);
         lines[3] = [[0.0, 5.0], [0.0, 0.002]];
-        let plan = Plan { lines, labels: vec![label("A", 2.5, 2.5)] };
+        let plan = Plan { lines, labels: vec![label("A", 2.5, 2.5)], ..Plan::default() };
         assert_eq!(find(&plan, &Settings::new(1.0)).rooms.len(), 1);
     }
 
     #[test]
     fn a_tag_outside_every_space_is_reported() {
-        let plan = Plan { lines: rect(0.0, 0.0, 5.0, 5.0), labels: vec![label("G-2", 20.0, 2.0)] };
+        let plan = Plan { lines: rect(0.0, 0.0, 5.0, 5.0), labels: vec![label("G-2", 20.0, 2.0)], ..Plan::default() };
         let found = find(&plan, &Settings::new(1.0));
         assert!(found.rooms.is_empty());
         assert_eq!(found.open_tags, vec![0]);
@@ -454,7 +765,7 @@ mod tests {
         // doesn't count the store's floor twice.
         let mut lines = rect(0.0, 0.0, 20.0, 10.0);
         lines.extend(rect(2.0, 2.0, 5.0, 5.0));
-        let plan = Plan { lines, labels: vec![label("G-1", 10.0, 8.0), label("G-2", 3.5, 3.5)] };
+        let plan = Plan { lines, labels: vec![label("G-1", 10.0, 8.0), label("G-2", 3.5, 3.5)], ..Plan::default() };
         let found = find(&plan, &Settings::new(1.0));
         let store = found.rooms.iter().find(|r| r.number == "G-2").unwrap();
         let hall = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
@@ -470,7 +781,7 @@ mod tests {
         // and a free-standing 1.2 m column.
         lines.extend([[[0.0, 5.0], [18.0, 5.0]], [[18.0, 5.0], [18.0, 5.15]], [[18.0, 5.15], [0.0, 5.15]]]);
         lines.extend(rect(10.0, 2.0, 11.2, 3.2));
-        let plan = Plan { lines, labels: vec![label("G-1", 5.0, 8.0)] };
+        let plan = Plan { lines, labels: vec![label("G-1", 5.0, 8.0)], ..Plan::default() };
         let found = find(&plan, &Settings::new(1.0));
         assert_eq!(found.rooms.len(), 1);
         assert!((found.rooms[0].area_m2 - 200.0).abs() < 0.02, "{}", found.rooms[0].area_m2);
@@ -484,7 +795,7 @@ mod tests {
         // hall's notch around it must not swallow it.
         let mut lines = rect(0.0, 0.0, 10.0, 10.0);
         lines.extend(rect(5.0, 0.0, 5.4, 3.0));
-        let plan = Plan { lines, labels: vec![label("G-1", 2.0, 8.0), label("S-1", 5.2, 1.5)] };
+        let plan = Plan { lines, labels: vec![label("G-1", 2.0, 8.0), label("S-1", 5.2, 1.5)], ..Plan::default() };
         let found = find(&plan, &Settings::new(1.0));
         let hall = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
         assert!((hall.area_m2 - 98.8).abs() < 0.01, "{}", hall.area_m2);
@@ -504,7 +815,7 @@ mod tests {
             [[10.0, 5.0], [0.0, 5.0]],
             [[0.0, 5.0], [0.0, 0.0]],
         ];
-        let plan = Plan { lines, labels: vec![label("G-1", 5.0, 3.0)] };
+        let plan = Plan { lines, labels: vec![label("G-1", 5.0, 3.0)], ..Plan::default() };
         let room = &find(&plan, &Settings::new(1.0)).rooms[0];
         assert!((room.area_m2 - 52.0).abs() < 0.01, "{}", room.area_m2);
     }
@@ -519,6 +830,7 @@ mod tests {
                 label("G-3", 15.0, 3.0),
                 label("مكتب المدير", 15.0, 3.5),
             ],
+            ..Plan::default()
         };
         let room = &find(&plan, &Settings::new(1.0)).rooms[0];
         assert_eq!(room.number, "G-2 + G-3");
@@ -535,6 +847,7 @@ mod tests {
                 label("قاعة الاجتماعات", 7.0, 6.0),
                 label("-", 5.0, 6.0),
             ],
+            ..Plan::default()
         };
         let room = &find(&plan, &Settings::new(1.0)).rooms[0];
         assert_eq!(room.number, "G-2");
@@ -546,7 +859,7 @@ mod tests {
         let mut lines = rect(0.0, 0.0, 4.0, 4.0);
         // A 5 cm cavity inside a wall.
         lines.extend(rect(10.0, 0.0, 10.05, 4.0));
-        let found = find(&Plan { lines, labels: vec![] }, &Settings::new(1.0));
+        let found = find(&Plan { lines, labels: vec![], ..Plan::default() }, &Settings::new(1.0));
         assert!(found.rooms.is_empty());
         assert_eq!(found.untagged.len(), 1);
         assert!((found.untagged[0].area_m2 - 16.0).abs() < 0.01);

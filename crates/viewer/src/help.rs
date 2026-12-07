@@ -19,8 +19,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, ClipboardItem, Context, IntoElement, KeyContext,
-    Keystroke, OwnedMenuItem, ParentElement as _, Pixels, SharedString, Styled as _, Task, Window, div, px,
+    Action, App, AppContext as _, ClipboardItem, Context, IntoElement, KeyContext, Keystroke, OwnedMenuItem,
+    ParentElement as _, Pixels, SharedString, Styled as _, Task, Window, div, px,
 };
 
 use crate::actions::*;
@@ -242,13 +242,7 @@ pub(crate) fn open_shortcuts(window: &mut Window, cx: &mut App) {
             .margin_top(px(96.))
             .p_0()
             .title(div().px_4().pt_4().child("Keyboard shortcuts"))
-            .child(
-                div()
-                    .h(height)
-                    .px_1()
-                    .pb_1()
-                    .child(List::new(&list).search_placeholder("Search shortcuts")),
-            )
+            .child(div().h(height).px_1().pb_1().child(List::new(&list).search_placeholder("Search shortcuts")))
     });
 }
 
