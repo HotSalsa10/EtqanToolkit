@@ -37,11 +37,12 @@ fn main() {
             app_id: Some("etqan-toolkit".into()),
             ..TitleBar::window_options()
         };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title(APP_NAME);
-            cx.new(|cx| Workspace::new(menu_bar.clone(), window, cx))
+            cx.new(|cx| Workspace::new(menu_bar, window, cx))
         });
-        match opened {
+        // The window opens on the executor (gpui-kit 0.13).
+        cx.spawn(async move |cx| match opened.await {
             Ok((handle, workspace)) => {
                 // A drawing passed in wins; otherwise the last session comes back.
                 let _ = handle.update(cx, |_, window, cx| {
@@ -53,9 +54,10 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("{APP_NAME} could not open its window: {e:#}");
-                cx.quit();
+                cx.update(|cx| cx.quit());
             }
-        }
+        })
+        .detach();
         cx.activate(true);
     });
 }

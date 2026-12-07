@@ -129,6 +129,11 @@ pub struct Workspace {
     recent_seen: Vec<RecentDrawing>,
     columns: Entity<ResizableState>,
     rows: Entity<ResizableState>,
+    /// Whether each dock (left, bottom) was on screen at the last render.
+    docks_shown: (bool, bool),
+    /// Each dock's size (left width, bottom height) when last on screen; a
+    /// hidden dock keeps it for when it comes back.
+    dock_sizes: (Option<f32>, Option<f32>),
     /// The drawing being reopened at start-up, until it proves safe.
     restoring: Option<PathBuf>,
     /// Reopening this drawing at the last start-up closed the app, so it was
@@ -186,6 +191,8 @@ impl Workspace {
             recent_seen: Vec::new(),
             columns: cx.new(|_| ResizableState::default()),
             rows: cx.new(|_| ResizableState::default()),
+            docks_shown: (false, false),
+            dock_sizes: (None, None),
             restoring: None,
             skipped_restore: None,
             _restore_guard: Task::ready(()),
@@ -389,17 +396,11 @@ impl Workspace {
         layout.issues_open = self.issues_open;
         layout.left_tab = self.left_tab;
         layout.bottom_tab = self.bottom_tab;
-        // Sizes are known only for docks on screen; others keep their last size.
-        let width = |state: &Entity<ResizableState>, ix: usize| state.read(cx).sizes().get(ix).map(|s| f32::from(*s));
-        if self.layers_open
-            && let Some(w) = width(&self.columns, 0).filter(|w| *w > 1.0)
-        {
+        // Docks that were never on screen keep their last saved size.
+        if let Some(w) = self.dock_sizes.0 {
             layout.left_width = Some(w);
         }
-        if self.open.is_some()
-            && self.issues_open
-            && let Some(h) = width(&self.rows, 1).filter(|h| *h > 1.0)
-        {
+        if let Some(h) = self.dock_sizes.1 {
             layout.bottom_height = Some(h);
         }
         layout
@@ -739,6 +740,7 @@ impl Workspace {
         // Fresh split states take the panels' starting sizes again.
         self.columns = cx.new(|_| ResizableState::default());
         self.rows = cx.new(|_| ResizableState::default());
+        self.dock_sizes = (None, None);
         persist::update(cx, |s| s.layout = Layout::default());
         cx.notify();
     }
@@ -1460,18 +1462,50 @@ impl Workspace {
             px(saved.unwrap_or(default).clamp(range.0, range.1.min(room).max(range.0)))
         };
         let r = f32::from(rem);
-        let left = clamp(layout.left_width, 20.0 * r, (14.0 * r, 34.0 * r), f32::from(window_size.width) * 0.5);
-        let bottom = clamp(layout.bottom_height, 16.0 * r, (8.0 * r, 60.0 * r), f32::from(window_size.height) * 0.6);
+        let (left_range, bottom_range) = ((14.0 * r, 34.0 * r), (8.0 * r, 60.0 * r));
+        let shown = (self.layers_open, has_drawing && self.issues_open);
+        // Each dock's size as last laid out, while it was on screen. Below its
+        // smallest size it was not laid out yet.
+        let laid_out = |state: &Entity<ResizableState>, ix: usize, min: f32| {
+            state.read(cx).sizes().get(ix).map(|s| f32::from(*s)).filter(|s| *s >= min)
+        };
+        if self.docks_shown.0
+            && let Some(w) = laid_out(&self.columns, 0, left_range.0)
+        {
+            self.dock_sizes.0 = Some(w);
+        }
+        if self.docks_shown.1
+            && let Some(h) = laid_out(&self.rows, 1, bottom_range.0)
+        {
+            self.dock_sizes.1 = Some(h);
+        }
+        // A dock shown for the first time in a split comes up at its smallest
+        // size (gpui-kit 0.13). A fresh split lays it out at its own size.
+        if shown.0 && !self.docks_shown.0 {
+            self.columns = cx.new(|_| ResizableState::default());
+        }
+        if shown.1 && !self.docks_shown.1 {
+            self.rows = cx.new(|_| ResizableState::default());
+        }
+        self.docks_shown = shown;
+        let left =
+            clamp(self.dock_sizes.0.or(layout.left_width), 20.0 * r, left_range, f32::from(window_size.width) * 0.5);
+        let bottom = clamp(
+            self.dock_sizes.1.or(layout.bottom_height),
+            16.0 * r,
+            bottom_range,
+            f32::from(window_size.height) * 0.6,
+        );
         h_resizable("workspace-columns")
             .with_state(&self.columns)
             .child(
                 resizable_panel()
                     .size(left)
-                    .size_range(rem * 14.0..rem * 34.0)
+                    .size_range(px(left_range.0)..px(left_range.1))
                     // Docks keep their size; the canvas takes window changes.
                     .fixed()
                     // Present in every state so the layout never jumps (DESIGN §10).
-                    .visible(self.layers_open)
+                    .visible(shown.0)
                     .child({
                         let dock = self.render_left_dock(window, cx);
                         self.region(Region::LeftPanel, dock)
@@ -1488,9 +1522,9 @@ impl Workspace {
                         .child(
                             resizable_panel()
                                 .size(bottom)
-                                .size_range(rem * 8.0..rem * 60.0)
+                                .size_range(px(bottom_range.0)..px(bottom_range.1))
                                 .fixed()
-                                .visible(has_drawing && self.issues_open)
+                                .visible(shown.1)
                                 .child({
                                     let bottom = self.render_bottom(window, cx);
                                     self.region(Region::BottomPanel, bottom)

@@ -34,6 +34,17 @@ fn plan_path() -> PathBuf {
     std::env::temp_dir().join("etk-ui-test-moved-away").join("plan.dwg")
 }
 
+/// The output of a task the executor has already run to the end, such as
+/// opening a window after `run_until_parked` (as gpui-kit's own tests do).
+fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+    use std::future::Future as _;
+    let mut task = std::pin::pin!(task);
+    match task.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the task has not finished; run the executor first"),
+    }
+}
+
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
     open_with_menus(cx, Vec::new())
 }
@@ -49,6 +60,16 @@ fn open_in(
     menus: Vec<OwnedMenu>,
     window_size: gpui_kit::Size<gpui_kit::Pixels>,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
+    open_remembering(cx, menus, window_size, |_| {})
+}
+
+/// `open_in`, with the app remembering what `remember` sets.
+fn open_remembering(
+    cx: &mut TestAppContext,
+    menus: Vec<OwnedMenu>,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    remember: impl FnOnce(&mut persist::State),
+) -> (AnyWindowHandle, Entity<Workspace>) {
     // Tiles render on rayon's threads, so finished tiles wake the UI from
     // outside the test scheduler. The checks below do not depend on that timing.
     cx.executor().allow_parking();
@@ -56,18 +77,21 @@ fn open_in(
         gpui_kit::init(cx);
         // Remembered for this test only; nothing is read from or written to disk.
         persist::init_in_memory(cx);
+        persist::update(cx, remember);
         etk_viewer::init(cx);
         GlobalState::global_mut(cx).set_app_menus(menus);
     });
-    let (handle, workspace) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         let menu_bar = AppMenuBar::new(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), window_size))),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(menu_bar, window, cx)))
-            .expect("open test window")
     });
+    // The window opens on the executor (gpui-kit 0.13).
+    cx.run_until_parked();
+    let (handle, workspace) = ready(opening).expect("open test window");
     cx.update_window(handle, |_, window, cx| {
         workspace.update(cx, |ws, cx| ws.open_drawing(plan(), window, cx));
         window.render_frame(cx);
@@ -1838,4 +1862,84 @@ fn giving_types_handles_edges_names_and_other_tools(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| click_plan(window, &ws, [3_960.0, 1_500.0], cx)).unwrap();
     settle(cx, handle);
     assert_eq!(assigned(cx), 1, "{}", prompt(cx));
+}
+
+/// The left dock's width and the bottom dock's height: the space left of and
+/// under the drawing (above the 24 px status bar).
+fn docks(window: &mut Window) -> (f32, f32) {
+    let canvas = window.find("drawing-canvas").bounds();
+    (f32::from(canvas.origin.x), f32::from(window.viewport_size().height - canvas.bottom()) - 24.0)
+}
+
+#[gpui_kit::test]
+fn docks_come_back_at_their_own_size(cx: &mut TestAppContext) {
+    let (handle, _) = open(cx);
+    let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+        cx.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+        settle(cx, handle);
+    };
+    let docks = |cx: &mut TestAppContext| cx.update_window(handle, |_, window, _| docks(window)).unwrap();
+    // Layers open; the bottom dock waits for its first use.
+    assert_eq!(docks(cx), (320.0, 0.0));
+    // Shown for the first time, it has its own height (16 rem), not its smallest.
+    step(cx, &|window, cx| window.press("ctrl-j", cx));
+    assert_eq!(docks(cx), (320.0, 256.0));
+
+    // Dragged taller, it keeps that height through hiding and showing.
+    cx.update_window(handle, |_, window, cx| {
+        let handle = window
+            .find_all(("resizable-handle", 0usize))
+            .into_iter()
+            .map(|e| e.bounds())
+            .find(|b| b.size.width > b.size.height)
+            .expect("the bottom dock's handle");
+        let from = handle.center();
+        window.drag(from, from - gpui_kit::point(px(0.), px(64.)), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    let dragged = docks(cx);
+    assert!(dragged.0 == 320.0 && (dragged.1 - 320.0).abs() <= 1.0, "{dragged:?}");
+    step(cx, &|window, cx| window.press("ctrl-j", cx));
+    assert_eq!(docks(cx).1, 0.0);
+    step(cx, &|window, cx| window.press("ctrl-j", cx));
+    assert_eq!(docks(cx), dragged);
+
+    // So does the left dock.
+    cx.update_window(handle, |_, window, cx| {
+        let handle = window
+            .find_all(("resizable-handle", 0usize))
+            .into_iter()
+            .map(|e| e.bounds())
+            .find(|b| b.size.height > b.size.width)
+            .expect("the left dock's handle");
+        let from = handle.center();
+        window.drag(from, from + gpui_kit::point(px(64.), px(0.)), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    let dragged = docks(cx);
+    assert!((dragged.0 - 384.0).abs() <= 1.0, "{dragged:?}");
+    step(cx, &|window, cx| window.press("ctrl-shift-l", cx));
+    assert_eq!(docks(cx).0, 0.0);
+    step(cx, &|window, cx| window.press("ctrl-shift-l", cx));
+    assert_eq!(docks(cx), dragged);
+}
+
+#[gpui_kit::test]
+fn docks_hidden_at_start_open_at_their_remembered_size(cx: &mut TestAppContext) {
+    let (handle, _) = open_remembering(cx, Vec::new(), size(px(1000.), px(700.)), |s| {
+        s.layout.layers_open = false;
+        s.layout.left_width = Some(400.0);
+        s.layout.issues_open = true;
+        s.layout.bottom_height = Some(300.0);
+    });
+    let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+        cx.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+        settle(cx, handle);
+    };
+    let docks = |cx: &mut TestAppContext| cx.update_window(handle, |_, window, _| docks(window)).unwrap();
+    assert_eq!(docks(cx), (0.0, 300.0));
+    step(cx, &|window, cx| window.press("ctrl-shift-l", cx));
+    assert_eq!(docks(cx), (400.0, 300.0));
 }

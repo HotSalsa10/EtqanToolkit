@@ -12,7 +12,7 @@ etk-drawing = { path = "crates/drawing" }
 etk-viewport = { path = "crates/viewport" }
 etk-viewer = { path = "crates/viewer" }
 etk-rooms = { path = "crates/rooms" }
-gpui-kit = "0.12"
+gpui-kit = "0.13"
 futures = "0.3"
 # Same major version as GPUI uses; tiles are handed to GPUI as image frames.
 image = { version = "0.25", default-features = false }

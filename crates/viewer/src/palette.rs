@@ -135,7 +135,8 @@ pub(crate) fn open(context: FocusHandle, window: &mut Window, cx: &mut App) {
             .enumerate()
             // Handlers on the focus path, or app-wide ones (Exit, Theme).
             .filter(|(_, e)| {
-                window.is_action_available_in(e.action.as_ref(), &context) || cx.is_action_available(e.action.as_ref())
+                window.is_action_available_in(e.action.as_ref(), &context, cx)
+                    || cx.is_action_available(e.action.as_ref())
             })
             .filter_map(|(order, e)| {
                 let name = e.action.name();
