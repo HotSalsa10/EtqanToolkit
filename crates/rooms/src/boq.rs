@@ -125,18 +125,85 @@ impl Setup {
         self.types.iter().find(|t| &t.name == name)
     }
 
+    /// The setup in a room setup file, whatever drawing it was made on.
     pub fn read(path: &std::path::Path) -> anyhow::Result<Setup> {
-        Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+        Ok(Saved::read(path)?.setup)
     }
 
     pub fn write(&self, path: &std::path::Path) -> anyhow::Result<()> {
-        std::fs::write(path, serde_json::to_string_pretty(self)?)?;
-        Ok(())
+        Saved { setup: self.clone(), drawing: None }.write(path)
+    }
+
+    /// Add `types` to this setup's. One with a name already here gives that
+    /// type its finishes, so the rooms that have it keep it; the others are
+    /// added after the types here, which keep their colours.
+    pub fn take_types(&mut self, types: &[RoomType]) {
+        for t in types {
+            match self.types.iter_mut().find(|mine| mine.name == t.name) {
+                Some(mine) => mine.finishes = t.finishes.clone(),
+                None => self.types.push(t.clone()),
+            }
+        }
     }
 
     /// Whether there is anything to add to a plan.
     pub fn changes_plan(&self) -> bool {
         !self.boundaries.is_empty() || !self.tags.is_empty()
+    }
+}
+
+/// A room setup file (DESIGN §5.2c): the setup, and the drawing it was
+/// made on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub setup: Setup,
+    /// The drawing's file name ("D01.dwg"). Files made outside the app may
+    /// not say.
+    pub drawing: Option<String>,
+}
+
+/// How a [`Saved`] setup is written: the setup's own fields, with the
+/// drawing's name first.
+#[derive(Serialize, Deserialize)]
+struct SavedFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drawing: Option<String>,
+    #[serde(flatten)]
+    setup: Setup,
+}
+
+impl Saved {
+    pub fn read(path: &std::path::Path) -> anyhow::Result<Saved> {
+        Saved::from_json(&std::fs::read_to_string(path)?)
+    }
+
+    /// A room setup from its JSON. Anything else, even other JSON that
+    /// would read as an empty setup, isn't one.
+    pub fn from_json(json: &str) -> anyhow::Result<Saved> {
+        let not_one = || anyhow::anyhow!("it isn't a room setup");
+        let value: serde_json::Value = serde_json::from_str(json).map_err(|_| not_one())?;
+        if !value.get("types").is_some_and(serde_json::Value::is_array) {
+            return Err(not_one());
+        }
+        let file: SavedFile = serde_json::from_value(value).map_err(|_| not_one())?;
+        Ok(Saved { setup: file.setup, drawing: file.drawing })
+    }
+
+    pub fn to_json(&self) -> anyhow::Result<String> {
+        Ok(serde_json::to_string_pretty(&SavedFile { drawing: self.drawing.clone(), setup: self.setup.clone() })?)
+    }
+
+    /// Write the whole file or nothing: a temporary file beside it, then a
+    /// rename over it.
+    pub fn write(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        let json = self.to_json()?;
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let temp = path.with_file_name(format!(".{name}.tmp"));
+        let written = std::fs::write(&temp, json).and_then(|()| std::fs::rename(&temp, path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        Ok(written?)
     }
 }
 
@@ -581,6 +648,54 @@ mod tests {
         assert!(json.contains(r#""measure":{"walls":{"height_m":4.0}}"#), "{json}");
         assert_eq!(serde_json::from_str::<Setup>(&json).unwrap(), setup);
         assert_eq!(serde_json::from_str::<Setup>("{}").unwrap(), Setup::default());
+    }
+
+    #[test]
+    fn setup_files_keep_their_drawing() {
+        let mut setup = Setup { types: types(), ..Setup::default() };
+        setup.assign.insert("G-1".into(), "Hall".into());
+        let saved = Saved { setup, drawing: Some("D01.dwg".into()) };
+        let json = saved.to_json().unwrap();
+        assert!(json.starts_with("{\n  \"drawing\": \"D01.dwg\","), "{json}");
+        assert_eq!(Saved::from_json(&json).unwrap(), saved);
+        // The CLI reads the same file, and files without a drawing open too.
+        let bare = serde_json::to_string(&saved.setup).unwrap();
+        assert_eq!(Saved::from_json(&bare).unwrap(), Saved { setup: saved.setup.clone(), drawing: None });
+
+        let dir = std::env::temp_dir().join(format!("etk-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("D01 room setup.json");
+        std::fs::write(&path, "old").unwrap();
+        saved.write(&path).unwrap();
+        assert_eq!(Setup::read(&path).unwrap(), saved.setup);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["D01 room setup.json"], "no temporary file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn other_files_are_not_room_setups() {
+        // Any JSON object would read as an empty setup and wipe the
+        // drawing's; only a file with room types is one.
+        for json in ["", "not json", "{}", "[]", r#"{"name":"x"}"#, r#"{"types":3}"#, r#"{"types":[{"x":1}]}"#] {
+            let e = Saved::from_json(json).unwrap_err();
+            assert_eq!(e.to_string(), "it isn't a room setup", "{json}");
+        }
+        assert_eq!(Saved::from_json(r#"{"types":[]}"#).unwrap(), Saved::default());
+    }
+
+    #[test]
+    fn room_types_are_taken_by_name() {
+        let finish = |item: &str| Finish { item: item.into(), measure: Measure::Floor };
+        let kind = |name: &str, item: &str| RoomType { name: name.into(), finishes: vec![finish(item)] };
+        let mut setup = Setup { types: vec![kind("Hall", "4-1 Carpet"), kind("Store", "4-2 Tiles")], ..Setup::default() };
+        setup.assign.insert("G-1".into(), "Hall".into());
+        setup.take_types(&[kind("WC", "3-2 Wet ceilings"), kind("Hall", "4-1 Terrazzo")]);
+        let names: Vec<_> = setup.types.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Hall", "Store", "WC"], "types here keep their places, and so their colours");
+        assert_eq!(setup.types[0].finishes, [finish("4-1 Terrazzo")]);
+        assert_eq!(setup.types[1].finishes, [finish("4-2 Tiles")]);
+        assert_eq!(setup.type_of("G-1").map(|t| t.name.as_str()), Some("Hall"));
     }
 
     #[test]

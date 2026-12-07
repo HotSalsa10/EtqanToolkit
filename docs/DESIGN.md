@@ -315,7 +315,7 @@ M2 (ADR-0006) turns the rooms of one floor into item quantities. **Primary task:
   - Spaces without a tag have a dotted outline, so the engineer sees what still needs a tag.
   - Boundaries are solid 2 px lines in the room outline colour, and placed tags are a small diamond.
 - **Arabic text in the interface** (room names, type names, items) is shown with a left-to-right mark first, so "4-1 بلاط" has its number on the left in the left-to-right tables, on Windows and Linux alike. Inputs show what was typed.
-- **Saving.** The setup is saved with the drawing's memory in the app as soon as it changes. Room detection isn't saved: after reopening, Ctrl+R measures again and the setup applies.
+- **Saving.** The setup is saved with the drawing's memory in the app as soon as it changes. Room detection isn't saved: after reopening, Ctrl+R measures again and the setup applies. To take it to another PC or a colleague, save it to a file (§5.2c).
 - **Export.** Once any room has a type, Export to Excel… writes the bill of quantities, as "<drawing> quantities.xlsx": items with totals that add up the rows below, the per-room breakdown with formulas, rooms with their types and wall lengths, and untagged spaces (ADR-0006). Without types it writes the rooms workbook as before.
 - **Not in M2:**
   - editing boundary points (delete and draw again instead);
@@ -324,6 +324,22 @@ M2 (ADR-0006) turns the rooms of one floor into item quantities. **Primary task:
   - assigning several rooms at once;
   - hatches past 9 types;
   - review states.
+
+### 5.2c M3: the room setup as a file
+
+M3 puts the app in an engineer's hands at the office. **Primary task:** take a drawing's room setup to another PC or a colleague, keep a copy, and reuse a drawing's room types on the next one. **Object:** the room setup file, the same JSON the CLI reads with `--setup` (ADR-0006), plus the name of the drawing it was made on.
+
+- **Rooms menu** adds "Open room setup…" and "Save room setup…" after Add room type, in their own group. No shortcuts: Ctrl+S is kept for saving the project (§6.5). [proposal; §9 "…"]
+- **Save room setup…** asks where, beside the drawing by default, as "<drawing> room setup.json", and writes the whole file or nothing (a temporary file, then a rename). It says "Saved <file>" with Show in folder. A drawing with nothing set up says "Nothing to save yet: <drawing> has no boundaries, room tags or room types." [§6.5 notifications; principle 5]
+- **Open room setup…** asks for the file. Its setup replaces the drawing's as one Ctrl+Z step, and the rooms are detected again where they last were. It says "Opened <file>. Ctrl+Z puts back the setup you had."
+- **A setup made on another drawing** opens a dialog first, because its boundaries and tags sit where they were on that drawing:
+  - title "Room setup from another drawing";
+  - text "<file> was made on <other drawing>. Its boundaries and room tags are placed for that drawing, and its rooms get their types by number.";
+  - buttons: Cancel, "Everything" (for a revised copy of the same plan), and "Room types only" (primary, Enter).
+
+  Room types only adds the file's types to this drawing's. A type with the same name takes the file's finishes, so rooms that already have it keep it; nothing else changes. [§6.5; proposal]
+- **Errors** say why: "Can't open <file>: it isn't a room setup." or "Can't open <file>: <reason>." The drawing's setup stays as it was. [§9]
+- **Not in M3:** a setup file that follows the drawing automatically; merging two engineers' boundaries.
 
 ### 5.3 Sizes, persistence, narrowing
 
@@ -467,6 +483,7 @@ M2 (ADR-0006) turns the rooms of one floor into item quantities. **Primary task:
 | boundary (M2) | a line the engineer draws on the plan: open, it divides spaces; closed, it is one space | zone, polygon, split |
 | finish, item (M2) | what a room type is finished with; the BOQ line it counts towards, number first | condition, assembly, part |
 | walls (M2) | the length wall finishes are measured on (ADR-0006) | perimeter (that is the room's outline) |
+| room setup (M3) | a drawing's boundaries, room tags, room types, and which room has which type | project, config, settings |
 
 Examples: "3 SHX fonts are missing, so 214 texts use a stand-in font; Arabic may show as Latin letters. Choose fonts folder…", not "Font error!". "Can't open plan.dwg: this DWG version isn't supported. In AutoCAD, save a copy in an older DWG format and open that.", not an error code. "Exported to BOQ-A102.xlsx" with Show in folder, not "Export completed successfully!".
 
@@ -489,7 +506,7 @@ Examples: "3 SHX fonts are missing, so 214 texts use a stand-in font; Arabic may
 - Contrast: text 4.5:1, large text 3:1; controls, focus rings, selection and room outlines 3:1 against neighbours. A CI test checks every token pair in §4.2. [WCAG 1.4.3, 1.4.11; Rerun]
 - Never colour alone: layer state = icon and tooltip; room type = label; review state = line style and text; diff = glyph and label; status = icon and text. [WCAG 1.4.1]
 - Focus: always visible after keyboard input; a 2 px accent ring with a 3:1 change, never clipped or hidden under sticky headers. The canvas shows a 2 px inset ring when it has keyboard focus, and so do the panel lists; a click focuses without the ring, as `:focus-visible` does. [WCAG 2.4.7, 2.4.11, 2.4.13; gpui-kit; proposal]
-- Keyboard: every task works without a mouse. F6/Shift+F6 cycle title bar (lands on File; Enter opens it), left dock, canvas, bottom dock, right dock, skipping hidden ones; from outside them F6 goes to the canvas. Esc that nothing closer uses returns focus to the canvas. Focus never goes nowhere: when what had it disappears (a dialog closes after being opened from a menu that has since closed), it goes to the canvas, or to the start screen when no drawing is open. Dialogs take focus on their first frame, because a menu puts focus back as it closes, after its command ran. Tab moves within a region; arrows within lists. No traps: F6 always leaves the canvas. Splitters take focus and resize with arrows (the non-drag alternative). Targets at least 24×24 px. [WCAG 2.1.1, 2.1.2, 2.5.7, 2.5.8; MS Win32]
+- Keyboard: every task works without a mouse. F6/Shift+F6 cycle title bar (lands on File; Enter opens it), left dock, canvas, bottom dock, right dock, skipping hidden ones; from outside them F6 goes to the canvas. Esc that nothing closer uses returns focus to the canvas. Focus never goes nowhere: when what had it disappears (a dialog closes after being opened from a menu that has since closed), it goes to the canvas, or to the start screen when no drawing is open. Dialogs take focus on their first frame, because a menu puts focus back as it closes, after its command ran. In a dialog, Enter does what the focused button does, and in a field what the primary button does: gpui-kit's dialog takes Enter as its OK before a focused button sees it, so each dialog's OK checks which button has focus. Tab moves within a region; arrows within lists. No traps: F6 always leaves the canvas. Splitters take focus and resize with arrows (the non-drag alternative). Targets at least 24×24 px. [WCAG 2.1.1, 2.1.2, 2.5.7, 2.5.8; MS Win32]
 - Text: honour Windows text scaling (100–225%) for chrome text, not drawing content; nothing clips at interface size 16. GPUI support to verify. [MS text scaling; WCAG 1.4.4]
 - High contrast: chrome switches to Windows system colour pairs with 2 px borders on menus and dialogs; rooms become outline and hatch. GPUI support to verify. Reduced motion from the OS is honoured (gpui-kit reads it); icon-only controls have accessible names (AccessKit; UIA coverage to verify). [MS contrast themes; gpui-kit; research inference]
 - DPI: Per-Monitor V2; on a DPI change, use the suggested rectangle and re-rasterise text, icons and tiles; line weights and pick tolerance scale with DPI. [MS high DPI; research inference]

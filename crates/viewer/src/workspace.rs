@@ -44,6 +44,7 @@ use crate::rooms::{
     AREA_W, ICON_W, NUMBER_W, Outcome, PERIMETER_W, Picked, RoomList, Rooms, Row, SetupChanged, TYPE_W, TagAt, Tool,
     WALLS_W, export_name, tnum, unit_label,
 };
+use crate::setup_file::{Take, ask_what_to_take, made_here, setup_name};
 use crate::sheets::SheetList;
 use crate::types::RoomTypes;
 
@@ -893,6 +894,152 @@ impl Workspace {
         .detach();
     }
 
+    /// Rooms > Save room setup…: choose where, beside the drawing by
+    /// default (DESIGN §5.2c).
+    fn save_room_setup(&mut self, _: &SaveRoomSetup, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if *open.rooms.read(cx).setup() == etk_rooms::boq::Setup::default() {
+            let note = format!(
+                "Nothing to save yet: {} has no boundaries, room tags or room types.",
+                file_name(&open.path)
+            );
+            window.push_notification(Notification::info(note).id::<SetupNote>(), cx);
+            return;
+        }
+        let (dir, name) = setup_name(&open.path);
+        let chosen = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(path))) = chosen.await {
+                let _ = this.update_in(cx, |ws, window, cx| ws.save_room_setup_to(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Write the drawing's room setup to `path`, with the drawing's name,
+    /// off the UI thread.
+    pub fn save_room_setup_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let saved = etk_rooms::boq::Saved {
+            setup: open.rooms.read(cx).setup().clone(),
+            drawing: Some(file_name(&open.path).to_string()),
+        };
+        let write = cx.background_spawn({
+            let path = path.clone();
+            async move { saved.write(&path) }
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let result = write.await;
+            let _ = cx.update(|window, cx| {
+                let name = file_name(&path);
+                let note = match result {
+                    Ok(()) => Notification::success(format!("Saved {name}")).id::<SetupNote>().action(move |_, _, _| {
+                        let path = path.clone();
+                        Button::new("show-setup-in-folder")
+                            .small()
+                            .label("Show in folder")
+                            .on_click(move |_, _, cx| cx.reveal_path(&path))
+                    }),
+                    Err(e) => {
+                        Notification::error(format!("Couldn't save {name}: {}.", e.root_cause())).id::<SetupNote>()
+                    }
+                };
+                window.push_notification(note, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Rooms > Open room setup…: choose the file.
+    fn open_room_setup(&mut self, _: &OpenRoomSetup, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open room setup".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(path) = paths.pop()
+            {
+                let _ = this.update_in(cx, |ws, window, cx| ws.open_room_setup_from(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Read the room setup at `path` off the UI thread, then use it on the
+    /// drawing that was open when it was asked for. One made on another
+    /// drawing asks what to take first.
+    pub fn open_room_setup_from(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let drawing = open.path.clone();
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { etk_rooms::boq::Saved::read(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                if ws.open.as_ref().is_none_or(|o| o.path != drawing) {
+                    return;
+                }
+                let name = file_name(&path);
+                let saved = match result {
+                    Ok(saved) => saved,
+                    Err(e) => {
+                        let note = format!("Can't open {name}: {}.", e.root_cause());
+                        window.push_notification(Notification::error(note).id::<SetupNote>(), cx);
+                        return;
+                    }
+                };
+                let here = file_name(&drawing);
+                match saved.drawing {
+                    Some(made_on) if !made_here(Some(&made_on), &here) => {
+                        let ws = cx.entity().downgrade();
+                        let setup = saved.setup;
+                        let take = move |take: Take, window: &mut Window, cx: &mut App| {
+                            let _ = ws.update(cx, |ws, cx| ws.use_room_setup(&name, setup.clone(), take, window, cx));
+                        };
+                        ask_what_to_take(file_name(&path), made_on, take, window, cx);
+                    }
+                    _ => ws.use_room_setup(&name, saved.setup, Take::Everything, window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Put `setup`, opened from the file `name`, on the open drawing as one
+    /// undo step: all of it, or its room types only.
+    fn use_room_setup(
+        &mut self,
+        name: &str,
+        setup: etk_rooms::boq::Setup,
+        take: Take,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        let changed = open.rooms.update(cx, |r, cx| {
+            let before = r.setup().clone();
+            r.change(None, cx, |s| match take {
+                Take::Everything => *s = setup,
+                Take::RoomTypes => s.take_types(&setup.types),
+            });
+            *r.setup() != before
+        });
+        let note = if changed {
+            format!("Opened {name}. Ctrl+Z puts back the setup you had.")
+        } else {
+            format!("Opened {name}. It is the same as the drawing's setup.")
+        };
+        window.push_notification(Notification::success(note).id::<SetupNote>(), cx);
+    }
+
     /// The rooms measured last, for tests: the unit and each room's number
     /// and area.
     pub fn measured_rooms(&self, cx: &App) -> Option<(f64, Vec<(String, f64)>)> {
@@ -1162,6 +1309,8 @@ impl Render for Workspace {
             })
             .when(self.open.is_some(), |this| {
                 this.on_action(cx.listener(|ws, _: &AddRoomType, window, cx| ws.add_room_type(window, cx)))
+                    .on_action(cx.listener(Self::open_room_setup))
+                    .on_action(cx.listener(Self::save_room_setup))
             })
             .when(self.open.is_some(), |this| {
                 this.on_action(cx.listener(|ws, _: &ZoomIn, _, cx| ws.with_canvas(cx, |c, cx| c.zoom_in(cx))))
@@ -2239,6 +2388,9 @@ impl Workspace {
             .child(right)
     }
 }
+
+/// One notification about room setup files at a time.
+struct SetupNote;
 
 /// Which undo history a step belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

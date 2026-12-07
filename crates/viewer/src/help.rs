@@ -254,7 +254,7 @@ fn version_info() -> String {
 /// Help > About Etqan Toolkit. Close has focus, so Enter or Esc closes it.
 pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
     let copied = Rc::new(Cell::new(false));
-    let close = cx.focus_handle();
+    let [close, copy_button] = [cx.focus_handle(), cx.focus_handle()];
     let first_frame = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         // On the first frame, as for the shortcut sheet.
@@ -270,10 +270,23 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
                 window.refresh();
             }
         };
+        // Enter on a button runs the dialog's OK before the button sees it:
+        // on Copy it copies, anywhere else it closes.
+        let ok = {
+            let (copy, copy_button) = (copy.clone(), copy_button.clone());
+            move |event: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                if copy_button.is_focused(window) {
+                    copy(event, window, cx);
+                    return false;
+                }
+                true
+            }
+        };
         dialog
             .w(px(400.))
             .close_button(false)
             .title(APP_NAME)
+            .on_ok(ok)
             .child(
                 v_flex()
                     .gap_1()
@@ -288,6 +301,7 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
                     .child(
                         Button::new("copy-version")
                             .label(if copied.get() { "Copied" } else { "Copy version info" })
+                            .track_focus(&copy_button)
                             .on_click(copy),
                     )
                     .child(

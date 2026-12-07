@@ -185,21 +185,7 @@ fn palette_runs_commands_by_their_autocad_names(cx: &mut TestAppContext) {
 /// Settle, render, and repeat until `done` (work on other threads, such as
 /// reading a file, finishes outside the test scheduler).
 fn wait_for(cx: &mut TestAppContext, handle: AnyWindowHandle, what: &str, done: impl Fn(&mut Window) -> bool) {
-    let start = Instant::now();
-    loop {
-        cx.run_until_parked();
-        let ok = cx
-            .update_window(handle, |_, window, cx| {
-                window.render_frame(cx);
-                done(window)
-            })
-            .unwrap();
-        if ok {
-            return;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(cx, handle, what, |window, _| done(window));
 }
 
 #[gpui_kit::test]
@@ -1382,4 +1368,272 @@ fn typing_after_another_change_is_a_step_of_its_own(cx: &mut TestAppContext) {
     assert_eq!((name(cx).as_str(), layer_on(cx)), ("Off", Some(true)), "then the layer");
     step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::Undo), cx));
     assert_eq!(name(cx), "Room type 1", "then the typing before it");
+}
+
+/// The rooms plan, with its rooms detected.
+fn open_rooms(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    (handle, ws)
+}
+
+/// A folder of its own for one test's files.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("etk-ui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[gpui_kit::test]
+fn room_setups_save_to_a_file_and_open_back(cx: &mut TestAppContext) {
+    let (handle, ws) = open_rooms(cx);
+    let types = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().types.len());
+    let notes = |cx: &mut TestAppContext| cx.update_window(handle, |_, window, cx| window.notifications(cx).len()).unwrap();
+
+    // Nothing set up: nothing to save, and no dialog asks where.
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::SaveRoomSetup), cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(notes(cx), 1, "it says there is nothing to save");
+
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx)).unwrap();
+    settle(cx, handle);
+    let path = scratch("save").join("rooms room setup.json");
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.save_room_setup_to(path.clone(), window, cx)))
+        .unwrap();
+    wait_for(cx, handle, "the file", |_| path.exists());
+    let saved = etk_rooms::boq::Saved::read(&path).unwrap();
+    assert_eq!(saved.drawing.as_deref(), Some("rooms.dwg"), "the file names its drawing");
+    assert_eq!(saved.setup.types.len(), 1);
+
+    // A second type, then the file again: one type, and Ctrl+Z puts the
+    // second back.
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(types(cx), 2);
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open_room_setup_from(path.clone(), window, cx)))
+        .unwrap();
+    wait_until(cx, handle, "the setup", |_, cx| ws.read(cx).room_setup(cx).unwrap().types.len() == 1);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx), "a setup made on this drawing opens without asking");
+        window.dispatch_action(Box::new(etk_viewer::Undo), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(types(cx), 2);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// `wait_for`, with the app at hand to read entities.
+fn wait_until(cx: &mut TestAppContext, handle: AnyWindowHandle, what: &str, done: impl Fn(&mut Window, &mut App) -> bool) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let ok = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window, cx)
+            })
+            .unwrap();
+        if ok {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui_kit::test]
+fn a_setup_from_another_drawing_asks_what_to_take(cx: &mut TestAppContext) {
+    use etk_rooms::boq::{Finish, Measure, RoomType, Saved, Setup};
+    let (handle, ws) = open_rooms(cx);
+    let setup = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap());
+    let finish = |item: &str| Finish { item: item.into(), measure: Measure::Floor };
+    let kind = |name: &str, item: &str| RoomType { name: name.into(), finishes: vec![finish(item)] };
+
+    // This drawing has a Store type, from a file made on it; the file made
+    // on D02 has its own Store finish, a WC type and a line across a room.
+    let dir = scratch("other");
+    let mine = Setup { types: vec![kind("Store", "4-2 Tiles")], ..Setup::default() };
+    let path = dir.join("rooms room setup.json");
+    Saved { setup: mine.clone(), drawing: Some("rooms.dwg".into()) }.write(&path).unwrap();
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open_room_setup_from(path, window, cx))).unwrap();
+    wait_until(cx, handle, "this drawing's setup", |_, cx| ws.read(cx).room_setup(cx).unwrap() == mine);
+    let mut other = Setup { types: vec![kind("WC", "3-2 Wet ceilings"), kind("Store", "4-1 Terrazzo")], ..Setup::default() };
+    other.boundaries.push(vec![[2_000.0, 0.0], [2_000.0, 3_000.0]]);
+    other.assign.insert("G-2".into(), "WC".into());
+    let path = dir.join("D02 room setup.json");
+    Saved { setup: other.clone(), drawing: Some("D02.dwg".into()) }.write(&path).unwrap();
+    let open_file = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.open_room_setup_from(path.clone(), window, cx))
+        })
+        .unwrap();
+        wait_until(cx, handle, "the question", |window, cx| window.has_active_dialog(cx));
+    };
+    let before = setup(cx);
+
+    // Esc: nothing changes.
+    open_file(cx);
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(setup(cx), before);
+
+    // Enter takes the room types only: Store gets the file's finish and
+    // keeps its place; WC is added; the line and the assignment stay behind.
+    open_file(cx);
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    settle(cx, handle);
+    let took = setup(cx);
+    assert_eq!(took.types, [kind("Store", "4-1 Terrazzo"), kind("WC", "3-2 Wet ceilings")]);
+    assert!(took.boundaries.is_empty() && took.assign.is_empty(), "{took:?}");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        window.dispatch_action(Box::new(etk_viewer::Undo), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(setup(cx), before, "one Ctrl+Z step");
+
+    // Everything, from the keyboard: the file's setup as it is.
+    open_file(cx);
+    cx.update_window(handle, |_, window, cx| window.press("shift-tab", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.try_find("setup-everything").and_then(|e| e.focused()), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(setup(cx), other);
+
+    // Cancel, from the keyboard: nothing changes, though the file's types
+    // differ from the drawing's again.
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::Undo), cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(setup(cx), before);
+    open_file(cx);
+    for _ in 0..2 {
+        cx.update_window(handle, |_, window, cx| window.press("shift-tab", cx)).unwrap();
+        settle(cx, handle);
+    }
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.try_find("setup-cancel").and_then(|e| e.focused()), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert_eq!(setup(cx), before);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[gpui_kit::test]
+fn files_that_are_not_room_setups_change_nothing(cx: &mut TestAppContext) {
+    let (handle, ws) = open_rooms(cx);
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx)).unwrap();
+    settle(cx, handle);
+    let before = cx.update(|cx| ws.read(cx).room_setup(cx).unwrap());
+    let dir = scratch("not-setups");
+    for (name, text) in [("settings.json", "{}"), ("notes.json", "not json")] {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.clear_notifications(cx);
+            ws.update(cx, |ws, cx| ws.open_room_setup_from(path, window, cx))
+        })
+        .unwrap();
+        wait_until(cx, handle, "the notice", |window, cx| window.notifications(cx).len() == 1);
+        assert_eq!(cx.update(|cx| ws.read(cx).room_setup(cx).unwrap()), before, "{name}");
+        cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui_kit::test]
+fn dialog_buttons_do_their_own_thing_on_enter(cx: &mut TestAppContext) {
+    let (handle, ws) = open_rooms(cx);
+    let tags = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().tags.len());
+    let tab_to = |cx: &mut TestAppContext, id: &'static str| {
+        for _ in 0..8 {
+            let there = cx.update_window(handle, |_, window, _| window.try_find(id).and_then(|e| e.focused())).unwrap();
+            if there == Some(true) {
+                return;
+            }
+            cx.update_window(handle, |_, window, cx| window.press("tab", cx)).unwrap();
+            settle(cx, handle);
+        }
+        panic!("Tab never reached {id}");
+    };
+    let ask_for_tag = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomTag), cx))
+            .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| click_plan(window, &ws, [5_000.0, 1_500.0], cx)).unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("G-2a", cx);
+        })
+        .unwrap();
+    };
+
+    // Cancel, focused: Enter adds nothing.
+    ask_for_tag(cx);
+    tab_to(cx, "tag-cancel");
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert_eq!(tags(cx), 0);
+
+    // Add tag, focused: Enter adds the tag.
+    ask_for_tag(cx);
+    tab_to(cx, "tag-add");
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert_eq!(tags(cx), 1);
+
+    // About: Enter on Copy version info copies and stays open.
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::ShowAbout), cx)).unwrap();
+    settle(cx, handle);
+    tab_to(cx, "copy-version");
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert_eq!(label_of(window, "copy-version"), "Copied");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_setup_read_for_one_drawing_never_lands_on_the_next(cx: &mut TestAppContext) {
+    use etk_rooms::boq::{RoomType, Saved, Setup};
+    let (handle, ws) = open_rooms(cx);
+    let path = scratch("switched").join("rooms room setup.json");
+    let setup = Setup { types: vec![RoomType { name: "Store".into(), finishes: Vec::new() }], ..Setup::default() };
+    Saved { setup, drawing: None }.write(&path).unwrap();
+    // The file is read off the UI thread; another drawing opens meanwhile.
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_room_setup_from(path.clone(), window, cx);
+            ws.open_drawing(plan(), window, cx);
+        })
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(ws.read(cx).room_setup(cx).unwrap(), Setup::default());
+        assert!(window.notifications(cx).is_empty());
+    })
+    .unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

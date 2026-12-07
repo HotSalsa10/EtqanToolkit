@@ -211,10 +211,16 @@ pub(crate) fn unit_label(unit_m: f64) -> &'static str {
 /// Where an export goes by default, beside the drawing: "<drawing>
 /// quantities.xlsx" for a bill of quantities, else "<drawing> rooms.xlsx".
 pub(crate) fn export_name(drawing: &Path, quantities: bool) -> (PathBuf, String) {
+    beside(drawing, if quantities { "quantities.xlsx" } else { "rooms.xlsx" })
+}
+
+/// A file about the drawing, by default in its folder as "<drawing>
+/// <what>"; in Documents when its folder is gone.
+pub(crate) fn beside(drawing: &Path, what: &str) -> (PathBuf, String) {
     let stem = drawing.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Drawing".into());
     let dir = drawing.parent().filter(|d| d.is_dir()).map(Path::to_path_buf);
     let dir = dir.or_else(dirs::document_dir).or_else(dirs::home_dir).unwrap_or_default();
-    (dir, format!("{stem} {}.xlsx", if quantities { "quantities" } else { "rooms" }))
+    (dir, format!("{stem} {what}"))
 }
 
 /// A click on the plan: the row of the room there, for the table to select
@@ -1010,16 +1016,17 @@ pub(crate) fn open_tag_dialog(rooms: Entity<Rooms>, at: [f64; 2], window: &mut W
     };
     let add = std::rc::Rc::new(add);
     for input in [&number, &name] {
-        let add = add.clone();
-        // Enter in either field adds the tag; typing shows whether it can.
+        // Typing shows whether the tag can be added. Enter in either field
+        // reaches the dialog's OK, below.
         window
-            .subscribe(input, cx, move |_, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => add(window, cx),
-                InputEvent::Change => window.refresh(),
-                _ => {}
+            .subscribe(input, cx, move |_, event: &InputEvent, window, _| {
+                if let InputEvent::Change = event {
+                    window.refresh();
+                }
             })
             .detach();
     }
+    let cancel = cx.focus_handle();
     let first_frame = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         // On the first frame, as for the shortcut sheet (help.rs).
@@ -1028,10 +1035,24 @@ pub(crate) fn open_tag_dialog(rooms: Entity<Rooms>, at: [f64; 2], window: &mut W
         }
         let ready = !number.read(cx).value().trim().is_empty();
         let muted = cx.theme().muted_foreground;
+        // Enter runs the dialog's OK, in a field or on a button (before the
+        // button sees it): on Cancel it closes, anywhere else it adds the
+        // tag, which closes too.
+        let ok = {
+            let (add, cancel) = (add.clone(), cancel.clone());
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                if cancel.is_focused(window) {
+                    return true;
+                }
+                add(window, cx);
+                false
+            }
+        };
         let add = add.clone();
         dialog
             .w(gpui_kit::px(400.))
             .title("Room tag")
+            .on_ok(ok)
             .child(
                 v_flex()
                     .gap_3()
@@ -1054,7 +1075,12 @@ pub(crate) fn open_tag_dialog(rooms: Entity<Rooms>, at: [f64; 2], window: &mut W
                     .w_full()
                     .justify_end()
                     .gap_2()
-                    .child(Button::new("tag-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(
+                        Button::new("tag-cancel")
+                            .label("Cancel")
+                            .track_focus(&cancel)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
                     .child(
                         Button::new("tag-add")
                             .primary()

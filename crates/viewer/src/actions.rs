@@ -82,6 +82,11 @@ actions!(
         AddRoomTag,
         /// Add a room type, with no finishes yet.
         AddRoomType,
+        /// Open a room setup file: the boundaries, room tags and room types
+        /// saved from a drawing.
+        OpenRoomSetup,
+        /// Save the drawing's room setup to a file, to back it up or share it.
+        SaveRoomSetup,
         /// End the boundary being drawn as an open line (Enter).
         FinishBoundary,
         /// Close the boundary being drawn into an outline.

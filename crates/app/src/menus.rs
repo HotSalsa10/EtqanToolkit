@@ -82,6 +82,9 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
             MenuItem::action("Add room tag", AddRoomTag),
             MenuItem::action("Add room type", AddRoomType),
             MenuItem::separator(),
+            MenuItem::action("Open room setup…", OpenRoomSetup),
+            MenuItem::action("Save room setup…", SaveRoomSetup),
+            MenuItem::separator(),
             MenuItem::action("Export rooms to Excel…", ExportRooms),
         ]),
         Menu::new("Help").items([

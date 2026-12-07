@@ -17,6 +17,7 @@ pub mod persist;
 mod quantities;
 mod recent;
 mod rooms;
+mod setup_file;
 mod sheets;
 mod tiles;
 mod types;
