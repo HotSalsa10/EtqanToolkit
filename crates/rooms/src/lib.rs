@@ -453,15 +453,29 @@ fn is_space(h: &Hole, half: f64, unit_m: f64) -> bool {
 /// one space, each name line goes with the nearest number.
 fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
     let label = |i: usize| &plan.labels[i];
-    let mut ids = ids.to_vec();
-    ids.sort_by(|&a, &b| {
-        let (a, b) = (label(a), label(b));
-        if (a.at[1] - b.at[1]).abs() <= 0.5 * a.height.max(b.height) {
-            b.at[0].total_cmp(&a.at[0])
-        } else {
-            b.at[1].total_cmp(&a.at[1])
+    // Reading order: rows from the top, each read right to left. A line joins
+    // the row whose top line it is level with (no further apart than half the
+    // taller). Rows are formed first: "level with" doesn't chain, so as a sort
+    // comparison it isn't an order, and sorting more than 20 lines with it
+    // panics.
+    let mut by_height = ids.to_vec();
+    by_height.sort_by(|&a, &b| label(b).at[1].total_cmp(&label(a).at[1]));
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for i in by_height {
+        let level =
+            |top: usize| (label(top).at[1] - label(i).at[1]).abs() <= 0.5 * label(top).height.max(label(i).height);
+        match rows.last_mut() {
+            Some(row) if level(row[0]) => row.push(i),
+            _ => rows.push(vec![i]),
         }
-    });
+    }
+    let ids: Vec<usize> = rows
+        .into_iter()
+        .flat_map(|mut row| {
+            row.sort_by(|&a, &b| label(b).at[0].total_cmp(&label(a).at[0]));
+            row
+        })
+        .collect();
     // "G-2" is the number; a bare "40" beside it is part of the name (a
     // capacity), and is the number only when nothing else is.
     let lettered = |i: usize| {
@@ -800,6 +814,35 @@ mod tests {
         // D07's main plan: 118,060 lines on 308 × 398 units.
         assert!(!too_dense(118_060, [308.0, 398.0], 1.0));
         assert!(too_dense(118_060, [308.0, 398.0], 0.01));
+    }
+
+    #[test]
+    fn many_lines_in_one_space_are_read_without_a_panic() {
+        // 50 spaces of 30 lines of mixed heights at nearby rows, as when texts
+        // stand in for tags: "level with" doesn't chain, and sorting by it
+        // panicked on about 4 spaces in 10.
+        let mut seed: u64 = 7;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 1000) as f64 / 1000.0
+        };
+        for _ in 0..50 {
+            let labels: Vec<Label> = (0..30)
+                .map(|_| Label { text: "word".into(), at: [1.0 + 8.0 * rnd(), 1.0 + 3.0 * rnd()], height: 0.2 + rnd() })
+                .collect();
+            let plan = Plan { lines: rect(0.0, 0.0, 10.0, 10.0), labels, ..Plan::default() };
+            let (_, name) = names(&plan, &(0..30).collect::<Vec<_>>());
+            assert_eq!(name.split(' ').count(), 30);
+        }
+        // Rows still read top down, each right to left.
+        let tags = |l: &[(&str, f64, f64)]| Plan {
+            labels: l.iter().map(|&(t, x, y)| Label { text: t.into(), at: [x, y], height: 0.3 }).collect(),
+            ..Plan::default()
+        };
+        let p = tags(&[("c", 1.0, 1.0), ("b", 1.0, 2.0), ("a", 3.0, 2.1), ("d", 0.5, 0.95)]);
+        assert_eq!(names(&p, &[0, 1, 2, 3]).1, "a b c d");
     }
 
     #[test]
