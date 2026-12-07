@@ -1953,7 +1953,7 @@ impl Workspace {
         let (muted, warning, border) = (theme.muted_foreground, theme.warning, theme.border);
 
         // Header: count and total, unmeasured tags, unit, commands.
-        let mut summary = h_flex().flex_1().min_w_0().gap_3().text_sm();
+        let mut summary = h_flex().gap_3().text_sm();
         if let Some(m) = measured.filter(|m| !m.found.rooms.is_empty()) {
             let n = m.found.rooms.len();
             let text: SharedString =
@@ -1967,6 +1967,7 @@ impl Workspace {
             summary = summary.child(
                 h_flex()
                     .id("rooms-open-tags")
+                    .test_support()
                     .gap_1()
                     .child(Icon::new(Lucide::TriangleAlert).small().text_color(warning))
                     .child(format!("{} not measured", plural(k, "tag", "tags")))
@@ -2026,14 +2027,14 @@ impl Workspace {
                 })
                 .dropdown_menu(move |menu, _, _| type_items(menu, &weak, &number, &types, current.as_deref()))
         };
-        let header = h_flex()
-            .px_3()
-            .h_7()
-            .gap_2()
-            .border_b_1()
-            .border_color(border)
-            .child(summary)
-            .child(unit_button)
+        // The commands sit on the right; when the dock is too narrow for one
+        // line they move to the next, never over the count (DESIGN §5.3).
+        let commands = h_flex()
+            .ml_auto()
+            .flex_wrap()
+            .justify_end()
+            .gap_x_2()
+            .gap_y_0p5()
             .child(type_button)
             .child(
                 Button::new("rooms-draw-boundary")
@@ -2071,6 +2072,18 @@ impl Workspace {
                     .tooltip("Export rooms to Excel (Ctrl+Shift+E)")
                     .on_click(cx.listener(|ws, _, window, cx| ws.export_rooms(&ExportRooms, window, cx))),
             );
+        let header = h_flex()
+            .flex_wrap()
+            .px_3()
+            .py_0p5()
+            .min_h_7()
+            .gap_x_2()
+            .gap_y_0p5()
+            .border_b_1()
+            .border_color(border)
+            .child(summary)
+            .child(unit_button)
+            .child(commands);
 
         // Body: the table, or a status and the next step (DESIGN §9).
         let note = |title: String, next: &'static str| {

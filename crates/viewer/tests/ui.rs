@@ -1396,7 +1396,15 @@ fn typing_after_another_change_is_a_step_of_its_own(cx: &mut TestAppContext) {
 
 /// The rooms plan, with its rooms detected.
 fn open_rooms(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
-    let (handle, ws) = open(cx);
+    open_rooms_in(cx, size(px(1000.), px(700.)))
+}
+
+/// `open_rooms` in a window of this size.
+fn open_rooms_in(
+    cx: &mut TestAppContext,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+) -> (AnyWindowHandle, Entity<Workspace>) {
+    let (handle, ws) = open_in(cx, Vec::new(), window_size);
     cx.update_window(handle, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
         window.render_frame(cx);
@@ -1942,4 +1950,57 @@ fn docks_hidden_at_start_open_at_their_remembered_size(cx: &mut TestAppContext) 
     assert_eq!(docks(cx), (0.0, 300.0));
     step(cx, &|window, cx| window.press("ctrl-shift-l", cx));
     assert_eq!(docks(cx), (400.0, 300.0));
+}
+
+#[gpui_kit::test]
+fn the_rooms_header_fits_the_smallest_window(cx: &mut TestAppContext) {
+    // The app's smallest window: the header's buttons go to a second line
+    // rather than over the count, the unit or each other.
+    header_fits(open_rooms_in(cx, size(px(960.), px(600.))).0, cx);
+}
+
+#[gpui_kit::test]
+fn the_rooms_header_fits_beside_the_widest_left_dock(cx: &mut TestAppContext) {
+    // The left dock as wide as the smallest window lets it be (half of it)
+    // leaves the bottom dock 480 px.
+    let (handle, ws) =
+        open_remembering(cx, Vec::new(), size(px(960.), px(600.)), |s| s.layout.left_width = Some(544.0));
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    assert_eq!(cx.update_window(handle, |_, window, _| docks(window).0).unwrap(), 480.0);
+    header_fits(handle, cx);
+}
+
+/// No item in the Rooms header overlaps another or leaves the dock, and the
+/// table still shows a room under it.
+fn header_fits(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(handle, |_, window, _| {
+        let dock = window.find("drawing-canvas").bounds();
+        let ids = [
+            "rooms-summary",
+            "rooms-open-tags",
+            "rooms-unit",
+            "rooms-type",
+            "rooms-draw-boundary",
+            "rooms-add-tag",
+            "rooms-detect",
+            "rooms-export",
+        ];
+        let items: Vec<_> = ids.iter().map(|id| (*id, window.find(*id).bounds())).collect();
+        for (i, (a, ab)) in items.iter().enumerate() {
+            assert!(ab.left() >= dock.left() && ab.right() <= dock.right(), "{a} leaves the dock: {ab:?}");
+            for (b, bb) in &items[i + 1..] {
+                assert!(!ab.intersects(bb), "{a} {ab:?} overlaps {b} {bb:?}");
+            }
+        }
+        // The table still shows rooms under the header.
+        assert_eq!(label_of(window, ("room-row", 0usize)), "G-2: 18.00 m²");
+    })
+    .unwrap();
 }

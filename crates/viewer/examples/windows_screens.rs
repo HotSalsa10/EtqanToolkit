@@ -60,33 +60,35 @@ fn plan(path: &Path) {
 
 fn setup() -> Setup {
     let finish = |item: &str, measure| Finish { item: item.into(), measure };
-    let mut setup = Setup::default();
-    setup.types = vec![
-        RoomType {
-            name: "قاعات".into(),
-            finishes: vec![
-                finish("4-1 بلاط تيرازو", Measure::Floor),
-                finish("3-1 أسقف جبسية", Measure::Ceiling),
-                finish("1-1 لياسة", Measure::Walls { height_m: 4.1 }),
-            ],
-        },
-        RoomType {
-            name: "Office".into(),
-            finishes: vec![
-                finish("4-1 بلاط تيرازو", Measure::Floor),
-                finish("3-1 أسقف جبسية", Measure::Ceiling),
-                finish("6-1 Paint", Measure::Walls { height_m: 3.0 }),
-            ],
-        },
-        RoomType {
-            name: "دورات مياه".into(),
-            finishes: vec![
-                finish("4-2 بورسلين", Measure::Floor),
-                finish("3-2 أسقف مقاومة للرطوبة", Measure::Ceiling),
-                finish("5-2 تكسية جدران سيراميك", Measure::Walls { height_m: 2.4 }),
-            ],
-        },
-    ];
+    let mut setup = Setup {
+        types: vec![
+            RoomType {
+                name: "قاعات".into(),
+                finishes: vec![
+                    finish("4-1 بلاط تيرازو", Measure::Floor),
+                    finish("3-1 أسقف جبسية", Measure::Ceiling),
+                    finish("1-1 لياسة", Measure::Walls { height_m: 4.1 }),
+                ],
+            },
+            RoomType {
+                name: "Office".into(),
+                finishes: vec![
+                    finish("4-1 بلاط تيرازو", Measure::Floor),
+                    finish("3-1 أسقف جبسية", Measure::Ceiling),
+                    finish("6-1 Paint", Measure::Walls { height_m: 3.0 }),
+                ],
+            },
+            RoomType {
+                name: "دورات مياه".into(),
+                finishes: vec![
+                    finish("4-2 بورسلين", Measure::Floor),
+                    finish("3-2 أسقف مقاومة للرطوبة", Measure::Ceiling),
+                    finish("5-2 تكسية جدران سيراميك", Measure::Walls { height_m: 2.4 }),
+                ],
+            },
+        ],
+        ..Setup::default()
+    };
     // The store keeps no type, so the Quantities tab says so.
     for (number, kind) in [("G-1", "قاعات"), ("G-2", "Office"), ("G-3", "دورات مياه")] {
         setup.assign.insert(number.into(), kind.into());
