@@ -23,12 +23,21 @@ pub struct Label {
     pub height: f64,
 }
 
-/// Walls, columns and glazing bound rooms; their hatches, tags and dimensions don't.
+/// Walls, columns, windows and glazing bound rooms; their hatches, tags and
+/// dimensions don't, nor do elevations or hidden lines.
 pub fn is_boundary_layer(name: &str) -> bool {
     let n = name.to_uppercase();
+    // Anywhere in the name.
     const BOUNDS: [&str; 10] = ["WALL", "GLAZ", "CURT", "COLS", "COLUMN", "PARTITION", "جدار", "حائط", "عمود", "اعمدة"];
-    const NOT: [&str; 7] = ["PATT", "HATCH", "IDEN", "TEXT", "DIM", "SYMB", "NOTE"];
-    BOUNDS.iter().any(|w| n.contains(w)) && !NOT.iter().any(|w| n.contains(w))
+    // Whole words only: "COL" but not "COLOR", "WIN" but not "WIND".
+    const WORDS: [&str; 11] =
+        ["COL", "COLOUMNS", "WIN", "WINDOW", "WINDOWS", "GLASS", "شباك", "شبابيك", "نافذة", "نوافذ", "زجاج"];
+    const NOT: [&str; 11] = ["PATT", "HATCH", "IDEN", "TEXT", "DIM", "SYMB", "NOTE", "HIDDEN", "ELEV", "FILL", "TITLE"];
+    const NOT_WORDS: [&str; 2] = ["NO", "TAG"];
+    let has_word = |list: &[&str]| n.split(|c: char| !c.is_alphanumeric()).any(|w| list.contains(&w));
+    (BOUNDS.iter().any(|w| n.contains(w)) || has_word(&WORDS))
+        && !NOT.iter().any(|w| n.contains(w))
+        && !has_word(&NOT_WORDS)
 }
 
 /// Room tags: names and numbers on an area or room layer.
@@ -107,6 +116,29 @@ mod tests {
             assert!(is_boundary_layer(yes), "{yes}");
         }
         for no in ["A-WALL-____-PATT", "A-WALL-____-IDEN", "A-DOOR-____-OTLN", "0", "A-FLOR-____-OTLN", "WALL-HATCH"] {
+            assert!(!is_boundary_layer(no), "{no}");
+        }
+        // Windows and columns under the names offices give them.
+        for yes in ["window", "A-WINDOW", "AR-WINDOW", "A-WIN", "A314G2-win", "COL", "S-GN-COL-1", "COLOUMNS"] {
+            assert!(is_boundary_layer(yes), "{yes}");
+        }
+        for yes in ["A-EXTERIOR GLASS", "شبابيك", "A-BLDG-WINDOW"] {
+            assert!(is_boundary_layer(yes), "{yes}");
+        }
+        // Not their hatches, numbers, hidden lines or elevations, nor words
+        // that only start the same.
+        for no in [
+            "A-HIDDEN LINE DOOR-WIN OPERABLE",
+            "A-HATCH1 - WINDOW HATCH",
+            "A-WINDOWS NO",
+            "A-COL FILL",
+            "A-DIMENSION4-DOOR WINDOW",
+            "0-FRAME COLOR",
+            "Cold & Freezer Rm",
+            "ELEVATION WALL",
+            "WINDOWS & DOORS$0$A-ELEV-PEN0",
+            "A-WINDOW-TAG",
+        ] {
             assert!(!is_boundary_layer(no), "{no}");
         }
         assert!(is_tag_layer("A-AREA-____-IDEN"));

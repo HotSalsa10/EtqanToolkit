@@ -28,6 +28,7 @@ use i_overlay::float::slice::FloatSlice;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::stroke::offset::StrokeOffset;
 use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
+use std::collections::HashMap;
 
 pub use plan::{Label, Plan, is_boundary_layer, is_tag_layer, plan};
 
@@ -154,6 +155,9 @@ pub fn find(plan: &Plan, s: &Settings) -> Found {
 /// Spaces enclosed by the plan's lines and `extra`, with their tags.
 fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     if !(s.unit_m > 0.0) || plan.lines.is_empty() {
+        return Found { open_tags: (0..plan.labels.len()).collect(), ..Found::default() };
+    }
+    if crowded(&plan.lines, s.unit_m) {
         return Found { open_tags: (0..plan.labels.len()).collect(), ..Found::default() };
     }
     let width = s.gap_m / s.unit_m;
@@ -513,6 +517,31 @@ pub fn insunits_m(code: i16) -> Option<f64> {
 /// the floor, so their height suggests a unit; it is taken when the rooms it
 /// finds are typically between 1 and 1,000 m². Otherwise the unit that finds
 /// the most such rooms. The unit and the rooms in it; `None` if no unit fits.
+/// Wall lines packed so tight that they are hatching or detail drawn as
+/// lines, not walls: merging them would take more memory than a laptop has
+/// (a glass hatch on a window layer, 7,431 lines in one square metre, took
+/// 4 GB in 5 s). Measured as the sum, over square metres, of the lines in
+/// each squared: sample plans reach 3 × 10⁷; the view with that hatch 5 × 10⁸.
+fn crowded(lines: &[[[f64; 2]; 2]], unit_m: f64) -> bool {
+    const MAX_CROWDING: f64 = 1e8;
+    let cell = 1.0 / unit_m;
+    let mut cells: HashMap<(i64, i64), u32> = HashMap::new();
+    for [a, b] in lines {
+        let (x0, x1) = ((a[0].min(b[0]) / cell).floor() as i64, (a[0].max(b[0]) / cell).floor() as i64);
+        let (y0, y1) = ((a[1].min(b[1]) / cell).floor() as i64, (a[1].max(b[1]) / cell).floor() as i64);
+        // Long lines cross few others for their length.
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 64 {
+            continue;
+        }
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                *cells.entry((x, y)).or_default() += 1;
+            }
+        }
+    }
+    cells.values().map(|&n| f64::from(n) * f64::from(n)).sum::<f64>() > MAX_CROWDING
+}
+
 /// More wall lines to the square metre than any floor has: in a unit 100
 /// times too small, a plan's lines crowd so close that merging them runs a
 /// laptop out of memory (a 118,000-line plan in metres, tried in
@@ -771,6 +800,25 @@ mod tests {
         // D07's main plan: 118,060 lines on 308 × 398 units.
         assert!(!too_dense(118_060, [308.0, 398.0], 1.0));
         assert!(too_dense(118_060, [308.0, 398.0], 0.01));
+    }
+
+    #[test]
+    fn lines_crowded_like_hatching_find_no_rooms() {
+        // A 10 × 10 m room with 12,100 one-millimetre strokes in one square
+        // metre of it: hatching drawn as lines, not walls.
+        let mut lines = rect(0.0, 0.0, 10.0, 10.0);
+        let room = Plan { lines: lines.clone(), labels: vec![label("G-1", 5.0, 5.0)], ..Plan::default() };
+        assert_eq!(find(&room, &Settings::new(1.0)).rooms.len(), 1);
+        for i in 0..110 {
+            for j in 0..110 {
+                let (x, y) = (1.0 + 0.009 * i as f64, 1.0 + 0.009 * j as f64);
+                lines.push([[x, y], [x + 0.001, y]]);
+            }
+        }
+        let hatched = Plan { lines, ..room };
+        let found = find(&hatched, &Settings::new(1.0));
+        assert!(found.rooms.is_empty());
+        assert_eq!(found.open_tags, vec![0]);
     }
 
     #[test]
