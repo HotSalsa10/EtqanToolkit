@@ -236,13 +236,28 @@ pub(crate) struct SetupChanged {
 /// The engineer clicked where a room tag goes: ask for its number and name.
 pub(crate) struct TagAt(pub [f64; 2]);
 
-/// A tool running on the plan (DESIGN §5.2b).
+/// A tool running on the plan (DESIGN §5.2b, §5.2d).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tool {
     /// Draw boundary: the points placed so far.
     Boundary(Vec<[f64; 2]>),
     /// Add room tag: waiting for the click.
     Tag,
+    /// Give rooms a type: each room clicked takes the type named `name`.
+    Paint { name: String, last: Option<Painted> },
+}
+
+/// What the last click of Give rooms a type did, for the status bar.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Painted {
+    /// The room numbered so took the type.
+    Given(String),
+    /// The room numbered so lost it (Shift+click).
+    TakenOff(String),
+    /// Shift+click on a room numbered so, which doesn't have the type.
+    NotThisType(String),
+    /// The room has no number, so it can't take a type.
+    NoNumber,
 }
 
 /// Something of the setup picked on the plan.
@@ -258,6 +273,8 @@ pub(crate) enum Field {
     TypeName(usize),
     Item(usize, usize),
     Height(usize, usize),
+    /// A run of Give rooms a type, as one AutoCAD command is one step.
+    Paint,
 }
 
 struct Running {
@@ -591,21 +608,26 @@ impl Rooms {
     pub(crate) fn start_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tool = Some(tool);
         self.mark = None;
+        self.typing = None;
         cx.notify();
     }
 
-    /// Esc: stop the tool. False if none was running.
+    /// Esc: stop the tool. False if none was running. What Give rooms a
+    /// type did stays, as in AutoCAD.
     pub(crate) fn cancel_tool(&mut self, cx: &mut Context<Self>) -> bool {
         let had = self.tool.take().is_some();
         if had {
+            self.typing = None;
             cx.notify();
         }
         had
     }
 
-    /// A click on the plan while a tool runs, at the snapped point `p`.
-    /// Clicking the first point of a boundary again closes it.
-    pub(crate) fn tool_click(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
+    /// A click on the plan while a tool runs, at `p`: snapped for a
+    /// boundary or tag, as clicked for Give rooms a type, where `shift`
+    /// takes the type off. Clicking the first point of a boundary again
+    /// closes it.
+    pub(crate) fn tool_click(&mut self, p: [f64; 2], shift: bool, cx: &mut Context<Self>) {
         match &mut self.tool {
             Some(Tool::Boundary(points)) => {
                 if points.len() >= 3 && points.first() == Some(&p) {
@@ -622,8 +644,44 @@ impl Rooms {
                 cx.emit(TagAt(p));
                 cx.notify();
             }
+            Some(Tool::Paint { name, .. }) => {
+                let name = name.clone();
+                self.paint(p, &name, shift, cx);
+            }
             None => {}
         }
+    }
+
+    /// Give the room at `p` the type `name`, or take it off. The whole run
+    /// of the tool is one undo step.
+    fn paint(&mut self, p: [f64; 2], name: &str, take_off: bool, cx: &mut Context<Self>) {
+        if !self.setup.types.iter().any(|t| t.name == name) {
+            // Renamed or deleted meanwhile: the tool has nothing to give.
+            self.cancel_tool(cx);
+            return;
+        }
+        let Some(number) = self.measured().and_then(|m| Some(m.found.rooms[m.room_at(p)?].number.clone())) else {
+            return;
+        };
+        let last = if number.trim().is_empty() {
+            Painted::NoNumber
+        } else if take_off && self.setup.assign.get(&number).is_none_or(|t| t != name) {
+            Painted::NotThisType(number)
+        } else if take_off {
+            self.change(Some(Field::Paint), cx, |s| {
+                s.assign.remove(&number);
+            });
+            Painted::TakenOff(number)
+        } else {
+            self.change(Some(Field::Paint), cx, |s| {
+                s.assign.insert(number.clone(), name.to_string());
+            });
+            Painted::Given(number)
+        };
+        if let Some(Tool::Paint { last: shown, .. }) = &mut self.tool {
+            *shown = Some(last);
+        }
+        cx.notify();
     }
 
     /// Backspace: take back the last point.
@@ -637,12 +695,21 @@ impl Rooms {
         false
     }
 
-    /// Enter: end the boundary as an open line. With fewer than two points
-    /// there is nothing to keep and the tool just stops.
-    pub(crate) fn finish_boundary(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(Tool::Boundary(points)) = self.tool.take() else { return false };
-        if points.len() >= 2 {
-            self.change(None, cx, |s| s.boundaries.push(points));
+    /// Enter: end the boundary as an open line (with fewer than two points
+    /// there is nothing to keep and the tool just stops), or end Give rooms
+    /// a type. False for any other tool, or none.
+    pub(crate) fn finish_tool(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.tool.take() {
+            Some(Tool::Boundary(points)) => {
+                if points.len() >= 2 {
+                    self.change(None, cx, |s| s.boundaries.push(points));
+                }
+            }
+            Some(Tool::Paint { .. }) => self.typing = None,
+            other => {
+                self.tool = other;
+                return false;
+            }
         }
         cx.notify();
         true

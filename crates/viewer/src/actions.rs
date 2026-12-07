@@ -82,6 +82,8 @@ actions!(
         AddRoomTag,
         /// Add a room type, with no finishes yet.
         AddRoomType,
+        /// Click rooms on the plan to give them the selected room type.
+        GiveRoomsType,
         /// Open a room setup file: the boundaries, room tags and room types
         /// saved from a drawing.
         OpenRoomSetup,

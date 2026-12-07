@@ -305,7 +305,7 @@ M2 (ADR-0006) turns the rooms of one floor into item quantities. **Primary task:
   - click points; Enter ends an open line, which divides the spaces it crosses;
   - clicking the first point again closes an outline, which becomes one space;
   - Backspace removes the last point; Esc cancels; Shift holds the next segment horizontal or vertical (AutoCAD's temporary ortho);
-  - right-click opens Enter, Close, Undo point and Cancel, as AutoCAD's command menu does.
+  - right-click opens Enter, Close, Undo point and Cancel, as AutoCAD's command menu does. The plan's menu runs its commands from the drawing (gpui-kit's `action_context`), where the tool keys and Delete are handled.
 
   Points snap within 10 px: first to the ends of wall lines and boundary points (a square marker), then to the nearest point on a wall line (an × marker). The status bar's left side says what to do next. The tool needs rooms detected first, since boundaries divide what was found. [Autodesk PLINE, OSNAP, ortho; ADR-0006]
 - **Add room tag** (Rooms menu, Rooms header). Click a point on the plan, then a dialog "Room tag" asks for the number (required) and the name, with "Add tag" (primary, Enter) and Cancel. It names a space the drawing leaves unnamed, such as an outline just drawn. [ADR-0006]
@@ -340,6 +340,20 @@ M3 puts the app in an engineer's hands at the office. **Primary task:** take a d
   Room types only adds the file's types to this drawing's. A type with the same name takes the file's finishes, so rooms that already have it keep it; nothing else changes. [§6.5; proposal]
 - **Errors** say why: "Can't open <file>: it isn't a room setup." or "Can't open <file>: <reason>." The drawing's setup stays as it was. [§9]
 - **Not in M3:** a setup file that follows the drawing automatically; merging two engineers' boundaries.
+
+### 5.2d M3: giving many rooms a type
+
+**Primary task:** give a floor's rooms their types quickly; a floor has 30 rooms or more. **Object:** the room setup's assignments.
+
+- **Give rooms a type** (Rooms menu; "Give rooms this type" in the selected type's editor, under its name; the palette). It works like AutoCAD's Match properties brush: the tool takes the type selected in Room types (the first one if none is), and shows that tab.
+  - a click on a room gives it the type; Shift+click takes the type off (Shift removes, as in AutoCAD selection, §6.2);
+  - the room under the pointer glows with the selection glow, so the click's target is clear before it lands;
+  - the status bar says what the last click did ("G-12 is Offices."), or why it did nothing ("That room has no number…");
+  - Enter, Esc or right-click → Enter ends it; what it did stays. The whole run is one Ctrl+Z step, as one AutoCAD command is.
+
+  It needs rooms detected and at least one room type, else it is disabled, with the reason in the button's tooltip. [Autodesk MATCHPROP; §6.5]
+- The Rooms header's Room type menu and the plan's Room type submenu still give one room its type.
+- **Not in M3:** a window or crossing box that types every room inside it; multi-select in the Rooms table.
 
 ### 5.3 Sizes, persistence, narrowing
 

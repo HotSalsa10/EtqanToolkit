@@ -688,7 +688,8 @@ mod tests {
     fn room_types_are_taken_by_name() {
         let finish = |item: &str| Finish { item: item.into(), measure: Measure::Floor };
         let kind = |name: &str, item: &str| RoomType { name: name.into(), finishes: vec![finish(item)] };
-        let mut setup = Setup { types: vec![kind("Hall", "4-1 Carpet"), kind("Store", "4-2 Tiles")], ..Setup::default() };
+        let mut setup =
+            Setup { types: vec![kind("Hall", "4-1 Carpet"), kind("Store", "4-2 Tiles")], ..Setup::default() };
         setup.assign.insert("G-1".into(), "Hall".into());
         setup.take_types(&[kind("WC", "3-2 Wet ceilings"), kind("Hall", "4-1 Terrazzo")]);
         let names: Vec<_> = setup.types.iter().map(|t| t.name.as_str()).collect();

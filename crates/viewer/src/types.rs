@@ -9,7 +9,7 @@
 use etk_rooms::boq::{Measure, RoomType};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IndexPath, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -272,6 +272,7 @@ impl RoomTypes {
     fn render_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let measured = self.rooms.read(cx).measured().is_some();
         let t = editor.index;
         let finishes = editor.shown.finishes.iter().zip(&editor.finishes).enumerate().map(|(f, (finish, fields))| {
             let kind = MeasureKind::of(finish.measure);
@@ -336,6 +337,21 @@ impl RoomTypes {
                     .child(div().text_sm().child("Name"))
                     .child(Input::new(&editor.name).id("type-name").small().aria_label("Name"))
                     .when_some(editor.name_error, |this, e| this.child(div().text_sm().text_color(danger).child(e))),
+            )
+            .child(
+                // Clicks on the plan give rooms the type (DESIGN §5.2d).
+                h_flex().child(
+                    Button::new("give-rooms-type")
+                        .small()
+                        .label("Give rooms this type")
+                        .disabled(!measured)
+                        .tooltip(if measured {
+                            "Click rooms on the plan to give them this type"
+                        } else {
+                            "Detect the rooms in view first (Ctrl+R)"
+                        })
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::GiveRoomsType), cx)),
+                ),
             )
             .child(
                 v_flex()

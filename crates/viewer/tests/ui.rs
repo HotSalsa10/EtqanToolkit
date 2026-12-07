@@ -1396,7 +1396,8 @@ fn scratch(name: &str) -> PathBuf {
 fn room_setups_save_to_a_file_and_open_back(cx: &mut TestAppContext) {
     let (handle, ws) = open_rooms(cx);
     let types = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().types.len());
-    let notes = |cx: &mut TestAppContext| cx.update_window(handle, |_, window, cx| window.notifications(cx).len()).unwrap();
+    let notes =
+        |cx: &mut TestAppContext| cx.update_window(handle, |_, window, cx| window.notifications(cx).len()).unwrap();
 
     // Nothing set up: nothing to save, and no dialog asks where.
     cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::SaveRoomSetup), cx)).unwrap();
@@ -1432,7 +1433,12 @@ fn room_setups_save_to_a_file_and_open_back(cx: &mut TestAppContext) {
 }
 
 /// `wait_for`, with the app at hand to read entities.
-fn wait_until(cx: &mut TestAppContext, handle: AnyWindowHandle, what: &str, done: impl Fn(&mut Window, &mut App) -> bool) {
+fn wait_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    what: &str,
+    done: impl Fn(&mut Window, &mut App) -> bool,
+) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
@@ -1464,9 +1470,11 @@ fn a_setup_from_another_drawing_asks_what_to_take(cx: &mut TestAppContext) {
     let mine = Setup { types: vec![kind("Store", "4-2 Tiles")], ..Setup::default() };
     let path = dir.join("rooms room setup.json");
     Saved { setup: mine.clone(), drawing: Some("rooms.dwg".into()) }.write(&path).unwrap();
-    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open_room_setup_from(path, window, cx))).unwrap();
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open_room_setup_from(path, window, cx)))
+        .unwrap();
     wait_until(cx, handle, "this drawing's setup", |_, cx| ws.read(cx).room_setup(cx).unwrap() == mine);
-    let mut other = Setup { types: vec![kind("WC", "3-2 Wet ceilings"), kind("Store", "4-1 Terrazzo")], ..Setup::default() };
+    let mut other =
+        Setup { types: vec![kind("WC", "3-2 Wet ceilings"), kind("Store", "4-1 Terrazzo")], ..Setup::default() };
     other.boundaries.push(vec![[2_000.0, 0.0], [2_000.0, 3_000.0]]);
     other.assign.insert("G-2".into(), "WC".into());
     let path = dir.join("D02 room setup.json");
@@ -1573,8 +1581,7 @@ fn dialog_buttons_do_their_own_thing_on_enter(cx: &mut TestAppContext) {
         panic!("Tab never reached {id}");
     };
     let ask_for_tag = |cx: &mut TestAppContext| {
-        cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomTag), cx))
-            .unwrap();
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomTag), cx)).unwrap();
         settle(cx, handle);
         cx.update_window(handle, |_, window, cx| click_plan(window, &ws, [5_000.0, 1_500.0], cx)).unwrap();
         settle(cx, handle);
@@ -1636,4 +1643,199 @@ fn a_setup_read_for_one_drawing_never_lands_on_the_next(cx: &mut TestAppContext)
     })
     .unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[gpui_kit::test]
+fn clicking_rooms_gives_them_the_selected_type(cx: &mut TestAppContext) {
+    let (handle, ws) = open_rooms(cx);
+    let assigned = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let setup = ws.read(cx).room_setup(cx).unwrap();
+            setup.assign.into_iter().collect::<Vec<_>>()
+        })
+    };
+    let prompt =
+        |cx: &mut TestAppContext| cx.update_window(handle, |_, window, _| label_of(window, "tool-prompt")).unwrap();
+    let click_room = |cx: &mut TestAppContext, p: [f64; 2], shift: bool| {
+        cx.update_window(handle, |_, window, cx| {
+            let offset = ws.read(cx).plan_offset(p, cx).expect("the canvas has a camera");
+            let modifiers = if shift { gpui_kit::Modifiers::shift() } else { gpui_kit::Modifiers::default() };
+            window.click_with_options(
+                "drawing-canvas",
+                ClickOptions::new().with_offset(offset).with_modifiers(modifiers),
+                cx,
+            );
+        })
+        .unwrap();
+        settle(cx, handle);
+    };
+    let (g1, g2) = ([2_000.0, 1_500.0], [7_000.0, 1_500.0]);
+    let rt2 = |n: &str| (n.to_string(), "Room type 2".to_string());
+
+    // Two types; the new one is selected, and its editor starts the tool.
+    for _ in 0..2 {
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx))
+            .unwrap();
+        settle(cx, handle);
+    }
+    cx.update_window(handle, |_, window, cx| window.click("give-rooms-type", cx)).unwrap();
+    settle(cx, handle);
+    assert!(prompt(cx).starts_with("Give rooms the type Room type 2: click rooms."), "{}", prompt(cx));
+
+    click_room(cx, g1, false);
+    click_room(cx, g2, false);
+    assert_eq!(assigned(cx), [rt2("G-1"), rt2("G-2")]);
+    assert!(prompt(cx).starts_with("G-2 is Room type 2."), "{}", prompt(cx));
+
+    // Shift+click takes the type off, as Shift removes in AutoCAD.
+    click_room(cx, g2, true);
+    assert_eq!(assigned(cx), [rt2("G-1")]);
+    assert!(prompt(cx).starts_with("G-2 has no type now."), "{}", prompt(cx));
+    click_room(cx, g2, true);
+    assert!(prompt(cx).starts_with("G-2 isn't Room type 2"), "{}", prompt(cx));
+
+    // Enter ends it; the whole run is one Ctrl+Z step.
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(prompt(cx), "");
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-z", cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(assigned(cx), []);
+    cx.update(|cx| assert_eq!(ws.read(cx).room_setup(cx).unwrap().types.len(), 2, "the types stay"));
+
+    // From the Rooms menu with the first type selected; right-click ends it.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(("room-type", 0usize), cx);
+        window.dispatch_action(Box::new(etk_viewer::GiveRoomsType), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert!(prompt(cx).starts_with("Give rooms the type Room type 1:"), "{}", prompt(cx));
+    click_room(cx, g2, false);
+    cx.update_window(handle, |_, window, cx| right_click_plan(window, &ws, g1, cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| click_menu_item(window, "Enter", cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(prompt(cx), "");
+    assert_eq!(assigned(cx), [("G-2".to_string(), "Room type 1".to_string())]);
+
+    // A type deleted while the tool runs: the next click gives nothing and
+    // ends the tool.
+    cx.update_window(handle, |_, window, cx| window.click("give-rooms-type", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click("delete-room-type", cx)).unwrap();
+    settle(cx, handle);
+    click_room(cx, g1, false);
+    assert_eq!(prompt(cx), "");
+    assert_eq!(assigned(cx), [], "the deleted type's rooms lose it, and G-1 gets nothing");
+}
+
+#[gpui_kit::test]
+fn the_plan_menu_runs_the_tool_and_delete_commands(cx: &mut TestAppContext) {
+    let (handle, ws) = open_rooms(cx);
+    let setup = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap());
+    let menu = |cx: &mut TestAppContext, at: [f64; 2], item: &'static str| {
+        cx.update_window(handle, |_, window, cx| right_click_plan(window, &ws, at, cx)).unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| click_menu_item(window, item, cx)).unwrap();
+        settle(cx, handle);
+    };
+    let place = |cx: &mut TestAppContext, p: [f64; 2]| {
+        cx.update_window(handle, |_, window, cx| click_plan(window, &ws, p, cx)).unwrap();
+        settle(cx, handle);
+    };
+    let draw = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-d", cx)).unwrap();
+        settle(cx, handle);
+    };
+
+    // Enter ends a line across G-2.
+    draw(cx);
+    place(cx, [6_000.0, 0.0]);
+    place(cx, [6_000.0, 3_000.0]);
+    menu(cx, [8_000.0, 1_000.0], "Enter");
+    let line = setup(cx).boundaries;
+    assert_eq!(line.len(), 1);
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).abs() < 1.0 && (p[1] - q[1]).abs() < 1.0;
+    assert!(line[0].len() == 2 && near(line[0][0], [6_000.0, 0.0]) && near(line[0][1], [6_000.0, 3_000.0]), "{line:?}");
+
+    // Undo point, then Close makes an outline; Cancel drops one.
+    draw(cx);
+    for p in [[500.0, 500.0], [1_500.0, 500.0], [1_500.0, 1_500.0], [3_000.0, 2_500.0]] {
+        place(cx, p);
+    }
+    menu(cx, [3_500.0, 2_000.0], "Undo point");
+    menu(cx, [3_500.0, 2_000.0], "Close");
+    assert_eq!(setup(cx).boundaries.len(), 2);
+    assert_eq!(setup(cx).boundaries[1].len(), 4, "three points, closed: {:?}", setup(cx).boundaries[1]);
+    draw(cx);
+    place(cx, [500.0, 2_500.0]);
+    menu(cx, [3_500.0, 2_000.0], "Cancel");
+    cx.update_window(handle, |_, window, _| assert!(window.try_find("tool-prompt").is_none())).unwrap();
+    assert_eq!(setup(cx).boundaries.len(), 2);
+
+    // Delete boundary on the line picked under the pointer.
+    menu(cx, [6_000.0, 1_500.0], "Delete boundary");
+    assert_eq!(setup(cx).boundaries.len(), 1);
+}
+
+#[gpui_kit::test]
+fn giving_types_handles_edges_names_and_other_tools(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    // Two rooms, 4 × 3 m and 6 × 3 m; the second is tagged with a name only.
+    let mut plan = Drawing::from_polylines(
+        &[("A-WALL", [255, 255, 255]), ("A-AREA-IDEN", [255, 255, 255])],
+        &[
+            (0, vec![[0.0, 0.0], [10_000.0, 0.0], [10_000.0, 3_000.0], [0.0, 3_000.0], [0.0, 0.0]]),
+            (0, vec![[4_000.0, 0.0], [4_000.0, 3_000.0]]),
+        ],
+    )
+    .with_labels(&[(1, "G-1", [2_000.0, 1_500.0], 300.0), (1, "مستودع", [7_000.0, 1_500.0], 300.0)]);
+    plan.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("named.dwg");
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(plan, window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    let assigned = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().assign.len());
+    let prompt =
+        |cx: &mut TestAppContext| cx.update_window(handle, |_, window, _| label_of(window, "tool-prompt")).unwrap();
+
+    // Enter while Add room tag waits for its click leaves it waiting.
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomTag), cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    settle(cx, handle);
+    assert!(prompt(cx).starts_with("Add room tag"), "{}", prompt(cx));
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx)).unwrap();
+    settle(cx, handle);
+
+    // From the Rooms menu while Layers shows: Room types comes forward with
+    // the first type selected.
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| click_label(window, "Layers", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("room-type-editor").is_none());
+        window.dispatch_action(Box::new(etk_viewer::GiveRoomsType), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, _| assert!(window.try_find("room-type-editor").is_some())).unwrap();
+
+    // The room with a name only can't take a type, and says so.
+    cx.update_window(handle, |_, window, cx| click_plan(window, &ws, [7_000.0, 1_500.0], cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(assigned(cx), 0);
+    assert!(prompt(cx).starts_with("That room has no number"), "{}", prompt(cx));
+
+    // A click just inside a wall gives the room there its type: the tool
+    // picks rooms, so nothing snaps the click onto the wall.
+    cx.update_window(handle, |_, window, cx| click_plan(window, &ws, [3_960.0, 1_500.0], cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(assigned(cx), 1, "{}", prompt(cx));
 }

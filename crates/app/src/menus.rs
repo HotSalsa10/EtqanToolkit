@@ -81,6 +81,7 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
             MenuItem::action("Draw boundary", DrawBoundary),
             MenuItem::action("Add room tag", AddRoomTag),
             MenuItem::action("Add room type", AddRoomType),
+            MenuItem::action("Give rooms a type", GiveRoomsType),
             MenuItem::separator(),
             MenuItem::action("Open room setup…", OpenRoomSetup),
             MenuItem::action("Save room setup…", SaveRoomSetup),

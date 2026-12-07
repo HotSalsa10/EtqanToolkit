@@ -41,8 +41,8 @@ use crate::persist::{self, DrawingMemory, Layout, Persist, RecentDrawing, same_p
 use crate::quantities::{ItemList, QUANTITY_W, UNIT_W};
 use crate::recent::{RecentList, check_exist};
 use crate::rooms::{
-    AREA_W, ICON_W, NUMBER_W, Outcome, PERIMETER_W, Picked, RoomList, Rooms, Row, SetupChanged, TYPE_W, TagAt, Tool,
-    WALLS_W, export_name, tnum, unit_label,
+    AREA_W, ICON_W, NUMBER_W, Outcome, PERIMETER_W, Painted, Picked, RoomList, Rooms, Row, SetupChanged, TYPE_W, TagAt,
+    Tool, WALLS_W, export_name, tnum, unit_label,
 };
 use crate::setup_file::{Take, ask_what_to_take, made_here, setup_name};
 use crate::sheets::SheetList;
@@ -771,6 +771,20 @@ impl Workspace {
         window.focus(&open.canvas.focus_handle(cx), cx);
     }
 
+    /// Rooms > Give rooms a type: the type selected in Room types, else the
+    /// first, which the tab then shows selected (DESIGN §5.2d).
+    fn give_rooms_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let rooms = open.rooms.read(cx);
+        let ix = rooms.selected_type().unwrap_or(0);
+        let Some(name) = rooms.setup().types.get(ix).map(|t| t.name.clone()) else { return };
+        open.rooms.update(cx, |r, cx| r.select_type(Some(ix), cx));
+        self.layers_open = true;
+        self.left_tab = TYPES_TAB;
+        self.start_tool(Tool::Paint { name, last: None }, window, cx);
+        cx.notify();
+    }
+
     /// Rooms > Add room type: in the Room types tab.
     fn add_room_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
@@ -899,10 +913,8 @@ impl Workspace {
     fn save_room_setup(&mut self, _: &SaveRoomSetup, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         if *open.rooms.read(cx).setup() == etk_rooms::boq::Setup::default() {
-            let note = format!(
-                "Nothing to save yet: {} has no boundaries, room tags or room types.",
-                file_name(&open.path)
-            );
+            let note =
+                format!("Nothing to save yet: {} has no boundaries, room tags or room types.", file_name(&open.path));
             window.push_notification(Notification::info(note).id::<SetupNote>(), cx);
             return;
         }
@@ -933,13 +945,15 @@ impl Workspace {
             let _ = cx.update(|window, cx| {
                 let name = file_name(&path);
                 let note = match result {
-                    Ok(()) => Notification::success(format!("Saved {name}")).id::<SetupNote>().action(move |_, _, _| {
-                        let path = path.clone();
-                        Button::new("show-setup-in-folder")
-                            .small()
-                            .label("Show in folder")
-                            .on_click(move |_, _, cx| cx.reveal_path(&path))
-                    }),
+                    Ok(()) => {
+                        Notification::success(format!("Saved {name}")).id::<SetupNote>().action(move |_, _, _| {
+                            let path = path.clone();
+                            Button::new("show-setup-in-folder")
+                                .small()
+                                .label("Show in folder")
+                                .on_click(move |_, _, cx| cx.reveal_path(&path))
+                        })
+                    }
                     Err(e) => {
                         Notification::error(format!("Couldn't save {name}: {}.", e.root_cause())).id::<SetupNote>()
                     }
@@ -1112,6 +1126,10 @@ impl Workspace {
     fn plan_menu(ws: &Entity<Self>, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let this = ws.read(cx);
         let Some(open) = &this.open else { return menu };
+        // Its commands run from the drawing, where the tool keys and Delete
+        // are handled; the rest reach the workspace from there. Without
+        // this they start from the menu, which isn't inside the drawing.
+        let menu = menu.action_context(open.canvas.focus_handle(cx));
         let rooms = open.rooms.clone();
         let r = rooms.read(cx);
         match r.tool() {
@@ -1125,6 +1143,8 @@ impl Workspace {
                     .menu("Cancel", Box::new(CancelTool));
             }
             Some(Tool::Tag) => return menu.menu("Cancel", Box::new(CancelTool)),
+            // Right-click ends it, as Enter does in AutoCAD's commands.
+            Some(Tool::Paint { .. }) => return menu.menu("Enter", Box::new(FinishBoundary)),
             None => {}
         }
         let mark = r.mark();
@@ -1307,6 +1327,13 @@ impl Render for Workspace {
                 )
                 .on_action(cx.listener(|ws, _: &AddRoomTag, window, cx| ws.start_tool(Tool::Tag, window, cx)))
             })
+            .when(
+                self.open.as_ref().is_some_and(|o| {
+                    let r = o.rooms.read(cx);
+                    r.measured().is_some() && !r.setup().types.is_empty()
+                }),
+                |this| this.on_action(cx.listener(|ws, _: &GiveRoomsType, window, cx| ws.give_rooms_type(window, cx))),
+            )
             .when(self.open.is_some(), |this| {
                 this.on_action(cx.listener(|ws, _: &AddRoomType, window, cx| ws.add_room_type(window, cx)))
                     .on_action(cx.listener(Self::open_room_setup))
@@ -2348,7 +2375,8 @@ impl Workspace {
             }
         }
         if let Some(prompt) = self.open.as_ref().and_then(|o| tool_prompt(o.rooms.read(cx).tool())) {
-            left = left.child(div().id("tool-prompt").test_support().aria_label(prompt).child(prompt));
+            let shown = crate::format::ltr(&prompt);
+            left = left.child(div().id("tool-prompt").test_support().aria_label(prompt).child(shown));
         }
         if let Some(open) = self.open.as_ref().filter(|o| o.rooms.read(cx).shows_progress()) {
             let rooms = open.rooms.clone();
@@ -2399,17 +2427,26 @@ enum UndoTarget {
     Rooms,
 }
 
-/// The status bar's prompt while a tool runs (DESIGN §5.2b).
-fn tool_prompt(tool: Option<&Tool>) -> Option<&'static str> {
+/// The status bar's prompt while a tool runs (DESIGN §5.2b, §5.2d).
+fn tool_prompt(tool: Option<&Tool>) -> Option<String> {
     Some(match tool? {
-        Tool::Boundary(points) if points.is_empty() => "Draw boundary: click the first point. Esc cancels.",
+        Tool::Boundary(points) if points.is_empty() => "Draw boundary: click the first point. Esc cancels.".into(),
         Tool::Boundary(points) if points.len() < 3 => {
-            "Draw boundary: click the next point. Enter ends a line; Backspace removes a point."
+            "Draw boundary: click the next point. Enter ends a line; Backspace removes a point.".into()
         }
         Tool::Boundary(_) => {
-            "Draw boundary: click the next point. Enter ends a line; click the first point to close an outline."
+            "Draw boundary: click the next point. Enter ends a line; click the first point to close an outline.".into()
         }
-        Tool::Tag => "Add room tag: click in the space to name. Esc cancels.",
+        Tool::Tag => "Add room tag: click in the space to name. Esc cancels.".into(),
+        Tool::Paint { name, last } => match last {
+            None => format!("Give rooms the type {name}: click rooms. Shift+click takes it off; Enter ends."),
+            Some(Painted::Given(n)) => format!("{n} is {name}. Click the next room; Enter ends."),
+            Some(Painted::TakenOff(n)) => format!("{n} has no type now. Click the next room; Enter ends."),
+            Some(Painted::NotThisType(n)) => format!("{n} isn't {name}, so there was nothing to take off."),
+            Some(Painted::NoNumber) => {
+                "That room has no number, so it can't take a type. Add a room tag with its number first.".into()
+            }
+        },
     })
 }
 

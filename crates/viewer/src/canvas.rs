@@ -412,11 +412,13 @@ impl DrawingCanvas {
             let at = cam.to_world(x, y);
             let pick = self.world_px(PICK_PX);
             match event.button {
-                // While a tool runs, a click places a point.
+                // While a tool runs, a click places a point, or picks the
+                // room to give a type.
                 MouseButton::Left if tool => {
-                    self.ortho = event.modifiers.shift;
+                    let shift = event.modifiers.shift;
+                    self.ortho = shift;
                     let p = self.tool_point(at, cx);
-                    self.rooms.update(cx, |r, cx| r.tool_click(p, cx));
+                    self.rooms.update(cx, |r, cx| r.tool_click(p, shift, cx));
                     self.snap = None;
                 }
                 // A click picks the boundary, tag or room under the pointer,
@@ -481,6 +483,10 @@ impl DrawingCanvas {
     /// the tool's own points, then onto wall lines.
     fn snap_at(&self, at: [f64; 2], cx: &App) -> Option<Snap> {
         let rooms = self.rooms.read(cx);
+        // Give rooms a type picks rooms, not points.
+        if let Some(Tool::Paint { .. }) = rooms.tool() {
+            return None;
+        }
         let walls = rooms.measured().map_or(&[][..], |m| &m.walls[..]);
         let points = crate::boundary::points(rooms.setup());
         let placed = match rooms.tool() {
@@ -605,6 +611,11 @@ impl DrawingCanvas {
         };
         if let Some(m) = rooms.measured() {
             let highlighted = rooms.item_rooms();
+            // Give rooms a type: the room a click would change glows.
+            let hovered = match rooms.tool() {
+                Some(Tool::Paint { .. }) => self.cursor.and_then(|at| m.room_at(at)),
+                _ => None,
+            };
             for (i, room) in m.found.rooms.iter().enumerate() {
                 if !in_view(&mut room.outline.iter().flatten()) {
                     continue;
@@ -621,7 +632,7 @@ impl DrawingCanvas {
                     let [r, g, b] = style.room_type(ix);
                     overlay.fills.push((contours.clone(), rgba([r, g, b, style.room_type_fill_alpha])));
                 }
-                if highlighted.contains(&i) {
+                if highlighted.contains(&i) || hovered == Some(i) {
                     overlay.highlighted.push(contours.clone());
                 }
                 overlay.outlines.push(contours);
@@ -789,7 +800,7 @@ impl Render for DrawingCanvas {
             .on_action(cx.listener(|c, _: &NudgeDown, _, cx| c.pan_fraction(0.0, 0.02, cx)))
             // Tool keys pass on what they don't use (Esc then returns focus).
             .on_action(cx.listener(|c, _: &FinishBoundary, _, cx| {
-                if !c.rooms.update(cx, |r, cx| r.finish_boundary(cx)) {
+                if !c.rooms.update(cx, |r, cx| r.finish_tool(cx)) {
                     cx.propagate();
                 }
             }))
