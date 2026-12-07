@@ -60,6 +60,8 @@ jobs:
             [void]$shell.AppActivate($app.Id)
             Start-Sleep -Seconds 1
             Shot "$tab-1-opened"
+            $shell.SendKeys('^0')          # Zoom to the plan
+            Start-Sleep -Seconds 2
             $shell.SendKeys('^r')          # Detect rooms in view
             Start-Sleep -Seconds 4
             Shot "$tab-2-detected"

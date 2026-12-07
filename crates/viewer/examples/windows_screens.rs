@@ -50,7 +50,8 @@ fn plan(path: &Path) {
     }
     for (number, name, [x, y]) in TAGS {
         let text = format!("{number}\\P{name}");
-        let mut tag = MText { style: "TAGS".into(), ..MText::with_value(&text, Vector3::new(x, y, 0.0)) }.with_height(0.3);
+        let mut tag =
+            MText { style: "TAGS".into(), ..MText::with_value(&text, Vector3::new(x, y, 0.0)) }.with_height(0.3);
         tag.common.layer = "A-AREA-IDEN".into();
         doc.add_entity(EntityType::MText(Box::new(tag))).unwrap();
     }
