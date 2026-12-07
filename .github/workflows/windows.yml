@@ -1,7 +1,8 @@
 # Builds the app on GitHub's Windows machines after every push to main, to try
 # on a Windows PC: open the run under Actions and download
 # "etqan-toolkit-windows" from its Artifacts. The tests run after the upload,
-# so a Windows-only test failure still leaves an app to try.
+# so a Windows-only test failure still leaves an app to try. It then runs the
+# app with a test plan and keeps screenshots ("windows-screens").
 name: Windows build
 
 on:
@@ -31,5 +32,52 @@ jobs:
           name: etqan-toolkit-windows
           path: target/release/etqan-toolkit.exe
           if-no-files-found: error
+      # The real app on this machine's screen, with Arabic in its tables and
+      # inputs (crates/viewer/examples/windows_screens.rs); the screenshots
+      # are the "windows-screens" artifact. Never fails the build.
+      - name: Screens
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'screens'
+          cargo run --release --locked -p etk-viewer --example windows_screens -- $dir
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save((Join-Path $dir "$name.png"))
+            $g.Dispose(); $bmp.Dispose()
+          }
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($tab in 'rooms', 'quantities') {
+            $env:ETK_STATE_DIR = Join-Path $dir "state-$tab"
+            $app = Start-Process target\release\etqan-toolkit.exe -PassThru `
+              -RedirectStandardError (Join-Path $dir "$tab-stderr.txt")
+            Start-Sleep -Seconds 10
+            if ($app.HasExited) { Write-Host "The app quit: $($app.ExitCode)"; continue }
+            [void]$shell.AppActivate($app.Id)
+            Start-Sleep -Seconds 1
+            Shot "$tab-1-opened"
+            $shell.SendKeys('^r')          # Detect rooms in view
+            Start-Sleep -Seconds 4
+            Shot "$tab-2-detected"
+            $shell.SendKeys('+{F6}')       # to the Room types list
+            Start-Sleep -Seconds 1
+            $shell.SendKeys('{DOWN}')      # the first type: its editor opens
+            Start-Sleep -Seconds 2
+            Shot "$tab-3-type"
+            Stop-Process -Id $app.Id
+            Start-Sleep -Seconds 1
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-screens
+          path: |
+            ${{ runner.temp }}/screens/*.png
+            ${{ runner.temp }}/screens/*.txt
+          if-no-files-found: warn
       - name: Test
         run: cargo test --release --locked --workspace

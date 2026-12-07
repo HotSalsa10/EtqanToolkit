@@ -23,3 +23,5 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# examples/windows_screens.rs writes its test plan as a DWG.
+acadrust.workspace = true
