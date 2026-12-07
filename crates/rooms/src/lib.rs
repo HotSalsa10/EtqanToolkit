@@ -513,19 +513,29 @@ pub fn insunits_m(code: i16) -> Option<f64> {
 /// the floor, so their height suggests a unit; it is taken when the rooms it
 /// finds are typically between 1 and 1,000 m². Otherwise the unit that finds
 /// the most such rooms. The unit and the rooms in it; `None` if no unit fits.
+/// More wall lines to the square metre than any floor has: in a unit 100
+/// times too small, a plan's lines crowd so close that merging them runs a
+/// laptop out of memory (a 118,000-line plan in metres, tried in
+/// centimetres, took 6 GB in 18 s).
+fn too_dense(lines: usize, size: [f64; 2], unit_m: f64) -> bool {
+    const MAX_LINES_PER_M2: f64 = 1000.0;
+    lines as f64 > MAX_LINES_PER_M2 * size[0] * size[1] * unit_m * unit_m
+}
+
 pub fn guess_unit(plan: &Plan) -> Option<(f64, Found)> {
     let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for p in plan.lines.iter().flatten() {
         min = [min[0].min(p[0]), min[1].min(p[1])];
         max = [max[0].max(p[0]), max[1].max(p[1])];
     }
-    let extent = (max[0] - min[0]).max(max[1] - min[1]);
+    let size = [max[0] - min[0], max[1] - min[1]];
+    let extent = size[0].max(size[1]);
     // The rooms `unit_m` finds, if they look like rooms.
     let rooms_in = |unit_m: f64| -> Option<Found> {
         let s = Settings::new(unit_m);
         // Lines drawn wider than a two-hundredth of the plan: not this unit,
         // and slow to find out.
-        if s.gap_m / unit_m > extent / 200.0 {
+        if s.gap_m / unit_m > extent / 200.0 || too_dense(plan.lines.len(), size, unit_m) {
             return None;
         }
         let found = find(plan, &s);
@@ -740,6 +750,27 @@ mod tests {
         assert_eq!(guess_unit(&plan).map(|g| g.0), Some(0.01));
         plan.labels[0].height = 300.0;
         assert_eq!(guess_unit(&plan).map(|g| g.0), Some(0.001));
+    }
+
+    #[test]
+    fn a_unit_that_crowds_the_lines_is_not_tried() {
+        // A 400 × 300 unit room with 12,000 short lines in it, tagged 30
+        // units tall: centimetres by the tag, but 12,000 lines in a 4 × 3 m
+        // floor is a thousand to the square metre. In metres the room is
+        // 120,000 m², so no unit fits.
+        let mut lines = rect(0.0, 0.0, 400.0, 300.0);
+        for i in 0..120 {
+            for j in 0..100 {
+                let (x, y) = (2.0 + 3.3 * i as f64, 1.0 + 2.9 * j as f64);
+                lines.push([[x, y], [x + 0.1, y]]);
+            }
+        }
+        let mut plan = Plan { lines, labels: vec![label("G-1", 201.0, 151.5)], ..Plan::default() };
+        plan.labels[0].height = 30.0;
+        assert_eq!(guess_unit(&plan).map(|g| g.0), None);
+        // D07's main plan: 118,060 lines on 308 × 398 units.
+        assert!(!too_dense(118_060, [308.0, 398.0], 1.0));
+        assert!(too_dense(118_060, [308.0, 398.0], 0.01));
     }
 
     #[test]
