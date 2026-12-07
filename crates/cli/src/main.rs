@@ -177,7 +177,19 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         }
     }
     let d = open(input)?;
-    let mut plan = etk_rooms::plan(&d, view_rect(&d, &view)?);
+    let chosen = setup.as_ref().and_then(|s| s.names_layer.as_deref());
+    let (mut plan, names) = etk_rooms::plan_named(&d, view_rect(&d, &view)?, chosen);
+    let drawn = plan.labels.len();
+    let layer = |l: &usize| d.layers[*l].name.as_str();
+    match &names {
+        etk_rooms::Names::Named(l) => {
+            println!("room names from {}", l.iter().map(layer).collect::<Vec<_>>().join(", "))
+        }
+        etk_rooms::Names::Guessed(l) => println!("room names from {} (guessed)", layer(l)),
+        etk_rooms::Names::Chosen(Some(l)) => println!("room names from {} (chosen)", layer(l)),
+        etk_rooms::Names::Chosen(None) => println!("room names: no layer {:?} in this drawing", chosen.unwrap_or("")),
+        etk_rooms::Names::NotFound => println!("room names: none found"),
+    }
     let t = Instant::now();
     let (unit_m, mut found) = match unit {
         Some(u) => (u, etk_rooms::find(&plan, &etk_rooms::Settings::new(u))),
@@ -215,8 +227,9 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         let list: Vec<String> = found.untagged.iter().map(|s| format!("{:.2}", s.area_m2)).collect();
         println!("untagged spaces (m²): {}", list.join(", "));
     }
-    if !found.open_tags.is_empty() {
-        let list: Vec<&str> = found.open_tags.iter().map(|&i| plan.labels[i].text.as_str()).collect();
+    let open = etk_rooms::open_to_list(&found.open_tags, &plan, drawn, &names, &d);
+    if !open.is_empty() {
+        let list: Vec<&str> = open.iter().map(|&i| plan.labels[i].text.as_str()).collect();
         println!("tags not in an enclosed space: {}", list.join(" | "));
     }
     if let Some(setup) = &setup {

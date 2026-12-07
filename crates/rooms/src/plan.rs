@@ -52,9 +52,14 @@ pub fn is_tag_layer(name: &str) -> bool {
 /// ([`is_boundary_layer`], [`is_tag_layer`]). Hidden layers count too: rooms
 /// don't change when a layer is switched off.
 pub fn plan(d: &Drawing, area: Rect) -> Plan {
-    let bound: Vec<bool> = d.layers.iter().map(|l| is_boundary_layer(&l.name)).collect();
     let tag: Vec<bool> = d.layers.iter().map(|l| is_tag_layer(&l.name)).collect();
+    let labels = texts_in(d, area).filter(|(i, _)| tag[d.texts.layer[*i] as usize]).map(|(_, l)| l).collect();
+    Plan { lines: lines_in(d, area), labels, splits: Vec::new(), zones: Vec::new() }
+}
 
+/// The boundary lines of `d` reaching into `area`.
+fn lines_in(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
+    let bound: Vec<bool> = d.layers.iter().map(|l| is_boundary_layer(&l.name)).collect();
     let mut lines = Vec::new();
     let s = &d.strokes;
     for i in 0..s.len() {
@@ -75,9 +80,7 @@ pub fn plan(d: &Drawing, area: Rect) -> Plan {
             lines.push([pts[pts.len() - 1], pts[0]]);
         }
     }
-
-    let labels = texts_in(d, area).filter(|(i, _)| tag[d.texts.layer[*i] as usize]).map(|(_, l)| l).collect();
-    Plan { lines, labels, splits: Vec::new(), zones: Vec::new() }
+    lines
 }
 
 /// The texts of `d` inside `area`, with their index: each read at the middle
@@ -109,33 +112,191 @@ fn texts_in(d: &Drawing, area: Rect) -> impl Iterator<Item = (usize, Label)> + '
     })
 }
 
-/// The layer that most likely holds the room names in `area`, for drawings
-/// whose names aren't on a layer named for them ([`is_tag_layer`]). Texts
-/// that name a kind of room ([`is_room_word`]) are placed as tags; the layer
-/// with the most different ones inside enclosed spaces wins, if it has at
-/// least 3 and twice as many as any other layer. Door tags and window types
-/// sit inside spaces too, but don't name rooms; room words in notes and
-/// titles sit outside them.
-pub fn guess_name_layer(d: &Drawing, area: Rect) -> Option<usize> {
-    let mut p = plan(d, area);
-    let named: Vec<(usize, Label)> = texts_in(d, area).filter(|(_, l)| is_room_word(&l.text)).collect();
-    if p.lines.is_empty() || named.len() < 3 {
-        return None;
+/// Where a plan's room tags were read from (DESIGN §5.2e).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Names {
+    /// Layers named for room tags ([`is_tag_layer`]), the one with the most
+    /// tags in view first.
+    Named(Vec<usize>),
+    /// No layer is named for tags; this one names the most rooms
+    /// ([`guess_name_layer`]).
+    Guessed(usize),
+    /// The layer the engineer chose, or `None` when this drawing has no
+    /// layer of that name.
+    Chosen(Option<usize>),
+    /// None of these: the plan has no tags.
+    NotFound,
+}
+
+/// [`plan`], with the room tags read from the layer named `chosen`, or
+/// found: layers named for tags when they name a room ([`is_room_word`]),
+/// else the layer [`guess_name_layer`] picks, else layers named for tags
+/// anyway. Some drawings keep door and window tags on a layer named like
+/// "A-Tags-ROOM", and their room names elsewhere. On a layer not named for
+/// tags, only texts that could be tags count ([`could_be_tag`]).
+pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>) -> (Plan, Names) {
+    let lines = lines_in(d, area);
+    let texts: Vec<(usize, Label)> = texts_in(d, area).collect();
+    let layer_of = |i: usize| usize::from(d.texts.layer[i]);
+    let (labels, names) = match chosen {
+        Some(name) => {
+            let layer = d.layers.iter().position(|l| l.name == name);
+            (layer.map_or_else(Vec::new, |l| labels_on(d, &texts, l)), Names::Chosen(layer))
+        }
+        None => {
+            let mut counts: HashMap<usize, usize> = HashMap::new();
+            let tags: Vec<Label> = texts
+                .iter()
+                .filter(|(i, _)| is_tag_layer(&d.layers[layer_of(*i)].name))
+                .inspect(|(i, _)| *counts.entry(layer_of(*i)).or_default() += 1)
+                .map(|(_, l)| l.clone())
+                .collect();
+            let named = |tags: Vec<Label>| {
+                let mut counts: Vec<(usize, usize)> = counts.into_iter().collect();
+                counts.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                (tags, Names::Named(counts.into_iter().map(|(l, _)| l).collect()))
+            };
+            if tags.iter().any(|l| is_room_word(&l.text)) {
+                named(tags)
+            } else {
+                match pick(&room_word_layers(d, &lines, &texts, None)) {
+                    Some(l) => (labels_on(d, &texts, l), Names::Guessed(l)),
+                    None if !tags.is_empty() => named(tags),
+                    None => (Vec::new(), Names::NotFound),
+                }
+            }
+        }
+    };
+    (Plan { lines, labels, splits: Vec::new(), zones: Vec::new() }, names)
+}
+
+/// The texts on `layer`. On a layer not named for tags, only those that
+/// could be tags ([`could_be_tag`]), and a room number only beside a name:
+/// stair steps are numbered on such layers too.
+fn labels_on(d: &Drawing, texts: &[(usize, Label)], layer: usize) -> Vec<Label> {
+    let on: Vec<&Label> =
+        texts.iter().filter(|(i, _)| usize::from(d.texts.layer[*i]) == layer).map(|(_, l)| l).collect();
+    if is_tag_layer(&d.layers[layer].name) {
+        return on.into_iter().cloned().collect();
     }
-    p.labels = named.iter().map(|(_, l)| l.clone()).collect();
-    let (_, found) = crate::guess_unit(&p)?;
-    let open: HashSet<usize> = found.open_tags.into_iter().collect();
-    let mut words: HashMap<u16, HashSet<&str>> = HashMap::new();
-    for (k, (i, l)) in named.iter().enumerate() {
-        if !open.contains(&k) {
-            words.entry(d.texts.layer[*i]).or_default().insert(l.text.trim());
+    let words: Vec<&Label> = on.iter().copied().filter(|l| letters(&l.text) >= 2).collect();
+    on.into_iter()
+        .filter(|l| letters(&l.text) >= 2 || (number_like(&l.text) && words.iter().any(|w| beside(w, l))))
+        .cloned()
+        .collect()
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphabetic()).count()
+}
+
+/// "11", "1-2", "G-01": short, with a digit, and only letters, digits and
+/// dashes.
+fn number_like(text: &str) -> bool {
+    let t = text.trim();
+    t.chars().count() <= 6 && t.chars().any(char::is_numeric) && t.chars().all(|c| c.is_alphanumeric() || c == '-')
+}
+
+/// Whether `number` is written beside `name`: their boxes no further apart
+/// than one and a half lines, each box's width guessed from its length.
+fn beside(name: &Label, number: &Label) -> bool {
+    let half_width = |l: &Label| 0.4 * l.height * l.text.trim().chars().count() as f64;
+    let dx = ((number.at[0] - name.at[0]).abs() - half_width(name) - half_width(number)).max(0.0);
+    let dy = ((number.at[1] - name.at[1]).abs() - (name.height + number.height) / 2.0).max(0.0);
+    dx.hypot(dy) <= 1.5 * name.height.max(number.height)
+}
+
+/// Whether a text on a layer not named for tags could be (a line of) a room
+/// tag: it has two letters or more, or it looks like a room number ("11",
+/// "1-2", "G-01"). Dimensions ("4.00"), levels ("+0.60") and section marks
+/// ("A") can't.
+pub fn could_be_tag(text: &str) -> bool {
+    letters(text) >= 2 || number_like(text)
+}
+
+impl Names {
+    /// Whether every text read is a tag, as on layers named for tags. On
+    /// another layer, titles and notes sit outside the rooms too.
+    pub fn all_tags(&self, d: &Drawing) -> bool {
+        match self {
+            Names::Named(_) | Names::NotFound => true,
+            Names::Guessed(_) => false,
+            Names::Chosen(layer) => layer.is_some_and(|l| is_tag_layer(&d.layers[l].name)),
         }
     }
-    let mut counts: Vec<(usize, u16)> = words.into_iter().map(|(layer, w)| (w.len(), layer)).collect();
-    counts.sort_unstable_by(|a, b| b.cmp(a));
-    let (top, layer) = *counts.first()?;
-    let next = counts.get(1).map_or(0, |c| c.0);
-    (top >= 3 && top >= 2 * next).then_some(usize::from(layer))
+}
+
+/// Of the tags outside every enclosed space (`open`, indices into
+/// `plan.labels`), those to list as not measured: all of them when the names
+/// layer holds only tags ([`Names::all_tags`]); else the texts naming a room
+/// ([`is_room_word`]) and every tag past the first `drawn`, which the
+/// engineer placed.
+pub fn open_to_list(open: &[usize], plan: &Plan, drawn: usize, names: &Names, d: &Drawing) -> Vec<usize> {
+    let all = names.all_tags(d);
+    open.iter().copied().filter(|&k| all || k >= drawn || is_room_word(&plan.labels[k].text)).collect()
+}
+
+/// The layer that most likely holds the room names in `area`, for drawings
+/// whose names aren't on a layer named for them ([`is_tag_layer`]): the
+/// first of [`name_layers`], if it names at least 3 different rooms and
+/// twice as many as any other layer. Door tags and window types sit inside
+/// spaces too, but don't name rooms; room words in notes and titles sit
+/// outside them.
+pub fn guess_name_layer(d: &Drawing, area: Rect) -> Option<usize> {
+    let texts: Vec<(usize, Label)> = texts_in(d, area).collect();
+    pick(&room_word_layers(d, &lines_in(d, area), &texts, None))
+}
+
+/// The layers with texts naming rooms ([`is_room_word`]) inside enclosed
+/// spaces in `area`, each with how many different ones, the most first.
+/// Spaces are found in `unit_m` metres per drawing unit, or a unit guessed
+/// from those texts.
+pub fn name_layers(d: &Drawing, area: Rect, unit_m: Option<f64>) -> Vec<(usize, usize)> {
+    let texts: Vec<(usize, Label)> = texts_in(d, area).collect();
+    room_word_layers(d, &lines_in(d, area), &texts, unit_m)
+}
+
+fn room_word_layers(
+    d: &Drawing,
+    lines: &[[[f64; 2]; 2]],
+    texts: &[(usize, Label)],
+    unit_m: Option<f64>,
+) -> Vec<(usize, usize)> {
+    let named: Vec<&(usize, Label)> = texts.iter().filter(|(_, l)| is_room_word(&l.text)).collect();
+    if lines.is_empty() || named.is_empty() {
+        return Vec::new();
+    }
+    let p = Plan {
+        lines: lines.to_vec(),
+        labels: named.iter().map(|(_, l)| l.clone()).collect(),
+        splits: Vec::new(),
+        zones: Vec::new(),
+    };
+    let found = match unit_m {
+        Some(u) => crate::find(&p, &crate::Settings::new(u)),
+        None => match crate::guess_unit(&p) {
+            Some((_, found)) => found,
+            None => return Vec::new(),
+        },
+    };
+    let open: HashSet<usize> = found.open_tags.into_iter().collect();
+    let mut words: HashMap<usize, HashSet<&str>> = HashMap::new();
+    for (k, (i, l)) in named.iter().enumerate() {
+        if !open.contains(&k) {
+            words.entry(usize::from(d.texts.layer[*i])).or_default().insert(l.text.trim());
+        }
+    }
+    let mut counts: Vec<(usize, usize)> = words.into_iter().map(|(layer, w)| (layer, w.len())).collect();
+    counts.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    counts
+}
+
+/// The first layer, if it names at least 3 different rooms and twice as
+/// many as the next.
+fn pick(counts: &[(usize, usize)]) -> Option<usize> {
+    let &(layer, top) = counts.first()?;
+    let next = counts.get(1).map_or(0, |c| c.1);
+    (top >= 3 && top >= 2 * next).then_some(layer)
 }
 
 /// A text that names a kind of room, in English or Arabic: "BED ROOM",
@@ -284,14 +445,19 @@ mod tests {
 
     /// Three 4 × 4 m rooms in a row on a wall layer, and texts on layers 1–3.
     fn three_rooms(texts: &[(u16, &str, [f64; 2])]) -> Drawing {
+        three_rooms_on(["NAMES", "DOORS", "NOTES"], texts)
+    }
+
+    /// Three 4 × 4 rooms side by side, walls on layer 0, texts on layers 1–3.
+    fn three_rooms_on(layers: [&str; 3], texts: &[(u16, &str, [f64; 2])]) -> Drawing {
         let white = [255, 255, 255];
         let rooms: Vec<(u16, Vec<[f64; 2]>)> = [0.0, 4.0, 8.0]
             .iter()
             .map(|&x| (0, vec![[x, 0.0], [x + 4.0, 0.0], [x + 4.0, 4.0], [x, 4.0], [x, 0.0]]))
             .collect();
         let labels: Vec<(u16, &str, [f64; 2], f64)> = texts.iter().map(|&(l, t, at)| (l, t, at, 0.3)).collect();
-        Drawing::from_polylines(&[("A-WALL", white), ("NAMES", white), ("DOORS", white), ("NOTES", white)], &rooms)
-            .with_labels(&labels)
+        let layers = [("A-WALL", white), (layers[0], white), (layers[1], white), (layers[2], white)];
+        Drawing::from_polylines(&layers, &rooms).with_labels(&labels)
     }
 
     #[test]
@@ -318,6 +484,123 @@ mod tests {
         // Fewer than 3 different names: no guess.
         let few = [(1, "BATH", [2.0, 2.0]), (1, "BATH", [6.0, 2.0]), (1, "KITCHEN", [10.0, 2.0])];
         assert_eq!(guess_name_layer(&three_rooms(&few), area), None);
+    }
+
+    #[test]
+    fn names_come_from_tag_layers_that_name_rooms_else_the_guess_else_the_choice() {
+        let area = Rect::new([-10.0, -10.0], [20.0, 20.0]);
+        let tags = |p: &Plan| p.labels.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+        // Names on a layer named for tags: read as before.
+        let d = three_rooms_on(
+            ["A-AREA-IDEN", "DOORS", "0"],
+            &[(1, "G-1", [2.0, 2.0]), (1, "KITCHEN", [2.0, 1.5]), (2, "D01", [2.0, 1.0]), (1, "G-2", [6.0, 2.0])],
+        );
+        let (p, names) = plan_named(&d, area, None);
+        assert_eq!(names, Names::Named(vec![1]));
+        assert_eq!(tags(&p), ["G-1", "KITCHEN", "G-2"]);
+
+        // A layer named like ROOM holding door tags only, and the names on
+        // another layer, with a dimension and a section mark among them.
+        let texts = [
+            (1, "MD1", [2.0, 1.0]),
+            (1, "WD2", [6.0, 1.0]),
+            (3, "KITCHEN", [2.0, 2.0]),
+            (3, "BED ROOM", [6.0, 2.0]),
+            (3, "Bath", [10.0, 2.0]),
+            (3, "11", [10.0, 2.5]),
+            (3, "4.00", [6.0, 3.0]),
+            (3, "A", [2.0, 3.0]),
+        ];
+        let d = three_rooms_on(["A-Tags-ROOM", "DOORS", "0"], &texts);
+        let (p, names) = plan_named(&d, area, None);
+        assert_eq!(names, Names::Guessed(3));
+        // "11" is written beside "Bath", so it is Bath's number.
+        assert_eq!(tags(&p), ["KITCHEN", "BED ROOM", "Bath", "11"]);
+        assert_eq!(p.lines, plan(&d, area).lines);
+
+        // No room names anywhere: the layer named for tags all the same.
+        let d = three_rooms_on(["A-Tags-ROOM", "DOORS", "0"], &texts[..2]);
+        assert_eq!(plan_named(&d, area, None).1, Names::Named(vec![1]));
+        // Nothing at all.
+        let d = three_rooms_on(["A-Tags-ROOM", "DOORS", "0"], &[]);
+        let (p, names) = plan_named(&d, area, None);
+        assert_eq!((names, p.labels.len()), (Names::NotFound, 0));
+
+        // The engineer's choice wins, filtered when it isn't named for tags.
+        let d = three_rooms_on(["A-Tags-ROOM", "DOORS", "0"], &texts);
+        let (p, names) = plan_named(&d, area, Some("A-Tags-ROOM"));
+        assert_eq!((names, tags(&p)), (Names::Chosen(Some(1)), vec!["MD1".to_string(), "WD2".to_string()]));
+        let (p, names) = plan_named(&d, area, Some("0"));
+        assert_eq!(names, Names::Chosen(Some(3)));
+        assert_eq!(tags(&p), ["KITCHEN", "BED ROOM", "Bath", "11"]);
+        // A layer this drawing doesn't have: no tags, and it says so.
+        let (p, names) = plan_named(&d, area, Some("A-ANNO-IDEN"));
+        assert_eq!((names, p.labels.len()), (Names::Chosen(None), 0));
+    }
+
+    #[test]
+    fn numbers_count_beside_names_and_stray_texts_go_unlisted() {
+        let area = Rect::new([-10.0, -10.0], [20.0, 20.0]);
+        let texts = [
+            (3, "11", [1.0, 2.4]),
+            (3, "FAMILY HALL", [2.0, 2.0]),
+            (3, "BED ROOM", [6.0, 2.0]),
+            (3, "KITCHEN", [10.0, 2.0]),
+            // Stair steps, far from any name.
+            (3, "12", [9.0, 3.5]),
+            (3, "13", [9.4, 3.5]),
+            // A plan title and a room name outside every room.
+            (3, "GROUND FLOOR PLAN", [6.0, -3.0]),
+            (3, "STORE", [14.0, 2.0]),
+        ];
+        let d = three_rooms_on(["DOORS", "NOTES", "0"], &texts);
+        let (p, names) = plan_named(&d, area, None);
+        assert_eq!(names, Names::Guessed(3));
+        let read: Vec<&str> = p.labels.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(read, ["11", "FAMILY HALL", "BED ROOM", "KITCHEN", "GROUND FLOOR PLAN", "STORE"]);
+        let found = crate::find(&p, &crate::Settings::new(1.0));
+        let open: Vec<&str> = found.open_tags.iter().map(|&k| p.labels[k].text.as_str()).collect();
+        assert_eq!(open, ["GROUND FLOOR PLAN", "STORE"]);
+        // Listed: the room name, not the title; and a tag the engineer placed.
+        let mut with_mine = p.clone();
+        with_mine.labels.push(Label { text: "X-1".into(), at: [20.0, 20.0], height: 0.3 });
+        let mut open = found.open_tags.clone();
+        open.push(with_mine.labels.len() - 1);
+        let listed = open_to_list(&open, &with_mine, p.labels.len(), &names, &d);
+        let listed: Vec<&str> = listed.iter().map(|&k| with_mine.labels[k].text.as_str()).collect();
+        assert_eq!(listed, ["STORE", "X-1"]);
+        // On a layer named for tags, every text outside the rooms is listed.
+        assert_eq!(open_to_list(&open, &with_mine, p.labels.len(), &Names::Named(vec![3]), &d).len(), 3);
+        assert_eq!(open_to_list(&open, &with_mine, p.labels.len(), &Names::Chosen(Some(3)), &d).len(), 2);
+    }
+
+    #[test]
+    fn name_layers_count_different_room_words_inside_rooms() {
+        let area = Rect::new([-10.0, -10.0], [20.0, 20.0]);
+        let texts = [
+            (1, "KITCHEN", [2.0, 2.0]),
+            (1, "BED ROOM", [6.0, 2.0]),
+            (1, "BED ROOM", [10.0, 2.0]),
+            (2, "Bath", [6.0, 1.0]),
+            (2, "D01", [2.0, 1.0]),
+            // Outside every room: counts for nothing.
+            (3, "KITCHEN", [2.0, 6.0]),
+            (3, "BED ROOM", [6.0, 6.0]),
+        ];
+        let d = three_rooms(&texts);
+        assert_eq!(name_layers(&d, area, None), [(1, 2), (2, 1)]);
+        assert_eq!(name_layers(&d, area, Some(1.0)), [(1, 2), (2, 1)]);
+        assert_eq!(name_layers(&three_rooms(&[]), area, None), []);
+    }
+
+    #[test]
+    fn texts_that_could_be_tags() {
+        for yes in ["KITCHEN", "BED ROOM", "WC", "مطبخ", "11", "1-2", "G-01", "B12", "١٢"] {
+            assert!(could_be_tag(yes), "{yes}");
+        }
+        for no in ["4.00", "+0.60", "A", "1:100", "", "  ", "-", "12345678", "3.70x4.00"] {
+            assert!(!could_be_tag(no), "{no}");
+        }
     }
 
     #[test]

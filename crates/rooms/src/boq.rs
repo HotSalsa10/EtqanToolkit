@@ -33,6 +33,11 @@ pub struct Setup {
     /// every room of that name takes the type. Left out of files when empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub assign_by_name: BTreeMap<String, String>,
+    /// The layer room tags are read from, when the engineer chose one;
+    /// `None` finds it ([`crate::plan_named`]). Left out of files when not
+    /// chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub names_layer: Option<String>,
 }
 
 /// What a room's type is kept under: its number, or its name when it has
@@ -810,8 +815,10 @@ mod tests {
         let setup: Setup = serde_json::from_str(old).unwrap();
         assert!(setup.assign_by_name.is_empty());
         assert_eq!(serde_json::to_string(&setup).unwrap(), old);
+        assert_eq!(setup.names_layer, None);
         let mut named = setup.clone();
         named.assign_by_name.insert("BATH".into(), "WC".into());
+        named.names_layer = Some("A-ANNO-IDEN".into());
         let back: Setup = serde_json::from_str(&serde_json::to_string(&named).unwrap()).unwrap();
         assert_eq!(back, named);
     }
