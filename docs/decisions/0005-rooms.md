@@ -73,6 +73,6 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
     - On the 13 samples: right on all 13 views (whole sheets and single floors) where names exist as text, and no guess on the rest.
     - On 12 drawings it hadn't seen (electrical sheets of three projects, interior sheets), with the word list unchanged: right on all 11 views where it guessed, including names on "A_Text" and on a wall layer. Electrical label layers never won. One view went unguessed: its room words aren't in the list. No wrong guesses in 43 views.
     - The word list was written looking at the samples, and only one of the other drawings comes from an independent project. Expect misses on other offices' vocabulary; the engineer confirms the guess.
-    - One detection run per view: under 0.1 s on a floor, up to 10 s on a whole sheet (D06).
+    - One detection run per view: under 0.1 s on D04's ground floor, 1 s on D08's, up to 10 s on a whole sheet (D06).
 - **Nothing is reviewed or saved yet.** Every room is a suggestion; review states, edits and saving rooms with the drawing are later M1 steps (DESIGN §8).
 - **One answer key so far** (D01). More drawings with traced take-offs should join the done test as the office provides them.
