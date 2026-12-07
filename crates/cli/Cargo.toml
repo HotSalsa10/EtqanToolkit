@@ -12,5 +12,6 @@ path = "src/main.rs"
 [dependencies]
 etk-drawing.workspace = true
 etk-viewport.workspace = true
+etk-rooms.workspace = true
 anyhow.workspace = true
 png.workspace = true

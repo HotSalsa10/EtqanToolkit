@@ -3,6 +3,10 @@
 //! Wheel zooms at the pointer, the held wheel pans, a double-click of the
 //! wheel zooms to the main content (docs/DESIGN.md §6.1). View changes are
 //! instant and go into a view history, never the undo stack.
+//!
+//! Detected rooms are drawn over the tiles: a dashed outline each, and the
+//! selected one with the selection glow and the openings closed to measure
+//! it. A click picks the room under the pointer (DESIGN §8).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,10 +15,11 @@ use etk_drawing::Rect;
 use etk_viewport::{Camera, CanvasStyle, TILE};
 use futures::StreamExt as _;
 use gpui_kit::{
-    App, Bounds, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior,
-    Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PinchEvent, Pixels, Point, Render, RenderImage, Rgba, ScrollDelta, ScrollEvent, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
+    App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, Hitbox,
+    HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Point, Render, RenderImage, Rgba, ScrollDelta,
+    ScrollEvent, Styled as _, Subscription, Task, TestSupportExt as _, Window, canvas, div, fill, point,
+    prelude::FluentBuilder as _, px, size,
 };
 
 use gpui_kit::component::ActiveTheme as _;
@@ -22,6 +27,7 @@ use gpui_kit::component::ActiveTheme as _;
 use crate::actions::*;
 use crate::document::DrawingDoc;
 use crate::persist::SavedView;
+use crate::rooms::{Rooms, Row};
 use crate::tiles::{Sprite, TileStore};
 
 /// Zoom per wheel notch. To be matched side by side with AutoCAD's default
@@ -48,6 +54,7 @@ struct View {
 
 pub struct DrawingCanvas {
     doc: Entity<DrawingDoc>,
+    rooms: Entity<Rooms>,
     focus: FocusHandle,
     tiles: TileStore,
     camera: Option<Camera>,
@@ -72,11 +79,18 @@ pub struct DrawingCanvas {
     gesture_end: Option<Task<()>>,
     _receive: Task<()>,
     _observe_doc: Subscription,
+    _observe_rooms: Subscription,
 }
 
 impl DrawingCanvas {
     /// `start`: the view the user left this drawing at, if remembered.
-    pub fn new(doc: Entity<DrawingDoc>, style: CanvasStyle, start: Option<SavedView>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        doc: Entity<DrawingDoc>,
+        rooms: Entity<Rooms>,
+        style: CanvasStyle,
+        start: Option<SavedView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (drawing, visible) = {
             let d = doc.read(cx);
             (d.drawing().clone(), d.visible().clone())
@@ -103,8 +117,10 @@ impl DrawingCanvas {
             canvas.tiles.set_visible(doc.read(cx).visible().clone());
             cx.notify();
         });
+        let observe_rooms = cx.observe(&rooms, |_, _, cx| cx.notify());
         Self {
             doc,
+            rooms,
             focus: cx.focus_handle().tab_stop(true),
             tiles,
             camera: None,
@@ -120,7 +136,41 @@ impl DrawingCanvas {
             gesture_end: None,
             _receive: receive,
             _observe_doc: observe_doc,
+            _observe_rooms: observe_rooms,
         }
+    }
+
+    /// The part of the drawing in view, once the canvas has a size.
+    pub fn view_rect(&self) -> Option<Rect> {
+        self.camera.map(|cam| cam.world_rect())
+    }
+
+    /// Bring `rect` into view: pan to it if it is out of view, keeping the
+    /// zoom; zoom out to it if it doesn't fit.
+    pub fn reveal(&mut self, rect: Rect, cx: &mut Context<Self>) {
+        let Some(cam) = self.camera else { return };
+        let view = cam.world_rect();
+        let inside = rect.min[0] >= view.min[0]
+            && rect.max[0] <= view.max[0]
+            && rect.min[1] >= view.min[1]
+            && rect.max[1] <= view.max[1];
+        if inside || rect.is_empty() {
+            return;
+        }
+        if rect.width() > view.width() * 0.9 || rect.height() > view.height() * 0.9 {
+            let pad = rect.width().max(rect.height()) * 0.15;
+            return self.zoom_to(
+                Rect::new([rect.min[0] - pad, rect.min[1] - pad], [rect.max[0] + pad, rect.max[1] + pad]),
+                cx,
+            );
+        }
+        self.record_view();
+        if let Some(cam) = &mut self.camera {
+            cam.center = rect.center();
+            cam.snap();
+        }
+        self.record_view();
+        cx.notify();
     }
 
     /// The pointer position in drawing units, while over the canvas.
@@ -324,8 +374,22 @@ impl DrawingCanvas {
         self.schedule_gesture_end(cx);
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus, cx);
+        // A click picks the room under the pointer, or clears the pick.
+        if event.button == MouseButton::Left
+            && let Some(cam) = self.camera
+        {
+            let (x, y) = self.device_point(event.position, bounds);
+            let at = cam.to_world(x, y);
+            self.rooms.update(cx, |r, cx| r.pick_at(at, cx));
+        }
         if event.button == MouseButton::Middle {
             if event.click_count >= 2 {
                 self.panning = None;
@@ -412,8 +476,71 @@ impl DrawingCanvas {
         }
         let (sprites, complete) = self.tiles.plan(&cam);
         self.sharp = complete;
-        Frame { cam, sprites, evicted: self.tiles.take_evicted(), background: canvas_background(self.tiles.style()) }
+        let style = self.tiles.style();
+        Frame {
+            cam,
+            sprites,
+            evicted: self.tiles.take_evicted(),
+            background: canvas_background(style),
+            rooms: self.room_overlay(&cam, style, cx),
+        }
     }
+
+    /// The detected rooms in view, in window pixels relative to the canvas.
+    fn room_overlay(&self, cam: &Camera, style: CanvasStyle, cx: &App) -> Option<RoomOverlay> {
+        let rooms = self.rooms.read(cx);
+        let m = rooms.measured()?;
+        let view = cam.world_rect();
+        let sf = self.scale_factor as f64;
+        let to_px = |p: &[f64; 2]| {
+            let (x, y) = cam.to_px(*p);
+            point(px((x / sf) as f32), px((y / sf) as f32))
+        };
+        let mut outlines = Vec::new();
+        let mut selected = None;
+        for (i, room) in m.found.rooms.iter().enumerate() {
+            let mut b = Rect::EMPTY;
+            room.outline.iter().flatten().for_each(|p| b.include(*p));
+            if !b.intersects(&view) {
+                continue;
+            }
+            let contours: Vec<Vec<Point<Pixels>>> =
+                room.outline.iter().map(|c| c.iter().map(to_px).collect()).collect();
+            if rooms.selected() == Some(Row::Room(i)) {
+                let closures = m.closures_of(i).iter().map(|[a, b]| [to_px(a), to_px(b)]).collect();
+                selected = Some((contours.clone(), closures));
+            }
+            outlines.push(contours);
+        }
+        let rgba = |[r, g, b, a]: [u8; 4]| {
+            Hsla::from(Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 })
+        };
+        let [r, g, b] = style.room;
+        let [gr, gg, gb, _] = style.selection_glow;
+        Some(RoomOverlay {
+            outlines,
+            selected,
+            line: rgba([r, g, b, 255]),
+            glow: rgba(style.selection_glow),
+            // A faint fill shows what the selected room's area covers.
+            fill: rgba([gr, gg, gb, 38]),
+            keyline: rgba(style.selection_keyline),
+        })
+    }
+}
+
+/// Contours of one room, outer first, in window pixels.
+type Contours = Vec<Vec<Point<Pixels>>>;
+
+/// What the rooms add to a frame.
+struct RoomOverlay {
+    outlines: Vec<Contours>,
+    /// The selected room and the openings closed to measure it.
+    selected: Option<(Contours, Vec<[Point<Pixels>; 2]>)>,
+    line: Hsla,
+    glow: Hsla,
+    fill: Hsla,
+    keyline: Hsla,
 }
 
 /// What one frame paints.
@@ -422,6 +549,7 @@ struct Frame {
     sprites: Vec<Sprite>,
     evicted: Vec<Arc<RenderImage>>,
     background: Hsla,
+    rooms: Option<RoomOverlay>,
 }
 
 /// The canvas colour is drawing data (AutoCAD's model-space background),
@@ -523,7 +651,56 @@ fn paint(bounds: Bounds<Pixels>, hitbox: &Hitbox, frame: Frame, panning: bool, w
         let image_bounds = sprite_bounds(sprite, &frame.cam, bounds, sf);
         let _ = window.paint_image(bounds, image_bounds, Corners::default(), sprite.image.clone(), 0, false);
     }
+    if let Some(rooms) = &frame.rooms {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| paint_rooms(bounds, rooms, window));
+    }
     window.set_cursor_style(if panning { CursorStyle::ClosedHand } else { CursorStyle::Crosshair }, hitbox);
+}
+
+/// A path through `contours`, offset to the canvas's origin, closed.
+fn room_path(
+    mut builder: PathBuilder,
+    origin: Point<Pixels>,
+    contours: &[Vec<Point<Pixels>>],
+) -> Option<gpui_kit::Path> {
+    for c in contours.iter().filter(|c| c.len() >= 2) {
+        builder.move_to(origin + c[0]);
+        for p in &c[1..] {
+            builder.line_to(origin + *p);
+        }
+        builder.close();
+    }
+    builder.build().ok()
+}
+
+/// Rooms as suggestions: dashed outlines (DESIGN §8). The selected room gets
+/// a faint fill, the selection glow and keyline, and the openings closed to
+/// measure it, dashed in the glow colour.
+fn paint_rooms(bounds: Bounds<Pixels>, rooms: &RoomOverlay, window: &mut Window) {
+    let o = bounds.origin;
+    for contours in &rooms.outlines {
+        if let Some(path) = room_path(PathBuilder::stroke(px(1.5)).dash_array(&[px(6.), px(4.)]), o, contours) {
+            window.paint_path(path, rooms.line);
+        }
+    }
+    let Some((contours, closures)) = &rooms.selected else { return };
+    if let Some(path) = room_path(PathBuilder::fill(), o, contours) {
+        window.paint_path(path, rooms.fill);
+    }
+    if let Some(path) = room_path(PathBuilder::stroke(px(4.)), o, contours) {
+        window.paint_path(path, rooms.glow);
+    }
+    if let Some(path) = room_path(PathBuilder::stroke(px(1.)), o, contours) {
+        window.paint_path(path, rooms.keyline);
+    }
+    for [a, b] in closures {
+        let mut builder = PathBuilder::stroke(px(2.)).dash_array(&[px(3.), px(3.)]);
+        builder.move_to(o + *a);
+        builder.line_to(o + *b);
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, rooms.glow);
+        }
+    }
 }
 
 fn listen(bounds: Bounds<Pixels>, hitbox: Hitbox, entity: Entity<DrawingCanvas>, window: &mut Window) {
@@ -549,7 +726,7 @@ fn listen(bounds: Bounds<Pixels>, hitbox: Hitbox, entity: Entity<DrawingCanvas>,
         let (entity, hitbox) = (entity.clone(), hitbox.clone());
         move |e: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                entity.update(cx, |c, cx| c.on_mouse_down(e, window, cx));
+                entity.update(cx, |c, cx| c.on_mouse_down(e, bounds, window, cx));
             }
         }
     });

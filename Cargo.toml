@@ -11,6 +11,7 @@ publish = false
 etk-drawing = { path = "crates/drawing" }
 etk-viewport = { path = "crates/viewport" }
 etk-viewer = { path = "crates/viewer" }
+etk-rooms = { path = "crates/rooms" }
 gpui-kit = "0.12"
 futures = "0.3"
 # Same major version as GPUI uses; tiles are handed to GPUI as image frames.
@@ -30,6 +31,9 @@ harfrust = "0.12"
 skrifa = "0.44"
 unicode-bidi = "0.3.18"
 fontdb = "0.24"
+# Rooms (ADR-0005): polygon union for the spaces walls enclose, and Excel export.
+i_overlay = "9.2"
+rust_xlsxwriter = "0.105"
 
 # acadrust's compile step is ~20x slower unoptimised; keep dependencies fast in dev builds.
 [profile.dev.package."*"]

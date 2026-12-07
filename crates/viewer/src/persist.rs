@@ -97,6 +97,8 @@ pub struct Layout {
     pub layers_open: bool,
     pub issues_open: bool,
     pub left_tab: usize,
+    /// The bottom panel's tab: 0 Rooms, 1 Issues (as in M0, the default).
+    pub bottom_tab: usize,
     /// Logical pixels.
     pub left_width: Option<f32>,
     pub bottom_height: Option<f32>,
@@ -104,7 +106,14 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { layers_open: true, issues_open: false, left_tab: 0, left_width: None, bottom_height: None }
+        Self {
+            layers_open: true,
+            issues_open: false,
+            left_tab: 0,
+            bottom_tab: 1,
+            left_width: None,
+            bottom_height: None,
+        }
     }
 }
 

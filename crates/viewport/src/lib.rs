@@ -22,14 +22,35 @@ pub struct CanvasStyle {
     pub stand_in_opacity: f32,
     /// Draw 1-pixel strokes with tiny-skia's hairline rasteriser.
     pub hairline: bool,
+    /// Outline of a detected room: the room palette's "unassigned" grey,
+    /// darkened on white to reach 3:1 (docs/DESIGN.md §4.2).
+    pub room: [u8; 3],
+    /// Selection: a glow in AutoCAD's blue around a thin keyline, so one of
+    /// the two shows against any layer colour (DESIGN §4.2). RGBA.
+    pub selection_glow: [u8; 4],
+    pub selection_keyline: [u8; 4],
 }
 
 impl CanvasStyle {
     /// AutoCAD's default dark model-space background (RGB 33, 40, 48).
-    pub const DARK: CanvasStyle =
-        CanvasStyle { background: [33, 40, 48], aci7: [255, 255, 255], stand_in_opacity: 0.35, hairline: true };
-    pub const LIGHT: CanvasStyle =
-        CanvasStyle { background: [255, 255, 255], aci7: [0, 0, 0], stand_in_opacity: 0.35, hairline: true };
+    pub const DARK: CanvasStyle = CanvasStyle {
+        background: [33, 40, 48],
+        aci7: [255, 255, 255],
+        stand_in_opacity: 0.35,
+        hairline: true,
+        room: [221, 221, 221],
+        selection_glow: [95, 167, 255, 166],
+        selection_keyline: [0, 0, 0, 204],
+    };
+    pub const LIGHT: CanvasStyle = CanvasStyle {
+        background: [255, 255, 255],
+        aci7: [0, 0, 0],
+        stand_in_opacity: 0.35,
+        hairline: true,
+        room: [119, 119, 119],
+        selection_glow: [31, 104, 188, 166],
+        selection_keyline: [255, 255, 255, 230],
+    };
 }
 
 /// A tile on the grid of one scale.

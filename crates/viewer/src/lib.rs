@@ -14,6 +14,7 @@ mod layers;
 mod palette;
 pub mod persist;
 mod recent;
+mod rooms;
 mod sheets;
 mod tiles;
 mod workspace;

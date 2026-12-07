@@ -50,3 +50,9 @@ Status: accepted, 6 Dec 2026 (M0). Closes the TrueType gap in ADR-0003.
 - **Multi-line text:** line wrapping inside the box is acadrust's and isn't checked against AutoCAD. Inline font changes, bold and italic (`\f…;`) use the style's font.
 - **Fit and aligned text** (alignments 3 and 5) is placed from its end point at its natural width, not stretched between its two points.
 - **Not drawn:** vertical text, underline and overline (%%u, %%o), and fonts over 64 MiB.
+
+## Update, 7 Dec 2026 (M1): multi-line text keeps its layer
+
+- **Found:** acadrust 0.6.9 draws multi-line text one line at a time and drops the text's handle, so every line sat on layer 0 and belonged to no entity. Switching its layer off didn't hide it, and room tags (ADR-0005) couldn't be told from other text. acadrust's main branch keeps the handle; no release has it yet.
+- **Decision:** each line is given back to the multi-line text that contains its words (`crates/drawing/src/owners.rs`). When several texts contain them, the nearest one wins; outside blocks, texts outside blocks are preferred. Drop this once a release keeps the handle.
+- **Evidence:** D01's room tags now load on their area layer, which is what lets rooms be named. An end-to-end test writes two multi-line texts with the same words on two layers and checks each line lands on its own text's layer. Ignoring the owners, or choosing the farthest text, fails it.

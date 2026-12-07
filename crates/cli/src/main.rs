@@ -3,6 +3,7 @@
 //! ```text
 //! etk info <file.dwg>              (fonts: ETK_FONT_DIRS, separated like PATH)
 //! etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size 1920x1080] [--light] [--wide-lines] [--repeat N]
+//! etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--xlsx <out.xlsx>]
 //! ```
 
 use std::time::Instant;
@@ -16,9 +17,10 @@ fn main() -> anyhow::Result<()> {
     match args.first().map(String::as_str) {
         Some("info") => info(args.get(1).context("usage: etk info <file.dwg>")?),
         Some("render") => render(&args[1..]),
+        Some("rooms") => rooms(&args[1..]),
         _ => {
             eprintln!(
-                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]"
+                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--xlsx <out.xlsx>]"
             );
             std::process::exit(2);
         }
@@ -116,18 +118,7 @@ fn render(args: &[String]) -> anyhow::Result<()> {
         }
     }
     let d = open(input)?;
-    let rect = match view.as_str() {
-        "saved" => d.initial_view(),
-        "content" => d.content,
-        "extents" => d.bounds,
-        v if v.starts_with("cluster:") => d.clusters.get(v[8..].parse::<usize>()?).context("no such island")?.bounds,
-        v if v.starts_with("rect:") => {
-            let n: Vec<f64> = v[5..].split(',').map(str::parse).collect::<Result<_, _>>()?;
-            let [x0, y0, x1, y1] = n[..] else { bail!("rect:x0,y0,x1,y1") };
-            Rect::new([x0, y0], [x1, y1])
-        }
-        other => bail!("unknown view {other}"),
-    };
+    let rect = view_rect(&d, &view)?;
     let cam = Camera::fit(rect, w, h);
     let visible = file_visibility(&d);
     let mut best = f64::MAX;
@@ -143,5 +134,75 @@ fn render(args: &[String]) -> anyhow::Result<()> {
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()?.write_image_data(&img)?;
+    Ok(())
+}
+
+fn view_rect(d: &Drawing, view: &str) -> anyhow::Result<Rect> {
+    Ok(match view {
+        "saved" => d.initial_view(),
+        "content" => d.content,
+        "extents" => d.bounds,
+        v if v.starts_with("cluster:") => d.clusters.get(v[8..].parse::<usize>()?).context("no such island")?.bounds,
+        v if v.starts_with("rect:") => {
+            let n: Vec<f64> = v[5..].split(',').map(str::parse).collect::<Result<_, _>>()?;
+            let [x0, y0, x1, y1] = n[..] else { bail!("rect:x0,y0,x1,y1") };
+            Rect::new([x0.min(x1), y0.min(y1)], [x0.max(x1), y0.max(y1)])
+        }
+        other => bail!("unknown view {other}"),
+    })
+}
+
+/// Rooms in a view of the drawing, as a table, and optionally as an Excel sheet.
+fn rooms(args: &[String]) -> anyhow::Result<()> {
+    let Some(input) = args.first() else { bail!("usage: etk rooms <file.dwg> [options]") };
+    let (mut view, mut unit, mut xlsx) = ("saved".to_string(), None, None);
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--view" => view = it.next().context("--view needs a value")?.clone(),
+            "--unit" => {
+                unit = Some(match it.next().context("--unit needs m, cm or mm")?.as_str() {
+                    "m" => 1.0,
+                    "cm" => 0.01,
+                    "mm" => 0.001,
+                    other => bail!("unknown unit {other}"),
+                })
+            }
+            "--xlsx" => xlsx = Some(it.next().context("--xlsx needs a file")?.clone()),
+            other => bail!("unknown option {other}"),
+        }
+    }
+    let d = open(input)?;
+    let plan = etk_rooms::plan(&d, view_rect(&d, &view)?);
+    let t = Instant::now();
+    let (unit_m, found) = match unit {
+        Some(u) => (u, etk_rooms::find(&plan, &etk_rooms::Settings::new(u))),
+        None => etk_rooms::guess_unit(&plan).context("no rooms found in any unit; try --unit")?,
+    };
+    println!(
+        "{} lines, {} tag lines | unit {unit_m} m | {} rooms, {:.2} m² | {} openings closed | {:.0} ms",
+        plan.lines.len(),
+        plan.labels.len(),
+        found.rooms.len(),
+        found.total_m2(),
+        found.closures.len(),
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    for r in &found.rooms {
+        println!("{:>10.2} m²  {:>8.2} m  {:<10} {}", r.area_m2, r.perimeter_m, r.number, r.name);
+    }
+    if !found.untagged.is_empty() {
+        let list: Vec<String> = found.untagged.iter().map(|s| format!("{:.2}", s.area_m2)).collect();
+        println!("untagged spaces (m²): {}", list.join(", "));
+    }
+    if !found.open_tags.is_empty() {
+        let list: Vec<&str> = found.open_tags.iter().map(|&i| plan.labels[i].text.as_str()).collect();
+        println!("tags not in an enclosed space: {}", list.join(" | "));
+    }
+    if let Some(out) = xlsx {
+        let name = d.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        etk_rooms::xlsx::write(&found, &plan.labels, &name, std::path::Path::new(&out))?;
+        println!("wrote {out}");
+    }
     Ok(())
 }

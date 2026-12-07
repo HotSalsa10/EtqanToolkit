@@ -1,0 +1,284 @@
+//! Closing openings at the wall face.
+//!
+//! A wall's face is a line that stops at each door or arch and starts again
+//! on the far side; its other face, a wall's thickness away, stops there too.
+//! Where two pieces of one straight line face each other across a gap no
+//! wider than the widest opening, the parallel face has a gap in the same
+//! place, each end meets a line that turns off it (the jamb, or a wall), and
+//! nothing crosses the gap, the gap is an opening: a line is added across it.
+//!
+//! Breaks of a few centimetres in a straight line (drafting gaps, glazing
+//! broken at its mullions) are joined whatever is around them.
+
+use std::collections::HashMap;
+
+/// Lines across the openings in `lines`. `tol` is how far apart two lines
+/// can be and still be one, `join` the widest break joined unconditionally,
+/// `max` the widest opening and `wall` the thickest wall, all in drawing units.
+pub(crate) fn close(lines: &[[[f64; 2]; 2]], tol: f64, join: f64, max: f64, wall: f64) -> Vec<[[f64; 2]; 2]> {
+    let grid = Grid::new(lines, max.max(tol * 10.0));
+    let mut out = Vec::new();
+
+    // Lines by direction, then by distance from the origin across it.
+    let mut dirs: Vec<(f64, usize)> = Vec::new();
+    for (i, [a, b]) in lines.iter().enumerate() {
+        if super::dist(*a, *b) <= tol {
+            continue;
+        }
+        let mut angle = (b[1] - a[1]).atan2(b[0] - a[0]);
+        if angle < 0.0 {
+            angle += std::f64::consts::PI;
+        }
+        // Nearly horizontal lines come out near 0 or near 180°: keep them together.
+        if angle > std::f64::consts::PI - SAME_ANGLE {
+            angle -= std::f64::consts::PI;
+        }
+        dirs.push((angle, i));
+    }
+    dirs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut start = 0;
+    while start < dirs.len() {
+        let mut end = start + 1;
+        while end < dirs.len() && dirs[end].0 - dirs[end - 1].0 <= SAME_ANGLE {
+            end += 1;
+        }
+        let group: Vec<usize> = dirs[start..end].iter().map(|d| d.1).collect();
+        let angle = dirs[start].0;
+        let d = [angle.cos(), angle.sin()];
+        close_parallel(lines, &group, d, [tol, join, max, wall], &grid, &mut out);
+        start = end;
+    }
+    out
+}
+
+/// Lines whose directions differ by less than this (radians) are parallel.
+const SAME_ANGLE: f64 = 1e-4;
+
+fn close_parallel(
+    lines: &[[[f64; 2]; 2]],
+    group: &[usize],
+    d: [f64; 2],
+    [tol, join, max, wall]: [f64; 4],
+    grid: &Grid,
+    out: &mut Vec<[[f64; 2]; 2]>,
+) {
+    let n = [-d[1], d[0]];
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    // (offset across, start along, end along)
+    let mut spans: Vec<(f64, f64, f64)> = group
+        .iter()
+        .map(|&i| {
+            let [a, b] = lines[i];
+            let (ta, tb) = (dot(a, d), dot(b, d));
+            ((dot(a, n) + dot(b, n)) / 2.0, ta.min(tb), ta.max(tb))
+        })
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    // The gaps in each straight line: (offset, from, to).
+    let mut gaps: Vec<(f64, f64, f64)> = Vec::new();
+    let mut i = 0;
+    while i < spans.len() {
+        let mut j = i + 1;
+        while j < spans.len() && spans[j].0 - spans[j - 1].0 <= tol {
+            j += 1;
+        }
+        let offset = spans[i..j].iter().map(|s| s.0).sum::<f64>() / (j - i) as f64;
+        let mut line: Vec<(f64, f64)> = spans[i..j].iter().map(|s| (s.1, s.2)).collect();
+        line.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut reach = line[0].1;
+        for &(s, e) in &line[1..] {
+            if s - reach > tol && s - reach <= max {
+                gaps.push((offset, reach, s));
+            }
+            reach = reach.max(e);
+        }
+        i = j;
+    }
+
+    // Gaps sorted by offset, so a wall's other face is a short search away.
+    for (k, &(offset, from, to)) in gaps.iter().enumerate() {
+        let width = to - from;
+        let at = |t: f64| [n[0] * offset + d[0] * t, n[1] * offset + d[1] * t];
+        if width <= join {
+            out.push([at(from), at(to)]);
+            continue;
+        }
+        let paired = gaps.iter().enumerate().any(|(m, &(o, f, t))| {
+            let apart = (o - offset).abs();
+            let overlap = to.min(t) - from.max(f);
+            m != k && apart > 2.0 * tol && apart <= wall && overlap >= 0.5 * width.min(t - f)
+        });
+        if !paired {
+            continue;
+        }
+        let (p, q) = (at(from), at(to));
+        if grid.turns_off(lines, p, d, tol) && grid.turns_off(lines, q, d, tol) && !grid.crosses(lines, p, q, tol) {
+            out.push([p, q]);
+        }
+    }
+}
+
+/// Lines by grid cell, to find the ones near a point quickly.
+struct Grid {
+    cell: f64,
+    cells: HashMap<(i64, i64), Vec<u32>>,
+}
+
+impl Grid {
+    fn new(lines: &[[[f64; 2]; 2]], cell: f64) -> Grid {
+        let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        for (i, [a, b]) in lines.iter().enumerate() {
+            let (x0, x1) = ((a[0].min(b[0]) / cell).floor() as i64, (a[0].max(b[0]) / cell).floor() as i64);
+            let (y0, y1) = ((a[1].min(b[1]) / cell).floor() as i64, (a[1].max(b[1]) / cell).floor() as i64);
+            // A line across a huge area (a border) is not a wall: skip it here.
+            if (x1 - x0 + 1) * (y1 - y0 + 1) > 4096 {
+                continue;
+            }
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    cells.entry((x, y)).or_default().push(i as u32);
+                }
+            }
+        }
+        Grid { cell, cells }
+    }
+
+    fn near(&self, p: [f64; 2], q: [f64; 2]) -> impl Iterator<Item = usize> + '_ {
+        let (x0, x1) = ((p[0].min(q[0]) / self.cell).floor() as i64, (p[0].max(q[0]) / self.cell).floor() as i64);
+        let (y0, y1) = ((p[1].min(q[1]) / self.cell).floor() as i64, (p[1].max(q[1]) / self.cell).floor() as i64);
+        let mut ids: Vec<usize> = (x0..=x1)
+            .flat_map(|x| (y0..=y1).map(move |y| (x, y)))
+            .filter_map(|c| self.cells.get(&c))
+            .flatten()
+            .map(|&i| i as usize)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+    }
+
+    /// A line not parallel to `d` passes within `tol` of `p`: a jamb or a wall.
+    fn turns_off(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], d: [f64; 2], tol: f64) -> bool {
+        self.near(p, p).any(|i| {
+            let [a, b] = lines[i];
+            let len = super::dist(a, b);
+            len > tol && ((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0]).abs() / len > 0.5 && seg_dist(p, a, b) <= tol
+        })
+    }
+
+    /// A line crosses the gap from `p` to `q` away from its ends.
+    fn crosses(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], q: [f64; 2], tol: f64) -> bool {
+        let len = super::dist(p, q);
+        let u = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+        let (p2, q2) = ([p[0] + u[0] * tol, p[1] + u[1] * tol], [q[0] - u[0] * tol, q[1] - u[1] * tol]);
+        self.near(p, q).any(|i| {
+            let [a, b] = lines[i];
+            proper_cross(p2, q2, a, b)
+        })
+    }
+}
+
+fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 > 0.0 { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    super::dist(p, [a[0] + ab[0] * t, a[1] + ab[1] * t])
+}
+
+fn proper_cross(p: [f64; 2], q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    let side = |o: [f64; 2], s: [f64; 2], t: [f64; 2]| (s[0] - o[0]) * (t[1] - o[1]) - (s[1] - o[1]) * (t[0] - o[0]);
+    let (d1, d2) = (side(a, b, p), side(a, b, q));
+    let (d3, d4) = (side(p, q, a), side(p, q, b));
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 0.2 thick wall along y = 0 with a 0.9 opening from x = 2 to 2.9.
+    fn wall_with_door() -> Vec<[[f64; 2]; 2]> {
+        vec![
+            [[0.0, 0.0], [2.0, 0.0]],
+            [[2.9, 0.0], [6.0, 0.0]],
+            [[0.0, 0.2], [2.0, 0.2]],
+            [[2.9, 0.2], [6.0, 0.2]],
+            // Jambs.
+            [[2.0, 0.0], [2.0, 0.2]],
+            [[2.9, 0.0], [2.9, 0.2]],
+        ]
+    }
+
+    fn near(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
+        let same = |p: [f64; 2], q: [f64; 2]| super::super::dist(p, q) < 1e-9;
+        (same(a[0], b[0]) && same(a[1], b[1])) || (same(a[0], b[1]) && same(a[1], b[0]))
+    }
+
+    #[test]
+    fn a_door_is_closed_on_both_faces() {
+        let out = close(&wall_with_door(), 0.002, 0.1, 6.0, 1.0);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().any(|&l| near(l, [[2.0, 0.0], [2.9, 0.0]])));
+        assert!(out.iter().any(|&l| near(l, [[2.0, 0.2], [2.9, 0.2]])));
+    }
+
+    #[test]
+    fn openings_wider_than_the_limit_stay_open() {
+        assert!(close(&wall_with_door(), 0.002, 0.1, 0.8, 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_line_that_just_ends_is_not_an_opening() {
+        // No jambs: two separate lines that happen to be in line.
+        let lines = vec![[[0.0, 0.0], [2.0, 0.0]], [[2.9, 0.0], [6.0, 0.0]]];
+        assert!(close(&lines, 0.002, 0.1, 6.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn lines_in_line_without_a_wall_behind_them_are_not_an_opening() {
+        // Two rooms 4 m deep whose fronts happen to line up 6 m apart.
+        let mut lines = Vec::new();
+        for x in [0.0, 10.0] {
+            lines.extend([
+                [[x, 0.0], [x + 4.0, 0.0]],
+                [[x + 4.0, 0.0], [x + 4.0, 4.0]],
+                [[x + 4.0, 4.0], [x, 4.0]],
+                [[x, 4.0], [x, 0.0]],
+            ]);
+        }
+        assert!(close(&lines, 0.002, 0.1, 6.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_small_break_in_a_line_is_joined() {
+        // Glazing broken for 4 cm at a mullion, nothing else around.
+        let lines = vec![[[0.0, 0.0], [2.0, 0.0]], [[2.04, 0.0], [6.0, 0.0]]];
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert_eq!(out.len(), 1);
+        assert!(near(out[0], [[2.0, 0.0], [2.04, 0.0]]));
+        assert!(close(&lines, 0.002, 0.03, 6.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_wall_across_the_gap_means_it_is_not_an_opening() {
+        let mut lines = wall_with_door();
+        lines.push([[2.45, -1.0], [2.45, 1.0]]);
+        assert!(close(&lines, 0.002, 0.1, 6.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn tilted_walls_are_closed_too() {
+        let (c, s) = (0.6f64.cos(), 0.6f64.sin());
+        let turn = |p: [f64; 2]| [p[0] * c - p[1] * s + 100.0, p[0] * s + p[1] * c - 40.0];
+        let lines: Vec<_> = wall_with_door().into_iter().map(|[a, b]| [turn(a), turn(b)]).collect();
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().any(|&l| near_tol(l, [turn([2.0, 0.0]), turn([2.9, 0.0])])));
+    }
+
+    fn near_tol(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
+        let same = |p: [f64; 2], q: [f64; 2]| super::super::dist(p, q) < 1e-6;
+        (same(a[0], b[0]) && same(a[1], b[1])) || (same(a[0], b[1]) && same(a[1], b[0]))
+    }
+}

@@ -184,7 +184,7 @@ Key: `[o]`/`[ ]` layer on/off, `#` colour swatch, `F` frozen in the drawing (rea
 
 - No toolbar in M0: the few view commands live in menus, the context menu, keys and the status bar, and a toolbar would take 32 px of canvas height. [proposal; gpui-kit "do less"]
 - Title bar: gpui-kit TitleBar, 32 px, with the menu bar inside. It keeps every system behaviour: all empty space drags, double-click maximises, right-click opens the system menu, caption buttons always visible, dimmed when inactive. Title "<drawing> - Etqan Toolkit", full path in a tooltip; the title text still drags the window like empty space (GPUI passes caption-area pointer moves to the app on Windows, so the tooltip shows; check both on Windows). Alt/F10 access keys and Snap layouts: to verify in gpui-kit. [MS Fluent title bar; MS Win32]
-- Menus: File (Open drawing…, Open recent, Close, Choose fonts folder…, Exit; Settings… takes the fonts item's place once it exists), Edit (Undo, Redo), View (zoom commands, Go to sheet…, panels, Reset layout, Theme, Canvas background), Help (Keyboard shortcuts, What's new, About). "What's new" is added with the first release after 0.1.0; until then there is nothing to list. About shows the name, version and one line on what the app does, with "Copy version info" (name, version, system) for problem reports; Close has focus, so Enter or Esc closes it. [MS Win32 About; proposal]
+- Menus: File (Open drawing…, Open recent, Close, Choose fonts folder…, Exit; Settings… takes the fonts item's place once it exists), Edit (Undo, Redo), View (zoom commands, Go to sheet…, panels, Reset layout, Theme, Canvas background), Rooms (M1, §5.2a), Help (Keyboard shortcuts, What's new, About). "What's new" is added with the first release after 0.1.0; until then there is nothing to list. About shows the name, version and one line on what the app does, with "Copy version info" (name, version, system) for problem reports; Close has focus, so Enter or Esc closes it. [MS Win32 About; proposal]
 - Left dock: Layers and Sheets tabs (§6.3). Bottom dock: Issues, hidden until opened. [ADR-0001; research inference]
 - Status bar, left: issues count (hidden at 0), running job (label, bar, Cancel), selection count. Right: cursor X and Y, units ("mm" from the drawing, or "Unitless"), zoom as % of the view the drawing opened at. Clicking the zoom opens the zoom commands above it (Zoom in, Zoom out | Zoom to main content, Zoom extents, Previous view, Next view, the last two greyed without history); its tooltip says what 100% is. Closing the menu gives focus back to what had it, so a mouse user stays in the drawing. Model space has no natural 100%, and a saved view can be hundreds of times smaller than the main content (D01: 97,662%), so the opening view is the reference; panels and window size never change the number. Segments are separated by space, not middle dots. [NN/g heuristic 1; research inference; proposal]
 
@@ -213,6 +213,49 @@ Key: `[o]`/`[ ]` layer on/off, `#` colour swatch, `F` frozen in the drawing (rea
 - Left dock adds Room types (swatch, name, count, total, "to review" badge). Layers gains a detection-role column (W wall, D door, window, - ignore). [research inference]
 - Right dock: Inspector (Ctrl+1, AutoCAD's Properties key) with status, provenance (§8) and Confirm, Reject, Reclassify. Bottom dock: Quantities across the full width (wide tables need width) next to Issues, with a segmented status filter. [Autodesk; research inference; OpenAI]
 - Canvas tool strip (32 px, top of canvas): Select, Add room, Boundary as icon buttons, "Detect rooms…" as a labelled button. Status bar adds review counts and save state ("Saving…", then "Saved"). [research inference]
+
+### 5.2a M1 step 1: rooms in view (shipped)
+
+The first M1 step (ADR-0005) measures rooms, links them to the plan and exports them. §5.2 stays the target; this is the part built so far.
+
+```
++---------------------------------------------------------------------------+
+| [ic] File  Edit  View  Rooms  Help   A102.dwg - Etqan Toolkit [_] [ ] [X] |
++-----------------+---------------------------------------------------------+
+| Layers  Sheets  |  every measured room: dashed outline                    |
+| …               |  selected room: glow fill, glow and keyline outline,    |
+|                 |  its closed openings dashed in the glow colour          |
++-----------------+---------------------------------------------------------+
+| Rooms  Issues (4)                                                     [x] |
+| 23 rooms  2,160.33 m²  [!] 9 tags not measured                            |
+|                 1 unit = 1 m (guessed) v  Detect rooms in view  Export to Excel… |
+| [ ] Room   Name                                Area (m²)  Perimeter (m)   |
+|     G-1    بهو المدخل                             160.26          58.31   |
+| [!] مستودع  (not measured)                                                |
+|     Total                                      2,160.33                   |
++---------------------------------------------------------------------------+
+| Detecting rooms… Cancel                                  mm  1,946%       |
++---------------------------------------------------------------------------+
+```
+
+- **Rooms menu** (between View and Help): Detect rooms in view (Ctrl+R); Drawing unit ▸ Guess from room tags, then Metres, Centimetres, Millimetres, the one in use checked; separator; Export rooms to Excel… (Ctrl+Shift+E), available once rooms are measured. [proposal; MS Win32 menus]
+- **Scope is the view.** The engineer zooms to one floor and detects; nothing runs over the whole drawing on its own (§8). Walls, columns and glazing are read from layers named like WALL, COLS or GLAZ, room tags from layers named like AREA or ROOM; layers that are off count too, so rooms don't change when a layer is switched off. Over 150,000 wall lines in view the command stops and says to zoom in. [ADR-0005]
+- **Unit.** Guessed from the height of the room tags (about 0.3 m on paper's scale) and shown as "1 unit = 1 m (guessed)", with a tooltip saying how and to change it if the areas look wrong. A unit chosen in the menu or the panel's unit button is used until changed, for this drawing, and detection runs again at once where it last looked. Not remembered between sessions yet. [ADR-0005]
+- **Running.** Off the UI thread. After 300 ms the status bar shows "Detecting rooms…" with Cancel; Cancel keeps what was shown before (§7). A new detection drops a running one's result. [§7]
+- **Bottom dock: Rooms | Issues tabs.** Ctrl+J opens and closes the dock; the tab stays as last left (Issues by default, as in M0). Detecting opens the dock on Rooms; "Show issues" and the status-bar issues count open it on Issues; ✕ closes the dock. [proposal]
+- **Rooms table** (compact rows, §4.3–4.4): room number, name, area (m², 2 decimals), perimeter (m, 2 decimals), largest first. Names are the tag's other lines, read as the drafter wrote them (same row right to left); one space with several numbers is one row, numbers and names joined with " + ". Tags with no closed outline around them follow the rooms, with a warning icon and "not measured", so nothing is dropped silently. The total row sits below the list (sticky, semibold, line above). [§4.4; HAX G10]
+- **Two-way link (§8):** a click or arrow key selects a row and the plan shows that room with the selection glow, panning it into view only if it is off screen. Double-click or Enter frames it with a 15% margin; Previous view (Alt+Left) goes back. A click on the plan selects the room under the pointer and scrolls its row into view; a click outside every room clears it. Esc clears the selection and returns focus to the drawing. F6 reaches the table. Hover linking comes later. [§8; Bluebeam; Autodesk Takeoff]
+- **Canvas.** Each measured room: a dashed 1.5 px outline (6 on, 4 off) in the canvas room colour. The selected room: the glow colour at 15% as fill, a 4 px glow outline and a 1 px keyline, and its closed openings dashed 2 px in the glow colour, so it is clear where the measurement crossed a door. Colours live in the canvas theme (dark and light). [§4.2; §8 Suggested]
+- **No review yet.** Every room is what §8 calls Suggested (dashed, no fill), and the total is what was measured, labelled "rooms", not "confirmed". Review states, the Inspector, room types, labels on the canvas, hover linking, layer roles, the tool strip, drawn boundaries, the pre-export checklist and saving rooms with the drawing come in later M1 steps. [§8]
+- **States and copy** (§9, §10):
+  - before detecting: "No rooms detected yet." / "Zoom to one floor plan, then detect the rooms in view (Ctrl+R)." and a primary "Detect rooms in view" button;
+  - running, first time: "Detecting rooms…";
+  - too much: "Too much in view to detect rooms: 160,000 wall lines." / "Zoom in to one floor plan and detect again.";
+  - no walls: "No wall lines in view." / "Rooms are found from walls on layers named like WALL, COLS or GLAZ.";
+  - no closed rooms: "No closed rooms in view." / "Rooms need walls that close them and a tag on a layer named like AREA or ROOM.";
+  - spaces without tags: "3 closed spaces without room tags in view." / "Room names and numbers are read from layers named like AREA or ROOM.";
+  - failure: "Room detection stopped: <why>." / "Zoom in to one floor plan and detect again."
+- **Export.** The save dialog opens beside the drawing with "<drawing> rooms.xlsx"; the dialog asks before replacing a file (§6.5). The workbook is written off the UI thread. Done: notification "Exported to <name>" with Show in folder. Failed: "Couldn't save <name>: <cause>. If it is open in Excel, close it and export again." The sheet is Arabic, right to left: number, name, area, perimeter, a SUM total, a note on how areas are measured with the source drawing, the unmeasured tags, and a second sheet for closed spaces without a name. [§6.5; §9; ADR-0005]
 
 ### 5.3 Sizes, persistence, narrowing
 
@@ -273,7 +316,7 @@ Key: `[o]`/`[ ]` layer on/off, `#` colour swatch, `F` frozen in the drawing (rea
 - AutoCAD keys keep AutoCAD meanings: Ctrl+1 Inspector (Properties); Ctrl+9 reserved for a command box; F3 reserved for snap in the canvas (find-next elsewhere); F8 reserved for ortho. Don't bind Ctrl+L. [Autodesk]
 - New keys only for frequent commands, from Win32's free set: Ctrl+G/J/K/M/R/T, Ctrl+digit, F7/F9/F12, Shift+F-keys, Alt+F-keys except F4; Ctrl+Shift+letter for less frequent ones. Never Alt+letter, Ctrl+Alt (AltGr), the Windows key, three modifiers, locale-specific characters (@ $ { } [ ] \ ~ | ^ ' < >) or Ctrl+Q. No single-letter keys in M0–M1: typing in the canvas is kept for a possible AutoCAD-style command box. [MS Win32; GNOME; research inference]
 - Bindings are scoped by context (Workspace, Canvas, Table, TextInput) and live in a user-editable keymap. Every shortcut must work with the Arabic keyboard layout active (test). [Zed; MS scoped accelerators]
-- New bindings in M0–M1: Ctrl+Shift+P palette; Ctrl+0 main content; Alt+Left/Right view history; Ctrl+G go to sheet; Ctrl+Shift+L layers dock; Ctrl+J bottom dock; Ctrl+M hide or show all docks; Ctrl+, settings; Ctrl+? shortcut sheet; M1: Ctrl+1 inspector, Ctrl+Shift+E export to Excel. [proposal; research inference; GNOME]
+- New bindings in M0–M1: Ctrl+Shift+P palette; Ctrl+0 main content; Alt+Left/Right view history; Ctrl+G go to sheet; Ctrl+Shift+L layers dock; Ctrl+J bottom dock; Ctrl+M hide or show all docks; Ctrl+, settings; Ctrl+? shortcut sheet; M1: Ctrl+R detect rooms in view, Ctrl+1 inspector, Ctrl+Shift+E export to Excel. [proposal; research inference; GNOME]
 
 ### 6.5 Menus, undo, saving, files
 
@@ -349,7 +392,10 @@ Key: `[o]`/`[ ]` layer on/off, `#` colour swatch, `F` frozen in the drawing (rea
 | room, room type (M1) | a closed area on the plan; its category, with a colour | space, zone, polygon; class, condition |
 | quantity (M1) | a measured value with a unit | metric, value |
 | Suggested, Confirmed, Edited, Rejected | review states | AI result, auto, verified |
-| Detect rooms | the command | AI, smart, magic |
+| Detect rooms | the command; "Detect rooms in view" in M1 step 1 | AI, smart, magic |
+| room tag (M1) | the number and name written in a room, on an area or room layer | label, text, annotation |
+| not measured (M1) | a room tag with no closed outline around it | failed, error, missing |
+| drawing unit (M1) | what one unit of the drawing is in metres | scale, units setting |
 
 Examples: "3 SHX fonts are missing, so 214 texts use a stand-in font; Arabic may show as Latin letters. Choose fonts folder…", not "Font error!". "Can't open plan.dwg: this DWG version isn't supported. In AutoCAD, save a copy in an older DWG format and open that.", not an error code. "Exported to BOQ-A102.xlsx" with Show in folder, not "Export completed successfully!".
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use etk_drawing::{Drawing, MissingFont};
-use etk_viewer::{ChooseFontsFolder, Region, Workspace, persist};
+use etk_viewer::{ChooseFontsFolder, DetectRooms, Region, Workspace, persist};
 use gpui_kit::component::{GlobalState, WindowExt as _, menu::AppMenuBar};
 use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
@@ -464,7 +464,10 @@ fn the_shortcut_sheet_lists_real_keys_and_searches_them(cx: &mut TestAppContext)
     cx.update_window(handle, |_, window, cx| {
         assert!(window.has_active_dialog(cx), "F1 opens the sheet");
         let rows = shortcut_rows(window);
-        assert!(rows.iter().any(|r| r.starts_with("Issues, ") && r.ends_with('J')), "keys come from the keymap: {rows:?}");
+        assert!(
+            rows.iter().any(|r| r.starts_with("Issues, ") && r.ends_with('J')),
+            "keys come from the keymap: {rows:?}"
+        );
         assert!(!rows.iter().any(|r| r.starts_with("Zoom extents")), "commands without a key are left out: {rows:?}");
         assert!(!rows.iter().any(|r| r == "Context menu, Right-click"), "the last row starts off screen: {rows:?}");
         // The list wraps: Up from the search goes to the last row.
@@ -511,8 +514,10 @@ fn about_shows_the_version_and_enter_closes_it(cx: &mut TestAppContext) {
     })
     .unwrap();
     settle(cx, handle);
-    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx), "Close has focus, so Enter closes"))
-        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx), "Close has focus, so Enter closes")
+    })
+    .unwrap();
 }
 
 /// Help menu items open their dialogs with focus inside, though the menu
@@ -530,7 +535,8 @@ fn help_menu_dialogs_take_the_keyboard(cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| window.press("escape", cx)).unwrap();
         settle(cx, handle);
         for _ in 0..4 {
-            let at_menus = cx.update_window(handle, |_, window, cx| region(&ws, window, cx)).unwrap() == Some(Region::MenuBar);
+            let at_menus =
+                cx.update_window(handle, |_, window, cx| region(&ws, window, cx)).unwrap() == Some(Region::MenuBar);
             if at_menus {
                 break;
             }
@@ -561,7 +567,11 @@ fn help_menu_dialogs_take_the_keyboard(cx: &mut TestAppContext) {
         settle(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             if typed && downs == 1 {
-                assert_eq!(shortcut_rows(window), ["Next region, F6", "Previous region, Shift+F6"], "typing reaches the search");
+                assert_eq!(
+                    shortcut_rows(window),
+                    ["Next region, F6", "Previous region, Shift+F6"],
+                    "typing reaches the search"
+                );
             }
             window.press("escape", cx);
         })
@@ -596,7 +606,9 @@ fn the_shortcut_sheet_fits_the_smallest_window(cx: &mut TestAppContext) {
         let bottom = window
             .elements()
             .into_iter()
-            .filter(|e| matches!(e.path().last(), Some(gpui_kit::ElementId::NamedInteger(name, _)) if name == "shortcut"))
+            .filter(
+                |e| matches!(e.path().last(), Some(gpui_kit::ElementId::NamedInteger(name, _)) if name == "shortcut"),
+            )
             .filter(|e| e.visible())
             .map(|e| e.bounds().bottom())
             .fold(px(0.), |a, b| a.max(b));
@@ -615,14 +627,7 @@ fn the_status_bar_zoom_opens_the_zoom_commands(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             menu_items(window),
-            [
-                "Zoom in",
-                "Zoom out",
-                "Zoom to main content",
-                "Zoom extents",
-                "Previous view (off)",
-                "Next view (off)",
-            ]
+            ["Zoom in", "Zoom out", "Zoom to main content", "Zoom extents", "Previous view (off)", "Next view (off)",]
         );
         window.press("down", cx);
         window.press("enter", cx);
@@ -749,4 +754,163 @@ fn missing_fonts_lead_to_choosing_a_fonts_folder(cx: &mut TestAppContext) {
     for dir in [elsewhere, office] {
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// Two rooms side by side in millimetres, 4 × 3 m and 6 × 3 m, tagged on an
+/// area layer, and a tag with no room around it.
+fn rooms_plan() -> Drawing {
+    let mut drawing = Drawing::from_polylines(
+        &[("A-WALL", [255, 255, 255]), ("A-AREA-IDEN", [255, 255, 255])],
+        &[
+            (0, vec![[0.0, 0.0], [10_000.0, 0.0], [10_000.0, 3_000.0], [0.0, 3_000.0], [0.0, 0.0]]),
+            (0, vec![[4_000.0, 0.0], [4_000.0, 3_000.0]]),
+        ],
+    )
+    .with_labels(&[
+        (1, "G-1", [2_000.0, 1_500.0], 300.0),
+        (1, "G-2", [7_000.0, 1_500.0], 300.0),
+        (1, "مستودع", [9_000.0, 5_000.0], 300.0),
+    ]);
+    // Its own path, so the test plan's remembered view isn't restored for it.
+    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("rooms.dwg");
+    drawing
+}
+
+fn label_of(window: &mut Window, id: impl Into<gpui_kit::ElementId>) -> String {
+    window.try_find(id).and_then(|e| e.label().map(|l| l.to_string())).unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn rooms_in_view_are_measured_listed_and_linked_to_the_plan(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    cx.update_window(handle, |_, window, cx| {
+        // Largest first; the unit is guessed from the tags (300 units tall).
+        assert_eq!(label_of(window, "rooms-summary"), "2 rooms  30.00 m²");
+        assert_eq!(label_of(window, ("room-row", 0usize)), "G-2: 18.00 m²");
+        assert_eq!(label_of(window, ("room-row", 1usize)), "G-1: 12.00 m²");
+        // The tag outside every room is listed, not dropped.
+        assert_eq!(label_of(window, ("room-row", 2usize)), "مستودع: not measured, no closed outline around its tag");
+        assert_eq!(label_of(window, "rooms-unit"), "1 unit = 1 mm (guessed)");
+        let (unit, _) = ws.read(cx).measured_rooms(cx).unwrap();
+        assert_eq!(unit, 0.001);
+
+        // A click on the plan picks the room there: the middle of the view is in G-2.
+        window.click("drawing-canvas", cx);
+        assert_eq!(ws.read(cx).selected_room(cx).as_deref(), Some("G-2"));
+    })
+    .unwrap();
+    // The table hears of the pick once the click is handled.
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        // A click in the table picks the room there, and the plan follows
+        // without zooming; a double-click frames it.
+        let zoom_before = zoom(window);
+        window.click(("room-row", 0usize), cx);
+        window.click(("room-row", 1usize), cx);
+        window.render_frame(cx);
+        assert_eq!(ws.read(cx).selected_room(cx).as_deref(), Some("G-1"));
+        assert_eq!(zoom(window), zoom_before, "clicks on two rows don't zoom");
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    cx.update_window(handle, |_, window, cx| {
+        let zoom_before = zoom(window);
+        window.click(("room-row", 1usize), cx);
+        window.render_frame(cx);
+        assert_eq!(zoom(window), zoom_before, "nor do two slow clicks on one row");
+        window.click(("room-row", 1usize), cx);
+        window.render_frame(cx);
+        assert_ne!(zoom(window), zoom_before, "a double-click zooms to the room");
+        window.press("alt-left", cx);
+        window.render_frame(cx);
+        assert_eq!(zoom(window), zoom_before, "and Previous view goes back");
+
+        // From the keyboard: F6 from the drawing reaches the table, which
+        // follows what was picked on the plan (Down from G-2, its first row,
+        // is G-1).
+        window.click("drawing-canvas", cx);
+        assert_eq!(ws.read(cx).selected_room(cx).as_deref(), Some("G-2"), "picked again on the plan");
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("f6", cx);
+        assert_eq!(ws.read(cx).focused_region(window, cx), Some(Region::BottomPanel));
+        assert_eq!(ws.read(cx).selected_room(cx).as_deref(), Some("G-2"));
+        window.press("down", cx);
+        assert_eq!(ws.read(cx).selected_room(cx).as_deref(), Some("G-1"));
+        // Esc clears the selection and gives the drawing its focus back.
+        window.press("escape", cx);
+        assert_eq!(ws.read(cx).selected_room(cx), None);
+        assert_eq!(ws.read(cx).focused_region(window, cx), Some(Region::Drawing));
+
+        // A click on the plan outside every room clears the table as well:
+        // back in the table, the selection starts again from the top.
+        window.click(("room-row", 1usize), cx);
+        window.click_at("drawing-canvas", gpui_kit::point(px(5.), px(5.)), cx);
+        assert_eq!(ws.read(cx).selected_room(cx), None);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("f6", cx);
+        assert_eq!(ws.read(cx).focused_region(window, cx), Some(Region::BottomPanel));
+        assert_eq!(ws.read(cx).selected_room(cx).as_deref(), Some("G-2"));
+
+        // Another unit measures again where the last detection looked.
+        window.dispatch_action(Box::new(etk_viewer::RoomsInCentimetres), cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms in centimetres", |window| {
+        label_of(window, "rooms-summary") == "2 rooms  3,000.00 m²"
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(label_of(window, "rooms-unit"), "1 unit = 1 cm");
+        window.dispatch_action(Box::new(etk_viewer::GuessRoomsUnit), cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the guessed unit again", |window| label_of(window, "rooms-summary") == "2 rooms  30.00 m²");
+
+    // Export: the save dialog suggests a name beside the drawing; the sheet is written.
+    let out = std::env::temp_dir().join(format!("etk-ui-rooms-{}.xlsx", std::process::id()));
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "a save dialog opened");
+    cx.simulate_new_path_selection(|_| Some(out.clone()));
+    let start = Instant::now();
+    while !out.exists() {
+        cx.run_until_parked();
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the export");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(&bytes[..2], b"PK", "an xlsx is a zip file");
+    std::fs::remove_file(&out).unwrap();
+}
+
+#[gpui_kit::test]
+fn detecting_rooms_where_there_are_none_says_what_is_missing(cx: &mut TestAppContext) {
+    let (handle, _) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        // Before detecting: what to do first.
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(DetectRooms), cx);
+    })
+    .unwrap();
+    // The test plan's short diagonal lines close nothing, and it has no tags.
+    wait_for(cx, handle, "the result", |window| !label_of(window, "rooms-note").is_empty());
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(label_of(window, "rooms-note"), "No closed rooms in view.");
+        assert!(window.try_find("rooms-export").is_some(), "export is offered but unavailable");
+    })
+    .unwrap();
 }

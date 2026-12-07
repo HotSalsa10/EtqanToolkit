@@ -1,0 +1,15 @@
+[package]
+name = "etk-rooms"
+description = "Find the rooms a plan's walls enclose and measure them"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+etk-drawing.workspace = true
+i_overlay.workspace = true
+rust_xlsxwriter.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+acadrust.workspace = true

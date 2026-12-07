@@ -66,6 +66,16 @@ actions!(
         ShowKeyboardShortcuts,
         /// The app's name and version.
         ShowAbout,
+        /// Find the rooms of the floor in view and measure them.
+        DetectRooms,
+        /// Save the measured rooms as an Excel sheet.
+        ExportRooms,
+        /// Guess the drawing unit for room areas from the size of the room tags.
+        GuessRoomsUnit,
+        /// Room areas: one drawing unit is a metre.
+        RoomsInMetres,
+        RoomsInCentimetres,
+        RoomsInMillimetres,
     ]
 );
 
@@ -106,6 +116,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // users expect Ctrl+Y.
         KeyBinding::new("ctrl-shift-z", Redo, ws),
         KeyBinding::new("ctrl-y", Redo, ws),
+        KeyBinding::new("ctrl-r", DetectRooms, ws),
+        KeyBinding::new("ctrl-shift-e", ExportRooms, ws),
         KeyBinding::new("left", PanLeft, canvas),
         KeyBinding::new("right", PanRight, canvas),
         KeyBinding::new("up", PanUp, canvas),

@@ -9,6 +9,7 @@
 mod clusters;
 mod faces;
 pub mod fonts;
+mod owners;
 mod shx;
 mod text;
 
@@ -255,6 +256,8 @@ pub struct Texts {
     pub source: Vec<u32>,
     /// Maps the em units of text `i`'s glyphs to drawing units, see [`to_drawing`].
     pub xf: Vec<[f64; 6]>,
+    /// What text `i` says, without formatting codes (room tags are read from it).
+    pub text: Vec<Box<str>>,
     /// `glyphs[glyph_off[i]..glyph_off[i + 1]]` are the glyphs of text `i`.
     pub glyph_off: Vec<u32>,
     pub glyphs: Vec<Glyph>,
@@ -269,6 +272,7 @@ impl Texts {
         self.aci7.shrink_to_fit();
         self.source.shrink_to_fit();
         self.xf.shrink_to_fit();
+        self.text.shrink_to_fit();
         self.glyph_off.shrink_to_fit();
         self.glyphs.shrink_to_fit();
         self.outlines.shrink_to_fit();
@@ -436,6 +440,28 @@ impl Drawing {
         drawing.content = clusters::content(&drawing.clusters, boxes.len(), drawing.bounds);
         drawing
     }
+
+    /// Add texts with no glyphs, for tests: `(layer, text, insertion point,
+    /// height)`. They are not drawn, but read as room tags.
+    pub fn with_labels(mut self, labels: &[(u16, &str, [f64; 2], f64)]) -> Drawing {
+        let t = &mut self.texts;
+        if t.glyph_off.is_empty() {
+            t.glyph_off.push(0);
+        }
+        for &(layer, text, [x, y], h) in labels {
+            let [r, g, b] = self.layers[layer as usize].rgb;
+            t.layer.push(layer);
+            t.rgba.push([r, g, b, 255]);
+            t.aci7.push(false);
+            t.source.push(0);
+            t.xf.push([h, 0.0, 0.0, h, x, y]);
+            t.text.push(text.into());
+            t.glyph_off.push(t.glyphs.len() as u32);
+            self.layers[layer as usize].items += 1;
+            self.item_size.push(h as f32);
+        }
+        self
+    }
 }
 
 fn ms(t: Instant) -> f64 {
@@ -560,8 +586,16 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
         font_dirs: names.iter().map(|n| n.path().to_path_buf()).collect(),
         ..Default::default()
     };
-    let scene = compile(&doc, &compile_opts);
+    let mut scene = compile(&doc, &compile_opts);
     drop(names);
+    // Lines of multi-line text come without their text's handle (owners.rs).
+    let owners = owners::Owners::new(&doc);
+    for g in scene.glyphs.iter_mut().filter(|g| g.source.handle == acadrust::types::Handle::NULL) {
+        if let Some(h) = owners.owner(&g.text, [g.anchor.x, g.anchor.y], !g.source.insert_path.is_empty()) {
+            g.source.handle = h;
+        }
+    }
+    drop(owners);
     let text_layers: Vec<String> = scene.glyphs.iter().map(|g| drawn_layer(&doc, &g.source)).collect();
     let compile_ms = ms(t);
     drop(doc);
@@ -711,7 +745,8 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
             unset += 1;
             continue;
         };
-        let line = typesetter.line(font, &text::plain(&run.text));
+        let plain = text::plain(&run.text);
+        let line = typesetter.line(font, &plain);
         let at = text::Run {
             anchor: xy(run.anchor),
             axis_x: xy(run.axis_x),
@@ -743,6 +778,7 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
         texts.aci7.push(run.aci7);
         texts.source.push(source_id(&run.source, &mut sources, &mut insert_paths));
         texts.xf.push(xf);
+        texts.text.push(plain.into_boxed_str());
         texts.glyphs.extend_from_slice(&line.glyphs);
         texts.glyph_off.push(texts.glyphs.len() as u32);
         push_box(r, &mut boxes, &mut item_size);

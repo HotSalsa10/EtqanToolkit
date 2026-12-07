@@ -59,7 +59,7 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
             MenuItem::action("Unisolate layers", UnisolateLayers),
             MenuItem::separator(),
             MenuItem::action("Layers and sheets", ToggleLayersPanel),
-            MenuItem::action("Issues", ToggleIssuesPanel),
+            MenuItem::action("Rooms and issues", ToggleIssuesPanel),
             MenuItem::action("Hide or show panels", ToggleAllPanels),
             MenuItem::action("Reset layout", ResetLayout),
             MenuItem::separator(),
@@ -67,6 +67,18 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
                 Menu::new("Theme")
                     .items([MenuItem::action("Dark", UseDarkTheme), MenuItem::action("Light", UseLightTheme)]),
             ),
+        ]),
+        Menu::new("Rooms").items([
+            MenuItem::action("Detect rooms in view", DetectRooms),
+            MenuItem::submenu(Menu::new("Drawing unit").items([
+                MenuItem::action("Guess from room tags", GuessRoomsUnit),
+                MenuItem::separator(),
+                MenuItem::action("Metres", RoomsInMetres),
+                MenuItem::action("Centimetres", RoomsInCentimetres),
+                MenuItem::action("Millimetres", RoomsInMillimetres),
+            ])),
+            MenuItem::separator(),
+            MenuItem::action("Export rooms to Excel…", ExportRooms),
         ]),
         Menu::new("Help").items([
             MenuItem::action("Keyboard shortcuts", ShowKeyboardShortcuts),
