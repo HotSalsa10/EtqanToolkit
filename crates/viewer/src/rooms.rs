@@ -51,7 +51,7 @@ pub(crate) fn tnum() -> FontFeatures {
 
 /// What a detection found.
 pub(crate) enum Outcome {
-    Measured(Measured),
+    Measured(Box<Measured>),
     /// Too many wall lines in view.
     TooMuch(usize),
     /// Detection stopped with this reason.
@@ -323,7 +323,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
         if span_m < 1.0 {
             found = Found { crowded: found.crowded, ..Found::default() };
         }
-        Outcome::Measured(Measured {
+        Outcome::Measured(Box::new(Measured {
             repeated: repeated_numbers(&found, &plan.labels),
             found,
             span_m,
@@ -334,7 +334,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             guessed,
             names,
             area,
-        })
+        }))
     };
     // A geometry library panic on an odd drawing ends as a message, not a crash.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|panic| {
