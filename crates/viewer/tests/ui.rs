@@ -307,7 +307,8 @@ fn f6_moves_between_regions_and_esc_returns_to_the_drawing(cx: &mut TestAppConte
     let (handle, ws) = open(cx);
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(region(&ws, window, cx), Some(Region::Drawing), "an opened drawing has focus");
-        // Issues is closed, so F6 wraps from the drawing to the menu bar.
+        // With the bottom panel closed, F6 wraps from the drawing to the menu bar.
+        window.press("ctrl-j", cx);
         window.press("f6", cx);
         assert_eq!(region(&ws, window, cx), Some(Region::MenuBar));
         window.press("f6", cx);
@@ -319,7 +320,7 @@ fn f6_moves_between_regions_and_esc_returns_to_the_drawing(cx: &mut TestAppConte
 
         window.press("ctrl-j", cx);
         window.press("f6", cx);
-        assert_eq!(region(&ws, window, cx), Some(Region::BottomPanel), "an open Issues panel joins the cycle");
+        assert_eq!(region(&ws, window, cx), Some(Region::BottomPanel), "an open bottom panel joins the cycle");
         window.press("shift-f6", cx);
         assert_eq!(region(&ws, window, cx), Some(Region::Drawing));
         window.press("shift-f6", cx);
@@ -737,7 +738,7 @@ fn missing_fonts_lead_to_choosing_a_fonts_folder(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(banner(window).starts_with("2 SHX fonts"), "the drawing wasn't reopened: {}", banner(window));
         // The Issues panel says what each font changes, and offers the same.
-        window.press("ctrl-j", cx);
+        window.click("show-issues", cx);
         window.render_frame(cx);
         let first = window.find(("issue", 0usize)).label().map(|l| l.to_string());
         assert_eq!(first.as_deref(), Some("SHX font xarb.shx not found: 28 texts drawn in a stand-in font"));
@@ -779,7 +780,9 @@ fn rooms_plan() -> Drawing {
     .with_labels(&[
         (1, "G-1", [2_000.0, 1_500.0], 300.0),
         (1, "G-2", [7_000.0, 1_500.0], 300.0),
-        (1, "مستودع", [9_000.0, 5_000.0], 300.0),
+        // Above the rooms, and in view with the Rooms panel open in the
+        // smallest window.
+        (1, "مستودع", [9_000.0, 3_600.0], 300.0),
     ]);
     // Its own path, so the test plan's remembered view isn't restored for it.
     drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("rooms.dwg");
@@ -911,8 +914,7 @@ fn detecting_rooms_where_there_are_none_says_what_is_missing(cx: &mut TestAppCon
     let (handle, _) = open(cx);
     cx.update_window(handle, |_, window, cx| {
         // Before detecting: what to do first.
-        window.press("ctrl-j", cx);
-        window.render_frame(cx);
+        assert_eq!(label_of(window, "rooms-hint"), "Zoom to one floor, with no other plan in view, then press Ctrl+R.");
         window.dispatch_action(Box::new(DetectRooms), cx);
     })
     .unwrap();
@@ -923,6 +925,36 @@ fn detecting_rooms_where_there_are_none_says_what_is_missing(cx: &mut TestAppCon
         assert!(window.try_find("rooms-export").is_some(), "export is offered but unavailable");
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn rooms_are_measured_in_what_stays_in_view_once_their_panel_opens(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // The Rooms panel is open at the start; closed, the drawing shows more.
+        window.press("ctrl-j", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    let before = cx.update(|cx| ws.read(cx).view_rect(cx)).unwrap();
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-r", cx)).unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    settle(cx, handle);
+    let (measured, after) = cx.update(|cx| (ws.read(cx).measured_area(cx), ws.read(cx).view_rect(cx)));
+    let (measured, after) = (measured.unwrap(), after.unwrap());
+    assert!(after.height() < before.height() * 0.8, "the panel opened below the drawing: {before:?} {after:?}");
+    // What was measured is what stays in view, to a pixel.
+    let width = cx.update_window(handle, |_, window, _| window.find("drawing-canvas").bounds().size.width).unwrap();
+    let pixel = after.width() / f64::from(f32::from(width));
+    for (m, a) in [(measured.min, after.min), (measured.max, after.max)] {
+        assert!((m[0] - a[0]).abs() <= pixel && (m[1] - a[1]).abs() <= pixel, "{measured:?} {after:?}");
+    }
+    // With the panel open, Ctrl+R measures the view as it is.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-r", cx)).unwrap();
+    wait_until(cx, handle, "the view as it is", |_, cx| ws.read(cx).measured_area(cx) == Some(after));
 }
 
 /// Two copies of `rooms_plan`'s two rooms, 10 m apart, as a take-off sheet
@@ -1991,10 +2023,8 @@ fn docks_come_back_at_their_own_size(cx: &mut TestAppContext) {
         settle(cx, handle);
     };
     let docks = |cx: &mut TestAppContext| cx.update_window(handle, |_, window, _| docks(window)).unwrap();
-    // Layers open; the bottom dock waits for its first use.
-    assert_eq!(docks(cx), (320.0, 0.0));
-    // Shown for the first time, it has its own height (16 rem), not its smallest.
-    step(cx, &|window, cx| window.press("ctrl-j", cx));
+    // Layers open, and the Rooms panel below the drawing at its own height
+    // (16 rem), not its smallest.
     assert_eq!(docks(cx), (320.0, 256.0));
 
     // Dragged taller, it keeps that height through hiding and showing.

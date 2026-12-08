@@ -160,6 +160,16 @@ impl DrawingCanvas {
         self.camera.map(|cam| cam.world_rect())
     }
 
+    /// The part of the drawing that stays in view if the canvas loses
+    /// `less` of its height, as when a dock opens below it: the view keeps
+    /// its centre and zoom.
+    pub fn view_rect_less(&self, less: Pixels) -> Option<Rect> {
+        let mut cam = self.camera?;
+        let sf = self.scale_factor;
+        cam.resize(cam.width, ((cam.height as f32 / sf - f32::from(less)) * sf).round().max(1.0) as u32);
+        Some(cam.world_rect())
+    }
+
     /// Bring `rect` into view: pan to it if it is out of view, keeping the
     /// zoom; zoom out to it if it doesn't fit.
     pub fn reveal(&mut self, rect: Rect, cx: &mut Context<Self>) {
@@ -593,6 +603,7 @@ impl DrawingCanvas {
         let [gr, gg, gb, _] = style.selection_glow;
 
         let mut overlay = RoomOverlay {
+            area: None,
             outlines: Vec::new(),
             fills: Vec::new(),
             untagged: Vec::new(),
@@ -610,6 +621,16 @@ impl DrawingCanvas {
             keyline: rgba(style.selection_keyline),
         };
         if let Some(m) = rooms.measured() {
+            // Where they were measured, its edges in view; those out of view
+            // move to just past the canvas, so the path stays small.
+            let a = m.area;
+            if a.intersects(&view) {
+                let pad = 8.0 * sf / cam.scale;
+                let x = |v: f64| v.clamp(view.min[0] - pad, view.max[0] + pad);
+                let y = |v: f64| v.clamp(view.min[1] - pad, view.max[1] + pad);
+                let (x0, y0, x1, y1) = (x(a.min[0]), y(a.min[1]), x(a.max[0]), y(a.max[1]));
+                overlay.area = Some([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]].iter().map(to_px).collect());
+            }
             let highlighted = rooms.item_rooms();
             // Give rooms a type: the room a click would change glows.
             let hovered = match rooms.tool() {
@@ -674,7 +695,8 @@ impl DrawingCanvas {
         if rooms.tool().is_some() {
             overlay.snap = self.snap.map(|s| (to_px(&s.at), s.kind));
         }
-        let empty = overlay.outlines.is_empty()
+        let empty = overlay.area.is_none()
+            && overlay.outlines.is_empty()
             && overlay.untagged.is_empty()
             && overlay.boundaries.is_empty()
             && overlay.tags.is_empty()
@@ -706,6 +728,8 @@ type Drawn = (Vec<Point<Pixels>>, Option<Point<Pixels>>);
 
 /// What the rooms and the engineer's setup add to a frame.
 struct RoomOverlay {
+    /// Where the rooms were measured (DESIGN §5.2a).
+    area: Option<Vec<Point<Pixels>>>,
     outlines: Vec<Contours>,
     /// Rooms with a type, each with its type's colour.
     fills: Vec<(Contours, Hsla)>,
@@ -903,13 +927,19 @@ fn polyline(mut builder: PathBuilder, origin: Point<Pixels>, points: &[Point<Pix
     builder.build().ok()
 }
 
-/// Rooms as suggestions: dashed outlines (DESIGN §8), filled in their type's
+/// Where the rooms were measured, as a thin dashed frame. Rooms as
+/// suggestions: dashed outlines (DESIGN §8), filled in their type's
 /// colour once they have one. The selected room gets a faint fill, the
 /// selection glow and keyline, and the openings closed to measure it,
 /// dashed in the glow colour. Then the engineer's boundaries and tags, and
 /// the tool at work (DESIGN §5.2b).
 fn paint_rooms(bounds: Bounds<Pixels>, rooms: &RoomOverlay, window: &mut Window) {
     let o = bounds.origin;
+    if let Some(points) = &rooms.area
+        && let Some(path) = polyline(PathBuilder::stroke(px(1.)).dash_array(&[px(12.), px(6.)]), o, points)
+    {
+        window.paint_path(path, rooms.line);
+    }
     for (contours, colour) in &rooms.fills {
         if let Some(path) = room_path(PathBuilder::fill(), o, contours) {
             window.paint_path(path, *colour);

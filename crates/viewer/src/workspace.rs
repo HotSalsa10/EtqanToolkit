@@ -26,9 +26,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::actions::*;
@@ -52,6 +52,8 @@ pub const APP_NAME: &str = "Etqan Toolkit";
 
 /// Background work shows nothing for its first 300 ms (DESIGN §7).
 const REVEAL_AFTER: Duration = Duration::from_millis(300);
+/// What to do before detecting rooms (DESIGN §5.2a): drawings open with it.
+const ROOMS_HINT: &str = "Zoom to one floor, with no other plan in view, then press Ctrl+R.";
 /// The regions F6 and Shift+F6 move between (DESIGN §11), in order. The
 /// right dock comes later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -733,10 +735,11 @@ impl Workspace {
     }
 
     fn reset_layout(&mut self, _: &ResetLayout, _: &mut Window, cx: &mut Context<Self>) {
-        self.layers_open = true;
-        self.issues_open = false;
-        self.left_tab = LAYERS_TAB;
-        self.bottom_tab = ISSUES_TAB;
+        let layout = Layout::default();
+        self.layers_open = layout.layers_open;
+        self.issues_open = layout.issues_open;
+        self.left_tab = layout.left_tab;
+        self.bottom_tab = layout.bottom_tab;
         // Fresh split states take the panels' starting sizes again.
         self.columns = cx.new(|_| ResizableState::default());
         self.rows = cx.new(|_| ResizableState::default());
@@ -746,11 +749,23 @@ impl Workspace {
     }
 
     /// Rooms > Detect rooms in view (Ctrl+R): measure the rooms of what is on
-    /// screen, off the UI thread, and show them in the Rooms panel.
+    /// screen, off the UI thread, and show them in the Rooms panel. A closed
+    /// panel opens below the plan, which then shows less of it, around its
+    /// centre: only what stays in view is measured (DESIGN §5.2a).
     fn detect_rooms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let Some(area) = open.canvas.read(cx).view_rect() else { return };
+        let covered = if self.issues_open { px(0.) } else { self.bottom_height(window, cx) };
+        let Some(area) = open.canvas.read(cx).view_rect_less(covered) else { return };
         self.start_detection(area, window, cx);
+    }
+
+    /// The bottom dock's height when it shows: as last on screen, else as
+    /// remembered, within its limits and 60% of the window (DESIGN §5.3).
+    fn bottom_height(&self, window: &Window, cx: &App) -> Pixels {
+        let r = f32::from(window.rem_size());
+        let saved = persist::state(cx).and_then(|s| s.layout.bottom_height);
+        let most = (60.0 * r).min(f32::from(window.viewport_size().height) * 0.6).max(8.0 * r);
+        px(self.dock_sizes.1.or(saved).unwrap_or(16.0 * r).clamp(8.0 * r, most))
     }
 
     fn start_detection(&mut self, area: etk_drawing::Rect, window: &mut Window, cx: &mut Context<Self>) {
@@ -1076,6 +1091,16 @@ impl Workspace {
     /// and area.
     pub fn measured_rooms(&self, cx: &App) -> Option<(f64, Vec<(String, f64)>)> {
         self.open.as_ref()?.rooms.read(cx).measured().map(crate::rooms::summary)
+    }
+
+    /// The part of the drawing in view (tests).
+    pub fn view_rect(&self, cx: &App) -> Option<etk_drawing::Rect> {
+        self.open.as_ref()?.canvas.read(cx).view_rect()
+    }
+
+    /// Where the rooms shown were measured (tests).
+    pub fn measured_area(&self, cx: &App) -> Option<etk_drawing::Rect> {
+        self.open.as_ref()?.rooms.read(cx).measured().map(|m| m.area)
     }
 
     /// Where a drawing point is on the canvas, from its top left corner (tests).
@@ -1506,12 +1531,7 @@ impl Workspace {
         self.docks_shown = shown;
         let left =
             clamp(self.dock_sizes.0.or(layout.left_width), 20.0 * r, left_range, f32::from(window_size.width) * 0.5);
-        let bottom = clamp(
-            self.dock_sizes.1.or(layout.bottom_height),
-            16.0 * r,
-            bottom_range,
-            f32::from(window_size.height) * 0.6,
-        );
+        let bottom = self.bottom_height(window, cx);
         h_resizable("workspace-columns")
             .with_state(&self.columns)
             .child(
@@ -2143,9 +2163,12 @@ impl Workspace {
                 .child(div().child("No rooms detected yet."))
                 .child(
                     div()
+                        .id("rooms-hint")
+                        .test_support()
+                        .aria_label(ROOMS_HINT)
                         .text_sm()
                         .text_color(muted)
-                        .child("Zoom to one floor plan, then detect the rooms in view (Ctrl+R)."),
+                        .child(ROOMS_HINT),
                 )
                 .child(
                     Button::new("rooms-detect-first")

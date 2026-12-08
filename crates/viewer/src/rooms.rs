@@ -72,6 +72,8 @@ pub(crate) struct Measured {
     pub guessed: bool,
     /// Room numbers found more than once: another copy of the floor in view.
     pub repeated: Vec<Repeat>,
+    /// Where the rooms were measured: what was in view.
+    pub area: Rect,
 }
 
 /// A row of the rooms table: a measured room, then the tags that are not
@@ -188,6 +190,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             labels: plan.labels,
             unit_m,
             guessed,
+            area,
         })
     };
     // A geometry library panic on an odd drawing ends as a message, not a crash.

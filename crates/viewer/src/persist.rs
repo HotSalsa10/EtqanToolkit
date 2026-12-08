@@ -13,7 +13,8 @@ use std::time::Duration;
 use gpui_kit::{App, BorrowAppContext as _, Global};
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 1;
+/// 2 (office trial, 8 Dec 2026): drawings open with the Rooms panel.
+const VERSION: u32 = 2;
 /// Recent drawings kept and shown (DESIGN §6.5).
 pub const RECENT_MAX: usize = 10;
 /// Drawings whose view and layer changes are remembered.
@@ -99,8 +100,8 @@ pub struct Layout {
     pub layers_open: bool,
     pub issues_open: bool,
     pub left_tab: usize,
-    /// The bottom panel's tab: 0 Rooms, 1 Issues (as in M0, the default),
-    /// 2 Quantities.
+    /// The bottom panel's tab: 0 Rooms (the default since the office
+    /// trial), 1 Issues (the default in M0), 2 Quantities.
     pub bottom_tab: usize,
     /// Logical pixels.
     pub left_width: Option<f32>,
@@ -111,9 +112,10 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             layers_open: true,
-            issues_open: false,
+            // The Rooms panel, with what to do first (DESIGN §5.2a).
+            issues_open: true,
             left_tab: 0,
-            bottom_tab: 1,
+            bottom_tab: 0,
             left_width: None,
             bottom_height: None,
         }
@@ -295,13 +297,25 @@ fn state_file() -> Option<PathBuf> {
 fn load(file: &Path) -> State {
     let Ok(bytes) = std::fs::read(file) else { return State::default() };
     match serde_json::from_slice(&bytes) {
-        Ok(state) => state,
+        Ok(state) => migrate(state),
         Err(e) => {
             eprintln!("settings file {} is damaged ({e}); starting fresh", file.display());
             let _ = std::fs::rename(file, file.with_extension("json.broken"));
             State::default()
         }
     }
+}
+
+/// A state saved by an older build, brought up to date.
+fn migrate(mut state: State) -> State {
+    // Before 2, drawings opened without the bottom dock, so the Rooms
+    // panel's hint was never seen before measuring: show it once.
+    if state.version < 2 {
+        state.layout.issues_open = true;
+        state.layout.bottom_tab = 0;
+    }
+    state.version = VERSION;
+    state
 }
 
 /// Write to a temporary file, then rename it over the old one, so a crash
@@ -378,6 +392,25 @@ mod tests {
         let older: State = serde_json::from_str(r#"{"version":1,"theme":"dark","future":true}"#).unwrap();
         assert_eq!(older.theme, Some(ThemeChoice::Dark));
         assert!(older.layout.layers_open);
+    }
+
+    #[test]
+    fn a_state_from_before_the_rooms_panel_shows_it_once() {
+        let dir = std::env::temp_dir().join(format!("etk-persist-migrate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("state.json");
+        // As the office trial's build left it: the bottom dock hidden, on Issues.
+        let trial = r#"{"version":1,"layout":{"layers_open":true,"issues_open":false,"bottom_tab":1}}"#;
+        std::fs::write(&file, trial).unwrap();
+        let s = load(&file);
+        assert!(s.layout.issues_open, "the bottom dock shows");
+        assert_eq!(s.layout.bottom_tab, 0, "on Rooms");
+        assert_eq!(s.version, VERSION);
+        // Closed after that, it stays closed.
+        let closed = State { layout: Layout { issues_open: false, ..Layout::default() }, ..State::default() };
+        std::fs::write(&file, serde_json::to_vec(&closed).unwrap()).unwrap();
+        assert_eq!(load(&file), closed);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui_kit::test]
