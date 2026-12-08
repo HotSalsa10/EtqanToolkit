@@ -241,8 +241,8 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         let name = d.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let path = std::path::Path::new(&out);
         match &setup {
-            Some(setup) => etk_rooms::xlsx::write_boq(&found, &plan.labels, setup, &name, path)?,
-            None => etk_rooms::xlsx::write(&found, &plan.labels, &name, path)?,
+            Some(setup) => etk_rooms::xlsx::write_boq(&found, &plan.labels, &repeats, setup, &name, path)?,
+            None => etk_rooms::xlsx::write(&found, &plan.labels, &repeats, &name, path)?,
         }
         println!("wrote {out}");
     }

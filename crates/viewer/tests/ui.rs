@@ -1246,12 +1246,40 @@ fn a_space_the_engineer_tagged_beside_the_drawings_tag_isnt_another_copy(cx: &mu
     })
     .unwrap();
     wait_for(cx, handle, "the rooms", |window| label_of(window, "rooms-summary") == "3 rooms  30.00 m²");
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
         let repeated = window.try_find("rooms-repeated").map(|_| label_of(window, "rooms-repeated"));
         assert_eq!(repeated, None, "S-1 is one store");
+        // Nor does the workbook, here the rooms' alone (no room types yet).
+        window.press("ctrl-shift-e", cx);
     })
     .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "export goes straight to the save dialog");
+    let out = std::env::temp_dir().join(format!("etk-ui-own-tag-{}.xlsx", std::process::id()));
+    cx.simulate_new_path_selection(|_| Some(out.clone()));
+    let book = exported_xml(cx, &out);
+    std::fs::remove_file(&out).unwrap();
+    assert!(book.contains("S-1") && !book.contains("تنبيه"), "S-1 is one store");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// Every part of the workbook exported to `out` as text, once it is written.
+fn exported_xml(cx: &mut TestAppContext, out: &std::path::Path) -> String {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if let Ok(bytes) = std::fs::read(out)
+            && let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        {
+            let mut text = String::new();
+            for i in 0..zip.len() {
+                std::io::Read::read_to_string(&mut zip.by_index(i).unwrap(), &mut text).unwrap();
+            }
+            return text;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the export");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[gpui_kit::test]
@@ -1305,13 +1333,9 @@ fn room_numbers_found_twice_are_flagged_and_asked_about_before_export(cx: &mut T
     assert!(cx.did_prompt_for_new_path(), "Export anyway opens the save dialog");
     let out = std::env::temp_dir().join(format!("etk-ui-repeats-{}.xlsx", std::process::id()));
     cx.simulate_new_path_selection(|_| Some(out.clone()));
-    let start = Instant::now();
-    while !out.exists() {
-        cx.run_until_parked();
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the export");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let book = exported_xml(cx, &out);
     std::fs::remove_file(&out).unwrap();
+    assert!(book.contains("تنبيه: ظهرت أرقام الغرف G-1، G-2 مرتين"), "the workbook says it first");
 
     // Zoomed to one copy (a double-click frames a room), the rooms are
     // measured once and nothing is flagged; export goes straight to saving.
