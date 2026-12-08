@@ -1,6 +1,7 @@
 //! What rooms are found from: the wall lines and room tags in part of a drawing.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use etk_drawing::{Drawing, Rect, flags, to_drawing};
 
@@ -190,11 +191,14 @@ fn letters(text: &str) -> usize {
     text.chars().filter(|c| c.is_alphabetic()).count()
 }
 
-/// "11", "1-2", "G-01": short, with a digit, and only letters, digits and
-/// dashes.
+/// "11", "1-2", "G-01", "G.01": a room number ([`crate::is_room_number`]),
+/// or short, with a digit, and only letters, digits and dashes.
 fn number_like(text: &str) -> bool {
     let t = text.trim();
-    t.chars().count() <= 6 && t.chars().any(char::is_numeric) && t.chars().all(|c| c.is_alphanumeric() || c == '-')
+    crate::is_room_number(t)
+        || (t.chars().count() <= 6
+            && t.chars().any(char::is_numeric)
+            && t.chars().all(|c| c.is_alphanumeric() || c == '-'))
 }
 
 /// Whether `number` is written beside `name`: their boxes no further apart
@@ -208,7 +212,7 @@ fn beside(name: &Label, number: &Label) -> bool {
 
 /// Whether a text on a layer not named for tags could be (a line of) a room
 /// tag: it has two letters or more, or it looks like a room number ("11",
-/// "1-2", "G-01"). Dimensions ("4.00"), levels ("+0.60") and section marks
+/// "1-2", "G-01", "G.01"). Dimensions ("4.00"), levels ("+0.60") and section marks
 /// ("A") can't.
 pub fn could_be_tag(text: &str) -> bool {
     letters(text) >= 2 || number_like(text)
@@ -300,8 +304,10 @@ fn pick(counts: &[(usize, usize)]) -> Option<usize> {
 }
 
 /// A text that names a kind of room, in English or Arabic: "BED ROOM",
-/// "Kitchen", "WC 2", "غرفة نوم", "المطبخ". Words are matched from their start,
-/// Arabic ones after "ال", "وال" or "بال".
+/// "Kitchen", "WC 2", "W.C", "غرفة نوم", "المطبخ", "دوره مياه". Words are
+/// matched from their start, Arabic ones after "ال", "وال" or "بال", however
+/// offices spell them ([`fold`]); letters on both sides of a dot are read
+/// apart ("M.Bed") and together ("W.C").
 pub fn is_room_word(text: &str) -> bool {
     const EN: [&str; 51] = [
         "ROOM",
@@ -363,7 +369,6 @@ pub fn is_room_word(text: &str) -> bool {
         "دورة",
         "مطبخ",
         "صالة",
-        "صاله",
         "صالون",
         "مجلس",
         "مخزن",
@@ -377,6 +382,7 @@ pub fn is_room_word(text: &str) -> bool {
         "مكتب",
         "غسيل",
         "مغسل",
+        "مغاسل",
         "خادم",
         "سائق",
         "ملابس",
@@ -394,11 +400,42 @@ pub fn is_room_word(text: &str) -> bool {
     ];
     // Short words matched whole: "درج" is stairs, "درجة" a degree.
     const AR_WHOLE: [&str; 11] = ["درج", "سلم", "ممر", "ممرات", "بهو", "نوم", "سطح", "فصل", "فصول", "سكن", "ضيوف"];
-    let t = text.to_uppercase();
-    t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).any(|w| {
-        let ar = ["وال", "بال", "ال"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(w);
-        EN.iter().any(|e| w.starts_with(e)) || AR.iter().any(|a| ar.starts_with(a)) || AR_WHOLE.contains(&ar)
-    })
+    static FOLDED: LazyLock<[Vec<String>; 2]> =
+        LazyLock::new(|| [AR.iter().map(|a| fold(a)).collect(), AR_WHOLE.iter().map(|a| fold(a)).collect()]);
+    let [ar_start, ar_whole] = &*FOLDED;
+    let names = |t: &str| {
+        t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).any(|w| {
+            let ar = ["وال", "بال", "ال"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(w);
+            EN.iter().any(|e| w.starts_with(e))
+                || ar_start.iter().any(|a| ar.starts_with(a.as_str()))
+                || ar_whole.iter().any(|a| a == ar)
+        })
+    };
+    let t = fold(&text.to_uppercase());
+    let chars: Vec<char> = t.chars().collect();
+    let joined: String = chars
+        .iter()
+        .enumerate()
+        .filter(|&(i, &c)| {
+            c != '.' || i == 0 || !chars[i - 1].is_alphabetic() || !chars.get(i + 1).is_some_and(|n| n.is_alphabetic())
+        })
+        .map(|(_, &c)| c)
+        .collect();
+    names(&t) || names(&joined)
+}
+
+/// Arabic letters as offices spell them alike: "ة" as "ه" ("دوره مياه"), "ى"
+/// as "ي", "أ", "إ" and "آ" as "ا" ("إستقبال"), and no tatweel or vowel marks.
+fn fold(text: &str) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            'ة' => Some('ه'),
+            'ى' => Some('ي'),
+            'أ' | 'إ' | 'آ' => Some('ا'),
+            'ـ' | '\u{64B}'..='\u{65F}' | '\u{670}' => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -575,6 +612,30 @@ mod tests {
     }
 
     #[test]
+    fn dotted_numbers_and_other_spellings_are_read_on_any_layer() {
+        let area = Rect::new([-10.0, -10.0], [20.0, 20.0]);
+        let texts = [
+            (3, "KITCHEN", [2.0, 2.0]),
+            (3, "G.01", [2.0, 2.4]),
+            (3, "BED ROOM", [6.0, 2.0]),
+            (3, "G 02", [6.0, 2.4]),
+            (3, "دوره مياه", [10.0, 2.0]),
+            // A toilet whose room leaks: listed as not measured.
+            (3, "W.C", [14.0, 2.0]),
+        ];
+        let d = three_rooms_on(["DOORS", "NOTES", "0"], &texts);
+        let (p, names) = plan_named(&d, area, None);
+        assert_eq!(names, Names::Guessed(3));
+        let found = crate::find(&p, &crate::Settings::new(1.0));
+        let mut rooms: Vec<(&str, &str)> = found.rooms.iter().map(|r| (r.number.as_str(), r.name.as_str())).collect();
+        rooms.sort_unstable();
+        assert_eq!(rooms, [("", "دوره مياه"), ("G 02", "BED ROOM"), ("G.01", "KITCHEN")]);
+        let listed = open_to_list(&found.open_tags, &p, p.labels.len(), &names, &d);
+        let listed: Vec<&str> = listed.iter().map(|&k| p.labels[k].text.as_str()).collect();
+        assert_eq!(listed, ["W.C"]);
+    }
+
+    #[test]
     fn name_layers_count_different_room_words_inside_rooms() {
         let area = Rect::new([-10.0, -10.0], [20.0, 20.0]);
         let texts = [
@@ -595,10 +656,11 @@ mod tests {
 
     #[test]
     fn texts_that_could_be_tags() {
-        for yes in ["KITCHEN", "BED ROOM", "WC", "مطبخ", "11", "1-2", "G-01", "B12", "١٢"] {
+        for yes in ["KITCHEN", "BED ROOM", "WC", "مطبخ", "11", "1-2", "G-01", "B12", "١٢", "G.01", "G 01", "B.12"]
+        {
             assert!(could_be_tag(yes), "{yes}");
         }
-        for no in ["4.00", "+0.60", "A", "1:100", "", "  ", "-", "12345678", "3.70x4.00"] {
+        for no in ["4.00", "+0.60", "A", "1:100", "", "  ", "-", "12345678", "3.70x4.00", "1.05", "4. 00"] {
             assert!(!could_be_tag(no), "{no}");
         }
     }
@@ -610,7 +672,16 @@ mod tests {
         {
             assert!(is_room_word(yes), "{yes}");
         }
+        // Spelt other ways: dotted, "ه" for "ة", a hamza, tatweel, vowel
+        // marks, a plural.
+        for yes in ["W.C", "W.C.", "M.BED", "دوره مياه", "الصاله", "إستقبال", "مطـبخ", "غُرفة", "مغاسل", "الممرات"]
+        {
+            assert!(is_room_word(yes), "{yes}");
+        }
         for no in ["D01", "3.40", "FIXED", "AWNING", "GROUND FLOOR PLAN", "اتصال", "درجة", "G-1", "WP"] {
+            assert!(!is_room_word(no), "{no}");
+        }
+        for no in ["F.F.L +0.60", "W.D", "1.05", "دورى", "درجـة"] {
             assert!(!is_room_word(no), "{no}");
         }
     }
