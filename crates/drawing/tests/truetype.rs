@@ -25,8 +25,14 @@ fn names_folders() -> usize {
         .unwrap_or(0)
 }
 
+/// Each test loads with a fonts folder, which puts one of our folders in
+/// the temporary folder while it reads: one at a time, so a test counting
+/// them sees only its own.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn arabic_in_truetype_fonts_is_set_whole_and_missing_fonts_are_named() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = CadDocument::new();
     // Only its family name, and in the fonts folder.
     doc.text_styles.add(style("ARABIC", "", "Noto Sans Arabic")).unwrap();
@@ -54,6 +60,7 @@ fn arabic_in_truetype_fonts_is_set_whole_and_missing_fonts_are_named() {
 
 #[test]
 fn lines_of_multi_line_text_stay_on_their_texts_layer() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // acadrust 0.6.9 sends each line of multi-line text without its owner,
     // so it would land on layer 0 (owners.rs).
     let mut doc = CadDocument::new();
