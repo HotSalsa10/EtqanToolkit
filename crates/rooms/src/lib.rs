@@ -497,18 +497,19 @@ fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
     if numbers.len() <= 1 {
         return (numbers.iter().map(|&i| text(i)).collect(), words(&rest));
     }
-    let number_of = |i: usize| {
+    // Each line goes with the number nearest to it.
+    let nearest = |i: usize| {
         let p = label(i).at;
-        let nearest = numbers
+        numbers
             .iter()
-            .min_by(|&&a, &&b| dist(label(a).at, p).total_cmp(&dist(label(b).at, p)))
             .copied()
-            .unwrap_or(numbers[0]);
-        label(nearest).text.trim()
+            .min_by(|&a, &b| dist(label(a).at, p).total_cmp(&dist(label(b).at, p)))
+            .unwrap_or(numbers[0])
     };
+    let lines_of = |n: usize| words(&rest.iter().copied().filter(|&i| nearest(i) == n).collect::<Vec<_>>());
     // A number written twice is one room tagged twice (by the drawing and by
-    // the engineer, say): its lines go together, and "16 + 16" would match
-    // no type.
+    // the engineer, say): "16 + 16" would match no type. Its tags' lines go
+    // together, one tag after the other, so a name over two lines stays whole.
     let mut distinct: Vec<&str> = Vec::new();
     for &i in &numbers {
         let t = label(i).text.trim();
@@ -518,7 +519,10 @@ fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
     }
     let name = distinct
         .iter()
-        .map(|&t| words(&rest.iter().copied().filter(|&i| number_of(i) == t).collect::<Vec<_>>()))
+        .map(|&t| {
+            let tags = numbers.iter().copied().filter(|&n| label(n).text.trim() == t);
+            tags.map(lines_of).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+        })
         .collect::<Vec<_>>()
         .join(" + ");
     (distinct.join(" + "), name)
@@ -1025,6 +1029,20 @@ mod tests {
         two.labels[2].text = "17".into();
         let room = &find(&two, &Settings::new(1.0)).rooms[0];
         assert_eq!((room.number.as_str(), room.name.as_str()), ("17 + 16", "Store + STORE"));
+        // Side by side, a name over two lines stays whole: the rows hold
+        // "16 16", "MASTER Master bedroom" and "BED ROOM".
+        let beside = Plan {
+            labels: vec![
+                label("16", 3.0, 6.0),
+                label("MASTER", 3.0, 5.55),
+                label("BED ROOM", 3.0, 5.1),
+                label("16", 1.0, 6.0),
+                label("Master bedroom", 1.0, 5.55),
+            ],
+            ..plan.clone()
+        };
+        let room = &find(&beside, &Settings::new(1.0)).rooms[0];
+        assert_eq!((room.number.as_str(), room.name.as_str()), ("16", "MASTER BED ROOM Master bedroom"));
     }
 
     #[test]
