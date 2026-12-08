@@ -393,7 +393,7 @@ M4 takes off floors of drawings from outside the office's main layer standard. T
   - while they are being found: "Finding the layers with room names…";
   - with none: "No room names inside closed spaces in view".
 
-  Rooms > Room names ends with "Read room names from layer". [gpui-kit command surfaces]
+  Rooms > Room names ends with "Read room names from layer". It changes only while the menu bar doesn't have focus: the app's menus are rebuilt on a change, which closes an open menu, so a list that lands meanwhile waits until focus leaves the menu bar. [gpui-kit command surfaces]
 - **Read room names from layer** acts on the layer selected in Layers. It is on a layer row's right-click menu and in Rooms > Room names, so the palette has it too (§6.4). It is unavailable when no layer is selected. [§6.4; cf. Dalux FM custom DWG formats]
 - **A choice** is one Ctrl+Z step, and the rooms are detected again where they last were, as after a boundary change. It belongs to the room setup:
   - it is saved with the drawing in the app;

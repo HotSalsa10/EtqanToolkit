@@ -152,6 +152,7 @@ impl Workspace {
         let layout = persist::state(cx).map(|s| s.layout.clone()).unwrap_or_default();
         let this = cx.weak_entity();
         let recent = cx.new(|cx| ListState::new(RecentList::new(this), window, cx));
+        let regions: [FocusHandle; 4] = std::array::from_fn(|_| cx.focus_handle());
         let subscriptions = vec![
             cx.observe_global::<Theme>(|ws, cx| ws.apply_canvas_style(cx)),
             cx.observe_global::<Persist>(|ws, cx| ws.sync_recent(false, cx)),
@@ -174,10 +175,17 @@ impl Workspace {
             // opened from a menu gives focus back to the closed menu), it
             // goes to the drawing, or the start screen.
             cx.on_focus_lost(window, |ws, window, cx| ws.focus_region(Region::Drawing, window, cx)),
+            // Rooms > Room names waits while the menu bar has focus (see
+            // `sync_names_menu`); it catches up as focus leaves, or as the
+            // window comes back (focus moves unannounced while it's inactive).
+            cx.on_focus_out(&regions[Region::MenuBar as usize], window, |ws, _, window, cx| {
+                ws.sync_names_menu(window, cx)
+            }),
+            cx.observe_window_activation(window, |ws, window, cx| ws.sync_names_menu(window, cx)),
         ];
         let mut ws = Self {
             focus,
-            regions: std::array::from_fn(|_| cx.focus_handle()),
+            regions,
             menu_bar,
             open: None,
             opening: None,
@@ -570,12 +578,12 @@ impl Workspace {
                 }
             }),
             // The panel and status bar show the rooms and the running detection.
-            cx.observe(&rooms, {
+            cx.observe_in(&rooms, window, {
                 let (room_list, items) = (room_list.clone(), items.clone());
-                move |ws, _, cx| {
+                move |ws, _, window, cx| {
                     room_list.update(cx, |_, cx| cx.notify());
                     items.update(cx, |_, cx| cx.notify());
-                    ws.sync_names_menu(cx);
+                    ws.sync_names_menu(window, cx);
                     cx.notify();
                 }
             }),
@@ -637,7 +645,7 @@ impl Workspace {
             banner_dismissed: false,
             _subscriptions: subscriptions,
         });
-        self.sync_names_menu(cx);
+        self.sync_names_menu(window, cx);
         cx.notify();
     }
 
@@ -725,7 +733,7 @@ impl Workspace {
         self.remember(cx);
         persist::update(cx, |s| s.session = None);
         self.open = None;
-        self.sync_names_menu(cx);
+        self.sync_names_menu(window, cx);
         self.failure = None;
         self.sync_recent(true, cx);
         self.focus_recent(window, cx);
@@ -860,7 +868,13 @@ impl Workspace {
 
     /// What Rooms > Room names lists, for the app's menus: the open
     /// drawing's choice and the layers with room names in its last view.
-    fn sync_names_menu(&self, cx: &mut App) {
+    /// Not while the menu bar has focus: the app rebuilds its menus on a
+    /// change, and gpui-kit's `AppMenuBar::reload` closes the open menu and
+    /// drops focus. Background work would close a menu under the pointer.
+    fn sync_names_menu(&self, window: &Window, cx: &mut App) {
+        if self.region_handle(Region::MenuBar).contains_focused(window, cx) {
+            return;
+        }
         let menu = match &self.open {
             Some(open) => {
                 let rooms = open.rooms.read(cx);

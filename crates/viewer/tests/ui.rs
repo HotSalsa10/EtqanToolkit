@@ -2093,6 +2093,43 @@ fn hatching_drawn_as_lines_stops_detection_and_says_so(cx: &mut TestAppContext) 
     .unwrap();
 }
 
+/// Rooms > Room names doesn't change while the menu bar has focus: the app
+/// rebuilds its menus on a change, which closes the open one. It catches up
+/// as focus leaves.
+#[gpui_kit::test]
+fn the_room_names_menu_waits_while_the_menu_bar_has_focus(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        // Focus events need an active window, as the app's is.
+        window.activate_window();
+        ws.update(cx, |ws, cx| ws.open_drawing(names_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+        for _ in 0..4 {
+            if region(&ws, window, cx) != Some(Region::MenuBar) {
+                window.press("f6", cx);
+            }
+        }
+        assert_eq!(region(&ws, window, cx), Some(Region::MenuBar));
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| label_of(window, "rooms-summary") == "3 rooms  36.00 m²");
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(region(&ws, window, cx), Some(Region::MenuBar));
+        let menu = cx.global::<etk_viewer::RoomNamesMenu>();
+        assert_eq!((menu.layers.as_ref(), menu.finding), (None, false), "not while the menu bar has focus");
+        window.press("f6", cx);
+        window.render_frame(cx);
+        assert_ne!(region(&ws, window, cx), Some(Region::MenuBar));
+        let menu = cx.global::<etk_viewer::RoomNamesMenu>();
+        let layers: Vec<&str> = menu.layers.iter().flatten().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(layers, ["A-TEXT", "NOTES"], "as focus leaves");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn room_names_come_from_the_layer_found_or_chosen(cx: &mut TestAppContext) {
     let (handle, ws) = open(cx);
