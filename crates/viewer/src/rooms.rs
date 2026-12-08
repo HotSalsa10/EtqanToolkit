@@ -183,7 +183,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             }
         };
         Outcome::Measured(Measured {
-            repeated: repeated_numbers(&found, &plan.labels),
+            repeated: repeated_numbers(&found, &plan.labels, &setup.tags),
             found,
             lines: plan.lines.len(),
             walls: plan.lines,

@@ -221,7 +221,8 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         println!("tags not in an enclosed space: {}", list.join(" | "));
     }
     // Two copies of one floor in view count its rooms twice.
-    let repeats = etk_rooms::repeats::repeated_numbers(&found, &plan.labels);
+    let tags = setup.as_ref().map_or(&[][..], |s| &s.tags);
+    let repeats = etk_rooms::repeats::repeated_numbers(&found, &plan.labels, tags);
     if !repeats.is_empty() {
         println!("warning: {}; is another copy of the floor in view?", etk_rooms::repeats::repeats_text(&repeats));
     }

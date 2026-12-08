@@ -1135,6 +1135,42 @@ fn a_room_setup_counts_on_the_floor_it_was_drawn_on(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_space_the_engineer_tagged_beside_the_drawings_tag_isnt_another_copy(cx: &mut TestAppContext) {
+    use etk_rooms::boq::{Saved, Setup, Tag};
+    // The drawing writes S-1 beside the left copy, outside every closed
+    // outline; the engineer draws the store in G-2 and tags it S-1.
+    let path = scratch("own-tag").join("two copies room setup.json");
+    let outline = vec![[5_000.0, 500.0], [6_500.0, 500.0], [6_500.0, 2_500.0], [5_000.0, 2_500.0], [5_000.0, 500.0]];
+    let tag = Tag { number: "S-1".into(), name: String::new(), at: [5_750.0, 1_500.0] };
+    Saved { setup: Setup { boundaries: vec![outline], tags: vec![tag], ..Setup::default() }, drawing: None }
+        .write(&path)
+        .unwrap();
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        let drawing = two_copies_plan().with_labels(&[(1, "S-1", [12_000.0, 1_500.0], 300.0)]);
+        ws.update(cx, |ws, cx| ws.open_drawing(drawing, window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        ws.update(cx, |ws, cx| ws.open_room_setup_from(path.clone(), window, cx));
+    })
+    .unwrap();
+    wait_until(cx, handle, "the setup", |_, cx| ws.read(cx).room_setup(cx).is_some_and(|s| s.tags.len() == 1));
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.show_part(Rect::new([-1_000.0, -1_000.0], [13_000.0, 4_000.0]), cx));
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| label_of(window, "rooms-summary") == "3 rooms  30.00 m²");
+    cx.update_window(handle, |_, window, _| {
+        let repeated = window.try_find("rooms-repeated").map(|_| label_of(window, "rooms-repeated"));
+        assert_eq!(repeated, None, "S-1 is one store");
+    })
+    .unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[gpui_kit::test]
 fn room_numbers_found_twice_are_flagged_and_asked_about_before_export(cx: &mut TestAppContext) {
     let (handle, ws) = open(cx);
     cx.update_window(handle, |_, window, cx| {

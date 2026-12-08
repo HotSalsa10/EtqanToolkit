@@ -57,9 +57,11 @@ fn workbook(found: &Found, labels: &[Label], source: &str, setup: Option<&Setup>
         note: Format::new().set_text_wrap().set_align(FormatAlign::Top),
         warning: Format::new().set_text_wrap().set_align(FormatAlign::Top).set_bold(),
     };
+    // Room numbers found more than once: the first note on each sheet.
+    let repeats = repeats_note(found, labels, setup);
     if let Some(setup) = setup {
         let take = crate::boq::take_off(found, setup);
-        boq_sheets(&mut book, found, labels, &take, source, &f)?;
+        boq_sheets(&mut book, found, repeats.as_deref(), &take, source, &f)?;
     }
     let (num, total, total_label) = (&f.num, &f.total, &f.total_label);
 
@@ -100,7 +102,7 @@ fn workbook(found: &Found, labels: &[Label], source: &str, setup: Option<&Setup>
         sheet.set_column_width(col as u16, width)?;
     }
     let mut notes = Vec::new();
-    if let Some(text) = repeats_note(found, labels) {
+    if let Some(text) = repeats.clone() {
         notes.push((text, &f.warning));
     }
     let basis =
@@ -132,8 +134,8 @@ fn workbook(found: &Found, labels: &[Label], source: &str, setup: Option<&Setup>
 
 /// The warning for room numbers found more than once ([`crate::repeats`]),
 /// which may be rooms counted twice.
-fn repeats_note(found: &Found, labels: &[Label]) -> Option<String> {
-    let repeats = crate::repeats::repeated_numbers(found, labels);
+fn repeats_note(found: &Found, labels: &[Label], setup: Option<&Setup>) -> Option<String> {
+    let repeats = crate::repeats::repeated_numbers(found, labels, setup.map_or(&[], |s| &s.tags));
     let numbers: Vec<&str> = repeats.iter().map(|r| r.number.as_str()).collect();
     let list = crate::repeats::number_list(&numbers, " إلى ", "، ", "، ");
     let times = if repeats.iter().all(|r| r.times == 2) { "مرتين" } else { "أكثر من مرة" };
@@ -166,10 +168,12 @@ fn item_total(last: u32, r: usize) -> String {
 /// The items sheet and the per-room sheet it adds up. Each item's quantity
 /// is a formula over its rows, and each row's over its length and height,
 /// so the engineer can follow every number and change one by hand.
+/// `repeats` warns of room numbers found more than once, first under the
+/// items.
 fn boq_sheets(
     book: &mut Workbook,
     found: &Found,
-    labels: &[Label],
+    repeats: Option<&str>,
     take: &TakeOff,
     source: &str,
     f: &Formats,
@@ -242,8 +246,8 @@ fn boq_sheets(
         sheet.set_column_width(col as u16, width)?;
     }
     let mut notes = Vec::new();
-    if let Some(text) = repeats_note(found, labels) {
-        notes.push((text, &f.warning));
+    if let Some(text) = repeats {
+        notes.push((text.to_string(), &f.warning));
     }
     let walls =
         format!("الجدران: محيط الغرفة ما عدا الحدود المرسومة يدويًا، دون خصم الأبواب. المصدر: {source} (Etqan Toolkit)");
@@ -322,9 +326,31 @@ mod tests {
         out
     }
 
+    /// The text in `cell` ("A4") of the `sheet`th sheet, from 1, when it
+    /// holds a string.
+    fn cell_text(bytes: &[u8], sheet: usize, cell: &str) -> Option<String> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut part = |name: &str| {
+            let mut out = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut out).unwrap();
+            out
+        };
+        let rows = part(&format!("xl/worksheets/sheet{sheet}.xml"));
+        let strings = part("xl/sharedStrings.xml");
+        let c = &rows[rows.find(&format!("<c r=\"{cell}\" "))?..];
+        let c = &c[..c.find("</c>")?];
+        if !c.contains(r#"t="s""#) {
+            return None;
+        }
+        let i: usize = c[c.find("<v>")? + 3..c.find("</v>")?].parse().ok()?;
+        let s = strings.split("<si>").nth(i + 1)?;
+        let s = &s[s.find("<t")?..];
+        Some(s[s.find('>')? + 1..s.find("</t>")?].to_string())
+    }
+
     #[test]
     fn room_numbers_found_twice_are_noted_where_they_print() {
-        use crate::boq::{Finish, RoomType};
+        use crate::boq::{Finish, RoomType, Tag};
         let room = |number: &str| Room {
             number: number.into(),
             name: String::new(),
@@ -336,24 +362,41 @@ mod tests {
         };
         let twice = Found { rooms: vec![room("F-01"), room("F-01")], ..Found::default() };
         let warning = "تنبيه: ظهر رقم الغرفة F-01 مرتين عند القياس، فقد تكون الغرفة محسوبة مرتين.";
-        let book = xml(&to_bytes(&twice, &[], "D01").unwrap());
-        assert!(book.contains(warning), "the rooms sheet says so");
-        // First under the total (row 4), across the table's four columns.
+        let bytes = to_bytes(&twice, &[], "D01").unwrap();
+        // First under the total (row 4), across the table's four columns,
+        // then the note on how areas are measured.
+        assert_eq!(cell_text(&bytes, 1, "A6").as_deref(), Some(warning), "the rooms sheet says so first");
+        assert!(cell_text(&bytes, 1, "A7").unwrap().starts_with("المساحة داخل الجدران"));
+        let book = xml(&bytes);
         assert!(book.contains(r#"<mergeCell ref="A6:D6"/>"#), "the note spans the table");
-        assert!(book.contains(r#"<mergeCell ref="A7:D7"/>"#), "and the note on how areas are measured follows");
+        assert!(book.contains(r#"<mergeCell ref="A7:D7"/>"#));
 
         let once = Found { rooms: vec![room("F-01"), room("F-02")], ..Found::default() };
         assert!(!xml(&to_bytes(&once, &[], "D01").unwrap()).contains("تنبيه"), "no warning without repeats");
 
-        // The bill of quantities says it on its first sheet too.
+        // The bill of quantities says it first on its items sheet too.
         let mut setup = Setup::default();
         let finishes = vec![Finish { item: "4-1 بلاط".into(), measure: Measure::Floor }];
         setup.types.push(RoomType { name: "مستودع".into(), finishes });
         setup.assign.insert("F-01".into(), "مستودع".into());
-        let book = xml(&boq_to_bytes(&twice, &[], &setup, "D01").unwrap());
-        assert_eq!(book.matches(warning).count(), 1, "one shared string, used on two sheets");
-        assert!(book.contains(r#"<mergeCell ref="A4:C4"/>"#), "under the one item, across its three columns");
-        assert!(book.contains(r#"<mergeCell ref="A6:F6"/>"#), "and on the rooms sheet, across its six");
+        let bytes = boq_to_bytes(&twice, &[], &setup, "D01").unwrap();
+        assert_eq!(cell_text(&bytes, 1, "A4").as_deref(), Some(warning), "under the one item");
+        assert!(cell_text(&bytes, 1, "A5").unwrap().starts_with("الجدران:"), "then the note on walls");
+        assert_eq!(cell_text(&bytes, 3, "A6").as_deref(), Some(warning), "and on the rooms sheet");
+        let book = xml(&bytes);
+        assert!(book.contains(r#"<mergeCell ref="A4:C4"/>"#), "across the items' three columns");
+        assert!(book.contains(r#"<mergeCell ref="A6:F6"/>"#), "and the rooms' six");
+
+        // A space the engineer tagged with the number the drawing writes
+        // beside it, outside every closed outline, isn't another copy.
+        let labels = [
+            Label { text: "F-02".into(), at: [12.0, 1.5], height: 0.3 },
+            Label { text: "F-02".into(), at: [5.75, 1.5], height: 0.3 },
+        ];
+        let tagged = Found { rooms: vec![room("F-01"), room("F-02")], open_tags: vec![0], ..Found::default() };
+        assert!(xml(&to_bytes(&tagged, &labels, "D01").unwrap()).contains("تنبيه"), "read without their tag");
+        setup.tags.push(Tag { number: "F-02".into(), name: String::new(), at: [5.75, 1.5] });
+        assert!(!xml(&boq_to_bytes(&tagged, &labels, &setup, "D01").unwrap()).contains("تنبيه"));
     }
 
     #[test]
