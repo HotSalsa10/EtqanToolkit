@@ -925,6 +925,110 @@ fn detecting_rooms_where_there_are_none_says_what_is_missing(cx: &mut TestAppCon
     .unwrap();
 }
 
+/// Two copies of `rooms_plan`'s two rooms, 10 m apart, as a take-off sheet
+/// draws one floor several times.
+fn two_copies_plan() -> Drawing {
+    let copy = |x: f64| {
+        [
+            (0, vec![[x, 0.0], [x + 10_000.0, 0.0], [x + 10_000.0, 3_000.0], [x, 3_000.0], [x, 0.0]]),
+            (0, vec![[x + 4_000.0, 0.0], [x + 4_000.0, 3_000.0]]),
+        ]
+    };
+    let lines: Vec<_> = copy(0.0).into_iter().chain(copy(20_000.0)).collect();
+    let mut drawing = Drawing::from_polylines(&[("A-WALL", [255, 255, 255]), ("A-AREA-IDEN", [255, 255, 255])], &lines)
+        .with_labels(&[
+            (1, "G-1", [2_000.0, 1_500.0], 300.0),
+            (1, "G-2", [7_000.0, 1_500.0], 300.0),
+            (1, "G-1", [22_000.0, 1_500.0], 300.0),
+            (1, "G-2", [27_000.0, 1_500.0], 300.0),
+        ]);
+    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("two copies.dwg");
+    drawing
+}
+
+#[gpui_kit::test]
+fn room_numbers_found_twice_are_flagged_and_asked_about_before_export(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(two_copies_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    cx.update_window(handle, |_, window, _| {
+        // Both copies are measured, and the panel says what that means.
+        assert_eq!(label_of(window, "rooms-summary"), "4 rooms  60.00 m²");
+        assert_eq!(
+            label_of(window, "rooms-repeated"),
+            "G-1 and G-2 appear twice: another copy of this floor was in view. Zoom to one copy, then press Ctrl+R."
+        );
+    })
+    .unwrap();
+
+    // Export asks first; Cancel is the default.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx), "export asks first");
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert!(!cx.did_prompt_for_new_path(), "Enter on Cancel exports nothing");
+
+    // Export anyway, from the keyboard: the save dialog opens and the sheet is written.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+    settle(cx, handle);
+    for _ in 0..8 {
+        let there = cx
+            .update_window(handle, |_, window, _| window.try_find("export-anyway").and_then(|e| e.focused()))
+            .unwrap();
+        if there == Some(true) {
+            break;
+        }
+        cx.update_window(handle, |_, window, cx| window.press("tab", cx)).unwrap();
+        settle(cx, handle);
+    }
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "Export anyway opens the save dialog");
+    let out = std::env::temp_dir().join(format!("etk-ui-repeats-{}.xlsx", std::process::id()));
+    cx.simulate_new_path_selection(|_| Some(out.clone()));
+    let start = Instant::now();
+    while !out.exists() {
+        cx.run_until_parked();
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the export");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::remove_file(&out).unwrap();
+
+    // Zoomed to one copy (a double-click frames a room), the rooms are
+    // measured once and nothing is flagged; export goes straight to saving.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(("room-row", 0usize), cx);
+        window.click(("room-row", 0usize), cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "one copy", |window| {
+        let rooms = label_of(window, "rooms-summary");
+        !rooms.is_empty() && !rooms.starts_with("4 rooms")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("rooms-repeated").is_none(), "nothing is flagged");
+        window.press("ctrl-shift-e", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert!(cx.did_prompt_for_new_path(), "export goes straight to the save dialog");
+    cx.simulate_new_path_selection(|_| None);
+}
+
 /// Click the element labelled `label` (a tab, a menu item) at its centre.
 fn click_label(window: &mut Window, label: &str, cx: &mut App) {
     use gpui_kit::test::TestEventExt as _;

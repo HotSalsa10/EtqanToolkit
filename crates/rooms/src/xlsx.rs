@@ -40,6 +40,8 @@ struct Formats {
     num: Format,
     total: Format,
     total_label: Format,
+    note: Format,
+    warning: Format,
 }
 
 const BOQ_SHEET: &str = "جدول الكميات";
@@ -52,10 +54,12 @@ fn workbook(found: &Found, labels: &[Label], source: &str, setup: Option<&Setup>
         num: Format::new().set_num_format("#,##0.00"),
         total: Format::new().set_bold().set_border_top(FormatBorder::Thin).set_num_format("#,##0.00"),
         total_label: Format::new().set_bold().set_border_top(FormatBorder::Thin),
+        note: Format::new().set_text_wrap().set_align(FormatAlign::Top),
+        warning: Format::new().set_text_wrap().set_align(FormatAlign::Top).set_bold(),
     };
     if let Some(setup) = setup {
         let take = crate::boq::take_off(found, setup);
-        boq_sheets(&mut book, found, &take, source, &f)?;
+        boq_sheets(&mut book, found, labels, &take, source, &f)?;
     }
     let (num, total, total_label) = (&f.num, &f.total, &f.total_label);
 
@@ -89,23 +93,27 @@ fn workbook(found: &Found, labels: &[Label], source: &str, setup: Option<&Setup>
     if setup.is_some() {
         let walls: f64 = found.rooms.iter().map(|r| r.wall_m).sum();
         sheet.write_formula_with_format(last, 4, sum("E", walls), total)?;
-        sheet.set_column_width(4, 14)?;
-        sheet.set_column_width(5, 18)?;
     }
-    sheet.write_string(
-        last + 2,
-        0,
-        format!("المساحة داخل الجدران حتى خطوطها، ولا تُخصم الأعمدة داخل الغرفة. المصدر: {source} (Etqan Toolkit)"),
-    )?;
+    let widths = [12.0, 34.0, 14.0, 12.0, 14.0, 18.0];
+    let widths = if setup.is_some() { &widths[..] } else { &widths[..4] };
+    for (col, &width) in widths.iter().enumerate() {
+        sheet.set_column_width(col as u16, width)?;
+    }
+    let mut notes = Vec::new();
+    if let Some(text) = repeats_note(found, labels) {
+        notes.push((text, &f.warning));
+    }
+    let basis =
+        format!("المساحة داخل الجدران حتى خطوطها، ولا تُخصم الأعمدة داخل الغرفة. المصدر: {source} (Etqan Toolkit)");
+    notes.push((basis, &f.note));
     // Tags with no closed outline around them: said, never dropped.
     let open: Vec<&str> = found.open_tags.iter().filter_map(|&i| labels.get(i)).map(|l| l.text.trim()).collect();
     if !open.is_empty() {
-        sheet.write_string(last + 3, 0, format!("لم تُقَس هذه الغرف لأن حدودها غير مغلقة: {}", open.join("، ")))?;
+        notes.push((format!("لم تُقَس هذه الغرف لأن حدودها غير مغلقة: {}", open.join("، ")), &f.note));
     }
-    sheet.set_column_width(0, 12)?;
-    sheet.set_column_width(1, 34)?;
-    sheet.set_column_width(2, 14)?;
-    sheet.set_column_width(3, 12)?;
+    for (i, (text, format)) in notes.iter().enumerate() {
+        note(sheet, last + 2 + i as u32, widths, text, format)?;
+    }
     sheet.set_freeze_panes(1, 0)?;
 
     if !found.untagged.is_empty() {
@@ -122,6 +130,32 @@ fn workbook(found: &Found, labels: &[Label], source: &str, setup: Option<&Setup>
     Ok(book)
 }
 
+/// The warning for room numbers found more than once ([`crate::repeats`]),
+/// which may be rooms counted twice.
+fn repeats_note(found: &Found, labels: &[Label]) -> Option<String> {
+    let repeats = crate::repeats::repeated_numbers(found, labels);
+    let numbers: Vec<&str> = repeats.iter().map(|r| r.number.as_str()).collect();
+    let list = crate::repeats::number_list(&numbers, " إلى ", "، ", "، ");
+    let times = if repeats.iter().all(|r| r.times == 2) { "مرتين" } else { "أكثر من مرة" };
+    match repeats.len() {
+        0 => None,
+        1 => Some(format!("تنبيه: ظهر رقم الغرفة {list} {times} عند القياس، فقد تكون الغرفة محسوبة {times}.")),
+        _ => Some(format!("تنبيه: ظهرت أرقام الغرف {list} {times} عند القياس، فقد تكون بعض الغرف محسوبة {times}.")),
+    }
+}
+
+/// A note under a table on `row`, across the table's columns (`widths`, in
+/// characters) and wrapped, so it prints with the table instead of running
+/// past its last column.
+fn note(sheet: &mut Worksheet, row: u32, widths: &[f64], text: &str, format: &Format) -> Result<(), XlsxError> {
+    sheet.merge_range(row, 0, row, widths.len() as u16 - 1, text, format)?;
+    // Excel doesn't fit a merged row to its text: a line per row's width of
+    // characters, with room to spare for wider letters.
+    let lines = (text.chars().count() as f64 * 1.2 / widths.iter().sum::<f64>()).ceil().max(1.0);
+    sheet.set_row_height(row, 15.0 * lines)?;
+    Ok(())
+}
+
 /// The total of the item on row `r` of the items sheet: the per-room rows
 /// up to `last` with exactly its text and unit.
 fn item_total(last: u32, r: usize) -> String {
@@ -132,7 +166,14 @@ fn item_total(last: u32, r: usize) -> String {
 /// The items sheet and the per-room sheet it adds up. Each item's quantity
 /// is a formula over its rows, and each row's over its length and height,
 /// so the engineer can follow every number and change one by hand.
-fn boq_sheets(book: &mut Workbook, found: &Found, take: &TakeOff, source: &str, f: &Formats) -> Result<(), XlsxError> {
+fn boq_sheets(
+    book: &mut Workbook,
+    found: &Found,
+    labels: &[Label],
+    take: &TakeOff,
+    source: &str,
+    f: &Formats,
+) -> Result<(), XlsxError> {
     // Rows: item, unit, room number, room name, measured as, length or area, height, quantity.
     let mut parts = Worksheet::new();
     parts.set_name(PARTS_SHEET)?;
@@ -196,20 +237,24 @@ fn boq_sheets(book: &mut Workbook, found: &Found, take: &TakeOff, source: &str, 
             &f.num,
         )?;
     }
-    let mut note = take.lines.len() as u32 + 2;
-    sheet.write_string(
-        note,
-        0,
-        format!("الجدران: محيط الغرفة ما عدا الحدود المرسومة يدويًا، دون خصم الأبواب. المصدر: {source} (Etqan Toolkit)"),
-    )?;
-    if !take.untyped.is_empty() {
-        note += 1;
-        let rooms: Vec<&str> = take.untyped.iter().map(|&i| found.rooms[i].number.as_str()).collect();
-        sheet.write_string(note, 0, format!("لم يُحدَّد نوع هذه الغرف فلم تدخل في أي بند: {}", rooms.join("، ")))?;
+    let widths = [40.0, 8.0, 14.0];
+    for (col, &width) in widths.iter().enumerate() {
+        sheet.set_column_width(col as u16, width)?;
     }
-    sheet.set_column_width(0, 40)?;
-    sheet.set_column_width(1, 8)?;
-    sheet.set_column_width(2, 14)?;
+    let mut notes = Vec::new();
+    if let Some(text) = repeats_note(found, labels) {
+        notes.push((text, &f.warning));
+    }
+    let walls =
+        format!("الجدران: محيط الغرفة ما عدا الحدود المرسومة يدويًا، دون خصم الأبواب. المصدر: {source} (Etqan Toolkit)");
+    notes.push((walls, &f.note));
+    if !take.untyped.is_empty() {
+        let rooms: Vec<&str> = take.untyped.iter().map(|&i| found.rooms[i].number.as_str()).collect();
+        notes.push((format!("لم يُحدَّد نوع هذه الغرف فلم تدخل في أي بند: {}", rooms.join("، ")), &f.note));
+    }
+    for (i, (text, format)) in notes.iter().enumerate() {
+        note(sheet, take.lines.len() as u32 + 2 + i as u32, &widths, text, format)?;
+    }
     sheet.set_freeze_panes(1, 0)?;
     book.push_worksheet(parts);
     Ok(())
@@ -265,6 +310,50 @@ mod tests {
         setup.assign.insert("G-1".into(), "بهو".into());
         let bytes = boq_to_bytes(&found, &[], &setup, "D01").unwrap();
         assert_eq!(&bytes[..2], b"PK");
+    }
+
+    /// Every part of an xlsx as text, to look for what was written.
+    fn xml(bytes: &[u8]) -> String {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut out = String::new();
+        for i in 0..zip.len() {
+            std::io::Read::read_to_string(&mut zip.by_index(i).unwrap(), &mut out).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn room_numbers_found_twice_are_noted_where_they_print() {
+        use crate::boq::{Finish, RoomType};
+        let room = |number: &str| Room {
+            number: number.into(),
+            name: String::new(),
+            outline: vec![],
+            area_m2: 10.0,
+            perimeter_m: 14.0,
+            wall_m: 14.0,
+            labels: vec![],
+        };
+        let twice = Found { rooms: vec![room("F-01"), room("F-01")], ..Found::default() };
+        let warning = "تنبيه: ظهر رقم الغرفة F-01 مرتين عند القياس، فقد تكون الغرفة محسوبة مرتين.";
+        let book = xml(&to_bytes(&twice, &[], "D01").unwrap());
+        assert!(book.contains(warning), "the rooms sheet says so");
+        // First under the total (row 4), across the table's four columns.
+        assert!(book.contains(r#"<mergeCell ref="A6:D6"/>"#), "the note spans the table");
+        assert!(book.contains(r#"<mergeCell ref="A7:D7"/>"#), "and the note on how areas are measured follows");
+
+        let once = Found { rooms: vec![room("F-01"), room("F-02")], ..Found::default() };
+        assert!(!xml(&to_bytes(&once, &[], "D01").unwrap()).contains("تنبيه"), "no warning without repeats");
+
+        // The bill of quantities says it on its first sheet too.
+        let mut setup = Setup::default();
+        let finishes = vec![Finish { item: "4-1 بلاط".into(), measure: Measure::Floor }];
+        setup.types.push(RoomType { name: "مستودع".into(), finishes });
+        setup.assign.insert("F-01".into(), "مستودع".into());
+        let book = xml(&boq_to_bytes(&twice, &[], &setup, "D01").unwrap());
+        assert_eq!(book.matches(warning).count(), 1, "one shared string, used on two sheets");
+        assert!(book.contains(r#"<mergeCell ref="A4:C4"/>"#), "under the one item, across its three columns");
+        assert!(book.contains(r#"<mergeCell ref="A6:F6"/>"#), "and on the rooms sheet, across its six");
     }
 
     #[test]

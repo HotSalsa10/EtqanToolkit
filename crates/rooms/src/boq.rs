@@ -268,7 +268,7 @@ pub fn take_off(found: &Found, setup: &Setup) -> TakeOff {
 }
 
 /// Item numbers sort as numbers: "3-2" before "3-10".
-fn natural(s: &str) -> Vec<(u64, String)> {
+pub(crate) fn natural(s: &str) -> Vec<(u64, String)> {
     let mut out = Vec::new();
     let mut chars = s.chars().peekable();
     while chars.peek().is_some() {

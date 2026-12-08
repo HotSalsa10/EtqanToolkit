@@ -42,7 +42,7 @@ use crate::quantities::{ItemList, QUANTITY_W, UNIT_W};
 use crate::recent::{RecentList, check_exist};
 use crate::rooms::{
     AREA_W, ICON_W, NUMBER_W, Outcome, PERIMETER_W, Painted, Picked, RoomList, Rooms, Row, SetupChanged, TYPE_W, TagAt,
-    Tool, WALLS_W, export_name, tnum, unit_label,
+    Tool, WALLS_W, ask_to_export_repeats, export_name, tnum, unit_label,
 };
 use crate::setup_file::{Take, ask_what_to_take, made_here, setup_name};
 use crate::sheets::SheetList;
@@ -850,6 +850,22 @@ impl Workspace {
     /// Rooms > Export rooms to Excel… (Ctrl+Shift+E): choose where, beside
     /// the drawing by default.
     fn export_rooms(&mut self, _: &ExportRooms, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        // A room number found twice asks first (DESIGN §5.2a).
+        let repeated = open.rooms.read(cx).measured().map(|m| m.repeated.clone()).unwrap_or_default();
+        if !repeated.is_empty() {
+            let ws = cx.weak_entity();
+            let export = move |window: &mut Window, cx: &mut App| {
+                let _ = ws.update(cx, |ws, cx| ws.choose_export_file(window, cx));
+            };
+            ask_to_export_repeats(&repeated, export, window, cx);
+            return;
+        }
+        self.choose_export_file(window, cx);
+    }
+
+    /// The save dialog for the export, beside the drawing.
+    fn choose_export_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let (dir, name) = export_name(&open.path, open.rooms.read(cx).has_types_in_use());
         let chosen = cx.prompt_for_new_path(&dir, Some(&name));
@@ -2084,6 +2100,27 @@ impl Workspace {
             .child(summary)
             .child(unit_button)
             .child(commands);
+        // Room numbers found more than once: another copy of the floor was
+        // measured too, and its rooms count again (DESIGN §5.2a).
+        let repeated = measured.filter(|m| !m.repeated.is_empty()).map(|m| {
+            let text: SharedString = format!(
+                "{}: another copy of this floor was in view. Zoom to one copy, then press Ctrl+R.",
+                etk_rooms::repeats::repeats_text(&m.repeated)
+            )
+            .into();
+            h_flex()
+                .id("rooms-repeated")
+                .test_support()
+                .aria_label(text.clone())
+                .px_3()
+                .py_1()
+                .gap_2()
+                .bg(theme.muted)
+                .border_b_1()
+                .border_color(border)
+                .child(Icon::new(Lucide::CircleAlert).small().text_color(theme.danger))
+                .child(div().flex_1().min_w_0().text_sm().child(text))
+        });
 
         // Body: the table, or a status and the next step (DESIGN §9).
         let note = |title: String, next: &'static str| {
@@ -2211,7 +2248,12 @@ impl Workspace {
                     .into_any_element()
             }
         };
-        v_flex().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
+        v_flex()
+            .size_full()
+            .child(header)
+            .children(repeated)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
     }
 
     /// The Quantities tab (DESIGN §5.2b): the items the typed rooms count

@@ -68,3 +68,7 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - **Layer names decide.** Walls or tags on other layer names are missed until layers get roles (DESIGN §5.2).
 - **Nothing is reviewed or saved yet.** Every room is a suggestion; review states, edits and saving rooms with the drawing are later M1 steps (DESIGN §8).
 - **One answer key so far** (D01). More drawings with traced take-offs should join the done test as the office provides them.
+
+## Update, 8 Dec 2026: the office trial
+
+- **A floor counted twice.** D01's take-off sheet draws its first floor five times side by side, two coloured pairs only 16 m apart. A view holding parts of two copies measured both and listed their rooms twice: with a whole pair in view, 26 rooms and 2,028.67 m² instead of 13 rooms and 1,014.33 m². Room numbers found more than once in one detection, among the rooms and the tags not measured, are now flagged in the Rooms panel, asked about before export, and noted in the workbook and by `etk rooms`. A number written twice in one space, or a tag drawn twice on one spot, counts once; rooms without a number are left out. Rooms are never dropped: whether a plan ever uses a number twice on purpose is a question for the office. (`crates/rooms/src/repeats.rs`)

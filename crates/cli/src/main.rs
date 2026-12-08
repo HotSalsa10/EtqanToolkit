@@ -219,6 +219,11 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         let list: Vec<&str> = found.open_tags.iter().map(|&i| plan.labels[i].text.as_str()).collect();
         println!("tags not in an enclosed space: {}", list.join(" | "));
     }
+    // Two copies of one floor in view count its rooms twice.
+    let repeats = etk_rooms::repeats::repeated_numbers(&found, &plan.labels);
+    if !repeats.is_empty() {
+        println!("warning: {}; is another copy of the floor in view?", etk_rooms::repeats::repeats_text(&repeats));
+    }
     if let Some(setup) = &setup {
         let take = etk_rooms::boq::take_off(&found, setup);
         println!("bill of quantities:");
