@@ -38,13 +38,13 @@ pub fn is_boundary_layer(name: &str) -> bool {
     const NOT: [&str; 9] = ["PATT", "HATCH", "IDEN", "TEXT", "DIM", "SYMB", "NOTE", "HIDDEN", "TITLE"];
     // "FILL" but not "INFILL", "ELEV" but not "ELEVATOR".
     const NOT_WORDS: [&str; 6] = ["NO", "TAG", "FILL", "ELEV", "ELEVATION", "ELEVATIONS"];
-    // Words are read in the layer's own part: an xref's layers are named
-    // "<file>$0$<layer>", and a file named "VILLA NO 5" or "WINDOWS & DOORS"
-    // says nothing about them.
+    // All of it is read in the layer's own part: an xref's layers are named
+    // "<file>$0$<layer>", and a file named "VILLA NO 5", "RESIDENTIAL" or
+    // "WINDOWS & DOORS" says nothing about them.
     let own = n.rsplit("$0$").next().unwrap_or(&n);
     let has_word = |list: &[&str]| own.split(|c: char| !c.is_alphanumeric()).any(|w| list.contains(&w));
-    (BOUNDS.iter().any(|w| n.contains(w)) || has_word(&WORDS))
-        && !NOT.iter().any(|w| n.contains(w))
+    (BOUNDS.iter().any(|w| own.contains(w)) || has_word(&WORDS))
+        && !NOT.iter().any(|w| own.contains(w))
         && !has_word(&NOT_WORDS)
 }
 
@@ -463,10 +463,27 @@ mod tests {
             assert!(!is_boundary_layer(no), "{no}");
         }
         // An xref's file name says nothing about its layers.
-        for yes in ["VILLA NO 5$0$A-WALL", "BLDG NO.2$0$A-WALL", "A-WALL-INFILL", "ELEVATOR WALL", "X$0$S-COL"] {
+        for yes in [
+            "VILLA NO 5$0$A-WALL",
+            "BLDG NO.2$0$A-WALL",
+            "RESIDENTIAL VILLA$0$A-WALL",
+            "SITE CONTEXT$0$A-GLAZ",
+            "A-WALL-INFILL",
+            "ELEVATOR WALL",
+            "X$0$S-COL",
+        ] {
             assert!(is_boundary_layer(yes), "{yes}");
         }
-        for no in ["WINDOWS & DOORS$0$A-DOOR", "ELEVATION WALL", "A-COL FILL", "A-ELEV-MIDL", "WALL$0$A-TAG"] {
+        for no in [
+            "WINDOWS & DOORS$0$A-DOOR",
+            "CURTAIN WALL$0$A-DOOR",
+            "WALL$0$A-DOOR",
+            "ELEVATION WALL",
+            "A-COL FILL",
+            "A-ELEV-MIDL",
+            "WALL$0$A-TAG",
+            "X$0$A-WALL-PATT",
+        ] {
             assert!(!is_boundary_layer(no), "{no}");
         }
         // Windows and columns under the names offices give them.
