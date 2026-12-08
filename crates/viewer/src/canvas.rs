@@ -225,6 +225,11 @@ impl DrawingCanvas {
 
     /// Show `rect` (in drawing units), recording the jump in the view history.
     pub fn zoom_to(&mut self, rect: Rect, cx: &mut Context<Self>) {
+        self.fit_to(rect, f64::INFINITY, cx);
+    }
+
+    /// [`Self::zoom_to`], at most `most` device pixels a drawing unit.
+    fn fit_to(&mut self, rect: Rect, most: f64, cx: &mut Context<Self>) {
         if rect.is_empty() {
             return;
         }
@@ -232,6 +237,7 @@ impl DrawingCanvas {
         match &mut self.camera {
             Some(cam) => {
                 let mut fitted = Camera::fit(rect, cam.width, cam.height);
+                fitted.scale = fitted.scale.min(most);
                 fitted.snap();
                 *cam = fitted;
                 self.record_view();
@@ -311,11 +317,14 @@ impl DrawingCanvas {
         self.zoom_to(r, cx);
     }
 
-    /// The view the drawing opened at, 100% in the status bar: the file's
-    /// own view, or its main content.
+    /// The view the drawing opened at: the file's own view, or its main
+    /// content. It comes back whole: at 100% in the status bar, with more
+    /// around it if the plan has grown since, or under 100% if the plan is
+    /// now too small for it.
     pub fn zoom_to_opening(&mut self, cx: &mut Context<Self>) {
         let r = self.doc.read(cx).drawing().initial_view();
-        self.zoom_to(r, cx);
+        let most = self.reference_scale.map_or(f64::INFINITY, |s| s * self.scale_factor as f64);
+        self.fit_to(r, most, cx);
     }
 
     /// Whether Previous view has somewhere to go: an earlier view, or the

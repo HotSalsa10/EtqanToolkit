@@ -315,6 +315,44 @@ fn layers_and_view_changed_last_time_have_a_way_back(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn back_to_opening_view_comes_back_whole_at_100_percent_or_under(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    let view = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).view_rect(cx)).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(saved_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let first = view(cx);
+    // Elsewhere, in a window of this size, then back: the zoom it shows.
+    let back_in = |cx: &mut TestAppContext, width: f32, height: f32| {
+        cx.simulate_window_resize(handle, size(px(width), px(height)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-0", cx);
+            window.dispatch_action(Box::new(etk_viewer::BackToOpeningView), cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, _| zoom(window)).unwrap()
+    };
+    // The file's own view is 200 units square.
+    let whole = |r: Rect| r.min[0] <= 0.0 && r.min[1] <= 0.0 && r.max[0] >= 200.0 && r.max[1] >= 200.0;
+    // In a larger window, at 100% with more around it.
+    assert_eq!(back_in(cx, 1400.0, 900.0), "100%");
+    let shown = view(cx);
+    assert!(whole(shown) && shown.width() > first.width() && shown.height() > first.height(), "{shown:?} {first:?}");
+    // In a smaller one, whole, under 100%.
+    let under = back_in(cx, 960.0, 600.0);
+    assert!(under.trim_end_matches('%').parse::<f64>().unwrap() < 100.0, "{under}");
+    assert!(whole(view(cx)), "{:?}", view(cx));
+    // In the size it opened at, the first screen.
+    assert_eq!(back_in(cx, 1000.0, 700.0), "100%");
+    assert_eq!(view(cx), first);
+}
+
+#[gpui_kit::test]
 fn reset_layers_runs_from_the_menus_and_ends_isolate(cx: &mut TestAppContext) {
     let (handle, ws) = open(cx);
     cx.update_window(handle, |_, window, cx| window.click(("layer", 0usize), cx)).unwrap();
