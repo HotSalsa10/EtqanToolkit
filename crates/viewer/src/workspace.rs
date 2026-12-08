@@ -1221,6 +1221,7 @@ impl Workspace {
             .menu_with_disabled("Undo", Box::new(Undo), self.undo_target(cx).is_none())
             .menu_with_disabled("Redo", Box::new(Redo), self.redo_target(cx).is_none())
             .menu_with_disabled("Unisolate layers", Box::new(UnisolateLayers), !doc.is_isolated())
+            .menu_with_disabled("Reset layers", Box::new(ResetLayers), doc.changed_layers() == (0, 0))
     }
 
     /// Right-click on the plan. While a tool runs: AutoCAD's command menu.
@@ -1284,6 +1285,7 @@ impl Workspace {
         let canvas = open.canvas.read(cx);
         menu.menu("Zoom to main content", Box::new(ZoomToContent))
             .menu("Zoom extents", Box::new(ZoomExtents))
+            .menu("Back to opening view", Box::new(BackToOpeningView))
             .menu_with_disabled("Previous view", Box::new(PreviousView), !canvas.can_go_back())
             .menu_with_disabled("Next view", Box::new(NextView), !canvas.can_go_forward())
     }
@@ -1307,6 +1309,7 @@ impl Workspace {
         )
         .menu_with_disabled("Isolate layer", Box::new(IsolateLayer), layer.is_none())
         .menu_with_disabled("Unisolate layers", Box::new(UnisolateLayers), !doc.is_isolated())
+        .menu_with_disabled("Reset layers", Box::new(ResetLayers), doc.changed_layers() == (0, 0))
         .separator()
         .menu_with_disabled("Read room names from layer", Box::new(ReadRoomNamesFromLayer), layer.is_none())
         .separator()
@@ -1458,6 +1461,11 @@ impl Render for Workspace {
                         cx.listener(|ws, _: &ZoomToContent, _, cx| ws.with_canvas(cx, |c, cx| c.zoom_to_content(cx))),
                     )
                     .on_action(cx.listener(|ws, _: &ZoomExtents, _, cx| ws.with_canvas(cx, |c, cx| c.zoom_extents(cx))))
+                    .on_action(
+                        cx.listener(|ws, _: &BackToOpeningView, _, cx| {
+                            ws.with_canvas(cx, |c, cx| c.zoom_to_opening(cx))
+                        }),
+                    )
             })
             .when(self.canvas_state(cx, |c| c.can_go_back()), |this| {
                 this.on_action(cx.listener(|ws, _: &PreviousView, _, cx| ws.with_canvas(cx, |c, cx| c.go_back(cx))))
@@ -1469,6 +1477,9 @@ impl Render for Workspace {
             .when(self.redo_target(cx).is_some(), |this| this.on_action(cx.listener(|ws, _: &Redo, _, cx| ws.redo(cx))))
             .when(self.doc_state(cx, |d| d.is_isolated()), |this| {
                 this.on_action(cx.listener(|ws, _: &UnisolateLayers, _, cx| ws.with_doc(cx, |d, cx| d.unisolate(cx))))
+            })
+            .when(self.doc_state(cx, |d| d.changed_layers() != (0, 0)), |this| {
+                this.on_action(cx.listener(|ws, _: &ResetLayers, _, cx| ws.with_doc(cx, |d, cx| d.reset_layers(cx))))
             })
             .when(self.selected_layer(cx).is_some(), |this| {
                 this.on_action(cx.listener(|ws, _: &IsolateLayer, _, cx| {
@@ -1676,6 +1687,7 @@ impl Workspace {
                 .into_any_element();
         };
         let isolated = open.doc.read(cx).is_isolated();
+        let changed = layers_changed(open.doc.read(cx).changed_layers());
         let has_selection = open.layers.read(cx).delegate().selected_layer().is_some();
         let content = if self.left_tab == TYPES_TAB {
             div().size_full().child(open.types.clone()).into_any_element()
@@ -1703,6 +1715,28 @@ impl Workspace {
                                     .label("Unisolate")
                                     .on_click(cx.listener(|ws, _, _, cx| ws.with_doc(cx, |d, cx| d.unisolate(cx)))),
                             ),
+                    )
+                })
+                // Changed from the file: remembered, so seen again after a
+                // restart, with the way back (DESIGN §6.3).
+                .when_some(changed.filter(|_| !isolated), |this, text| {
+                    this.child(
+                        h_flex()
+                            .px_3()
+                            .py_1()
+                            .gap_2()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .id("layers-changed")
+                                    .test_support()
+                                    .aria_label(text.clone())
+                                    .flex_1()
+                                    .text_sm()
+                                    .child(text),
+                            )
+                            .child(reset_layers_button("reset-layers", cx).small()),
                     )
                 })
                 .child(
@@ -2595,6 +2629,7 @@ impl Workspace {
         let theme = cx.theme();
         let mut left = h_flex().gap_3();
         let mut right = h_flex().gap_3();
+        let prompt = self.open.as_ref().and_then(|o| tool_prompt(o.rooms.read(cx).tool()));
         if let Some(open) = &self.open {
             let n = open.issues.iter().filter(|i| i.effect != Effect::Note).count();
             if n > 0 {
@@ -2612,6 +2647,12 @@ impl Workspace {
                             cx.notify();
                         })),
                 );
+            }
+            // Not while a tool runs: its prompt needs the room.
+            if let Some(text) = layers_changed(open.doc.read(cx).changed_layers()).filter(|_| prompt.is_none()) {
+                left = left
+                    .child(div().id("status-layers-changed").test_support().aria_label(text.clone()).child(text))
+                    .child(reset_layers_button("status-reset-layers", cx).xsmall());
             }
             let canvas = open.canvas.read(cx);
             let drawing = open.doc.read(cx).drawing();
@@ -2639,7 +2680,7 @@ impl Workspace {
                 );
             }
         }
-        if let Some(prompt) = self.open.as_ref().and_then(|o| tool_prompt(o.rooms.read(cx).tool())) {
+        if let Some(prompt) = prompt {
             let shown = crate::format::ltr(&prompt);
             left = left.child(div().id("tool-prompt").test_support().aria_label(prompt).child(shown));
         }
@@ -2684,6 +2725,27 @@ impl Workspace {
 
 /// One notification about room setup files at a time.
 struct SetupNote;
+
+/// Layers changed from the file, for the Layers tab and the status bar:
+/// "Layers changed: 5 off", "Layers changed: 5 off, 1 on".
+fn layers_changed((off, on): (usize, usize)) -> Option<String> {
+    let changes = match (off, on) {
+        (0, 0) => return None,
+        (off, 0) => format!("{} off", count(off)),
+        (0, on) => format!("{} on", count(on)),
+        (off, on) => format!("{} off, {} on", count(off), count(on)),
+    };
+    Some(format!("Layers changed: {changes}"))
+}
+
+/// Reset layers, where the layers changed from the file show (DESIGN §6.3).
+fn reset_layers_button(id: &'static str, cx: &Context<Workspace>) -> Button {
+    Button::new(id)
+        .ghost()
+        .label("Reset layers")
+        .tooltip("Turn every layer on or off as the file has it")
+        .on_click(cx.listener(|ws, _, _, cx| ws.with_doc(cx, |d, cx| d.reset_layers(cx))))
+}
 
 /// Which undo history a step belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

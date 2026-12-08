@@ -64,3 +64,7 @@ Saving:
   - the light theme survived a restart;
   - the restore guard note showed.
 - **Not yet checked:** Windows placement across monitors.
+
+## Update, 8 Dec 2026: the office trial
+
+- **Lost after exploring.** An engineer turned layers off and zoomed out while exploring, and nothing said the drawing no longer looked as the file does; remembered, it opens that way again. The app still remembers, and now says so and offers the way back: "Layers changed: 5 off" with Reset layers in the Layers panel and the status bar, and "Back to opening view" in the View, zoom and right-click menus (DESIGN §5.1, §6.3). On D01, after isolating one layer, zooming to the main content (0.1%) and reopening, Reset layers and Back to opening view gave the first screen back exactly: the same view, at 100%, and the same 123 of 126 layers on.

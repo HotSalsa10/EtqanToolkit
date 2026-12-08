@@ -311,6 +311,13 @@ impl DrawingCanvas {
         self.zoom_to(r, cx);
     }
 
+    /// The view the drawing opened at, 100% in the status bar: the file's
+    /// own view, or its main content.
+    pub fn zoom_to_opening(&mut self, cx: &mut Context<Self>) {
+        let r = self.doc.read(cx).drawing().initial_view();
+        self.zoom_to(r, cx);
+    }
+
     /// Whether Previous view has somewhere to go: an earlier view, or the
     /// last recorded one if the view moved since.
     pub fn can_go_back(&self) -> bool {
