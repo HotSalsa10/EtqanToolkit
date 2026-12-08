@@ -225,21 +225,24 @@ impl DrawingCanvas {
 
     /// Show `rect` (in drawing units), recording the jump in the view history.
     pub fn zoom_to(&mut self, rect: Rect, cx: &mut Context<Self>) {
-        self.fit_to(rect, f64::INFINITY, cx);
+        self.show(rect, None, cx);
     }
 
-    /// [`Self::zoom_to`], at most `most` device pixels a drawing unit.
-    fn fit_to(&mut self, rect: Rect, most: f64, cx: &mut Context<Self>) {
+    /// [`Self::zoom_to`]: fitted, or centred at `scale` device pixels a
+    /// drawing unit.
+    fn show(&mut self, rect: Rect, scale: Option<f64>, cx: &mut Context<Self>) {
         if rect.is_empty() {
             return;
         }
         self.record_view();
         match &mut self.camera {
             Some(cam) => {
-                let mut fitted = Camera::fit(rect, cam.width, cam.height);
-                fitted.scale = fitted.scale.min(most);
-                fitted.snap();
-                *cam = fitted;
+                let mut shown = Camera::fit(rect, cam.width, cam.height);
+                if let Some(scale) = scale {
+                    shown.scale = scale;
+                }
+                shown.snap();
+                *cam = shown;
                 self.record_view();
             }
             None => {
@@ -318,13 +321,19 @@ impl DrawingCanvas {
     }
 
     /// The view the drawing opened at: the file's own view, or its main
-    /// content. It comes back whole: at 100% in the status bar, with more
-    /// around it if the plan has grown since, or under 100% if the plan is
-    /// now too small for it.
+    /// content. It comes back whole: at 100% in the status bar whenever it
+    /// fits at 100%, with more around it if the plan has grown since; else
+    /// fitted, under 100%.
     pub fn zoom_to_opening(&mut self, cx: &mut Context<Self>) {
         let r = self.doc.read(cx).drawing().initial_view();
-        let most = self.reference_scale.map_or(f64::INFINITY, |s| s * self.scale_factor as f64);
-        self.fit_to(r, most, cx);
+        let at_100 = match (self.camera, self.reference_scale) {
+            (Some(cam), Some(reference)) => {
+                let s = reference * self.scale_factor as f64;
+                (r.width() * s <= cam.width as f64 && r.height() * s <= cam.height as f64).then_some(s)
+            }
+            _ => None,
+        };
+        self.show(r, at_100, cx);
     }
 
     /// Whether Previous view has somewhere to go: an earlier view, or the

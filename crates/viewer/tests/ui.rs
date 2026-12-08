@@ -343,7 +343,10 @@ fn back_to_opening_view_comes_back_whole_at_100_percent_or_under(cx: &mut TestAp
     assert_eq!(back_in(cx, 1400.0, 900.0), "100%");
     let shown = view(cx);
     assert!(whole(shown) && shown.width() > first.width() && shown.height() > first.height(), "{shown:?} {first:?}");
-    // In a smaller one, whole, under 100%.
+    // In one a little smaller, still at 100%: it fits, with less around it.
+    assert_eq!(back_in(cx, 990.0, 695.0), "100%");
+    assert!(whole(view(cx)), "{:?}", view(cx));
+    // In a much smaller one, whole, under 100%.
     let under = back_in(cx, 960.0, 600.0);
     assert!(under.trim_end_matches('%').parse::<f64>().unwrap() < 100.0, "{under}");
     assert!(whole(view(cx)), "{:?}", view(cx));
