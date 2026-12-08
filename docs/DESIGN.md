@@ -334,7 +334,7 @@ M3 puts the app in an engineer's hands at the office. **Primary task:** take a d
 - **Open room setup…** asks for the file. Its setup replaces the drawing's as one Ctrl+Z step, and the rooms are detected again where they last were. It says "Opened <file>. Ctrl+Z puts back the setup you had."
 - **A setup made on another drawing** opens a dialog first, because its boundaries and tags sit where they were on that drawing:
   - title "Room setup from another drawing";
-  - text "<file> was made on <other drawing>. Its boundaries and room tags are placed for that drawing, and its rooms get their types by number.";
+  - text "<file> was made on <other drawing>. Its boundaries and room tags are placed for that drawing, and its rooms get their types by number, or by name where they have none." (§5.2e);
   - buttons: Cancel, "Everything" (for a revised copy of the same plan), and "Room types only" (primary, Enter).
 
   Room types only adds the file's types to this drawing's. A type with the same name takes the file's finishes, so rooms that already have it keep it; nothing else changes. [§6.5; proposal]

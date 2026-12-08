@@ -75,7 +75,7 @@ pub(crate) fn ask_what_to_take(
             .on_ok(ok)
             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!(
                 "{file} was made on {made_on}. Its boundaries and room tags are placed for that drawing, \
-                 and its rooms get their types by number."
+                 and its rooms get their types by number, or by name where they have none."
             )))
             .footer(
                 h_flex()
