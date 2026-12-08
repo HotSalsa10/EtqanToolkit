@@ -67,6 +67,8 @@ pub(crate) struct Measured {
     /// The wall lines themselves, for boundaries to snap to.
     pub walls: Vec<[[f64; 2]; 2]>,
     pub unit_m: f64,
+    /// How far across the view measured is, in metres in the unit measured.
+    pub span_m: f64,
     /// The unit was guessed from the room tags, not chosen.
     pub guessed: bool,
     /// Where the room tags were read from.
@@ -190,21 +192,18 @@ impl Measured {
         self.found.crowded && self.found.rooms.is_empty() && self.found.untagged.is_empty()
     }
 
-    /// The wall lines in view are less than 1 m across in the unit measured:
-    /// a unit far too small packs a whole floor's walls together, as
-    /// hatching does.
+    /// No room fits in the view in the unit measured: it is less than 1 m
+    /// across in it. The unit is wrong (a plan drawn in metres read as
+    /// millimetres) or the view far too close, and what was measured is
+    /// neither shown nor taken off. A unit that small also packs a floor's
+    /// walls like hatching.
     pub fn tiny_in_unit(&self) -> bool {
-        let span = |k: usize| {
-            let (lo, hi) =
-                self.walls.iter().flatten().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])));
-            hi - lo
-        };
-        !self.walls.is_empty() && span(0).max(span(1)) * self.unit_m < 1.0
+        self.span_m < 1.0
     }
 
     /// The Rooms tab lists rows, not a note (render_rooms).
     pub fn shows_rows(&self) -> bool {
-        self.rows() > 0 && !self.stopped_crowded()
+        self.rows() > 0 && !self.stopped_crowded() && !self.tiny_in_unit()
     }
 
     pub fn row(&self, i: usize) -> Option<Row> {
@@ -313,8 +312,10 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             etk_rooms::Names::Chosen(None) => NamesFrom::Missing(chosen.unwrap_or_default().to_string()),
             etk_rooms::Names::NotFound => NamesFrom::NotFound,
         };
+        let span_m = if area.is_empty() { f64::INFINITY } else { area.width().max(area.height()) * unit_m };
         Outcome::Measured(Measured {
             found,
+            span_m,
             lines: plan.lines.len(),
             walls: plan.lines,
             labels: plan.labels,
@@ -567,7 +568,7 @@ impl Rooms {
     }
 
     pub fn has_rooms(&self) -> bool {
-        self.measured().is_some_and(|m| !m.found.rooms.is_empty())
+        self.measured().is_some_and(|m| !m.found.rooms.is_empty() && !m.tiny_in_unit())
     }
 
     pub fn setup(&self) -> &Setup {
@@ -728,8 +729,8 @@ impl Rooms {
 
     fn refresh_takeoff(&mut self) {
         self.takeoff = match self.measured() {
-            Some(m) => take_off(&m.found, &self.setup),
-            None => TakeOff::default(),
+            Some(m) if !m.tiny_in_unit() => take_off(&m.found, &self.setup),
+            _ => TakeOff::default(),
         };
         if self.item.is_some_and(|i| i >= self.takeoff.lines.len()) {
             self.item = None;
@@ -1635,26 +1636,28 @@ mod tests {
 
     #[test]
     fn a_stop_at_hatching_gives_way_to_what_was_outlined() {
-        // A 10 m square of wall lines in metres, its tag unmeasured.
-        let measured = |found: Found, unit_m: f64| Measured {
+        // A 10 m square of wall lines, its tag unmeasured.
+        let measured = |found: Found, span_m: f64| Measured {
             found,
             labels: vec![Label { text: "G-1".into(), at: [5.0, 5.0], height: 0.3 }],
             lines: 4,
             walls: vec![[[0.0, 0.0], [10.0, 0.0]], [[10.0, 0.0], [10.0, 10.0]], [[10.0, 10.0], [0.0, 10.0]]],
-            unit_m,
+            unit_m: 1.0,
+            span_m,
             guessed: true,
             names: NamesFrom::NotFound,
         };
         let stopped = Found { crowded: true, open_tags: vec![0], ..Found::default() };
-        let m = measured(stopped.clone(), 1.0);
+        let m = measured(stopped.clone(), 10.0);
         assert!(m.stopped_crowded() && !m.tiny_in_unit() && !m.shows_rows());
         // An outline without a name is a space to name: the stop note gives way.
         let space = etk_rooms::Space { outline: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], area_m2: 1.0 };
-        let m = measured(Found { untagged: vec![space], ..stopped.clone() }, 1.0);
+        let m = measured(Found { untagged: vec![space], ..stopped.clone() }, 10.0);
         assert!(!m.stopped_crowded() && m.shows_rows());
-        // Ten units across, in millimetres: 1 cm.
-        let m = measured(stopped.clone(), 0.001);
-        assert!(m.stopped_crowded() && m.tiny_in_unit());
-        assert!(!measured(Found::default(), 0.001).stopped_crowded());
+        assert!(!measured(Found::default(), 10.0).stopped_crowded());
+        // Less than 1 m across: whatever was found isn't listed.
+        let room = etk_rooms::Room { labels: vec![0], area_m2: 0.0001, ..etk_rooms::Room::default() };
+        let m = measured(Found { rooms: vec![room], ..Found::default() }, 0.01);
+        assert!(m.tiny_in_unit() && !m.shows_rows());
     }
 }

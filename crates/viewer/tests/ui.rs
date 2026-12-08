@@ -2135,34 +2135,68 @@ fn hatching_drawn_as_lines_stops_detection_and_says_so(cx: &mut TestAppContext) 
     .unwrap();
 }
 
-/// A unit far too small packs a whole floor's walls together as hatching
-/// does: the Rooms tab points to the drawing unit instead.
+/// A unit far too small makes the plan in view smaller than a room: the
+/// Rooms tab says so and points to the drawing unit, whether the walls crowd
+/// like hatching or not, and shows nothing measured in that unit, outlined
+/// rooms included (ADR-0005).
 #[gpui_kit::test]
 fn a_unit_far_too_small_is_not_called_hatching(cx: &mut TestAppContext) {
-    // 12,000 one-metre walls over 100 × 60 m, in a drawing whose unit says
-    // millimetres, with no room names to guess the unit from.
-    let strokes: Vec<_> = (0..12_000u32)
+    use etk_rooms::boq::{Finish, Measure, RoomType, Saved, Setup, Tag};
+    let note = "With 1 unit = 1 mm, the plan in view is less than 1 m across, too small to hold rooms.";
+    // Drawn in metres, in drawings whose unit says millimetres, with no room
+    // names to guess the unit from: two 10 × 10 m rooms, then 12,000
+    // one-metre walls over 100 × 60 m, which crowd one 1,000-unit cell.
+    let two_rooms = vec![
+        (0, vec![[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0], [0.0, 0.0]]),
+        (0, vec![[10.0, 0.0], [10.0, 10.0]]),
+    ];
+    let crowded: Vec<_> = (0..12_000u32)
         .map(|k| {
             let (x, y) = (f64::from(k % 100), 0.5 * f64::from(k / 100));
             (0, vec![[x, y], [x + 1.0, y]])
         })
         .collect();
-    let mut drawing = Drawing::from_polylines(&[("A-WALL", [255, 255, 255])], &strokes);
-    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("tiny.dwg");
     let (handle, ws) = open(cx);
+    for (name, strokes) in [("tiny-crowded", crowded), ("tiny-rooms", two_rooms)] {
+        let mut drawing = Drawing::from_polylines(&[("A-WALL", [255, 255, 255])], &strokes);
+        drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join(format!("{name}.dwg"));
+        cx.update_window(handle, |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.open_drawing(drawing, window, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("rooms-note").is_none(), "{name}: not detected yet");
+            window.press("ctrl-r", cx);
+        })
+        .unwrap();
+        wait_for(cx, handle, "the note", |window| label_of(window, "rooms-note").starts_with("With"));
+        cx.update_window(handle, |_, window, _| assert_eq!(label_of(window, "rooms-note"), note, "{name}")).unwrap();
+    }
+
+    // The left room outlined, tagged and typed measures 0.0001 m² in
+    // millimetres: it isn't listed, counted, taken off or exported.
+    let mut setup = Setup::default();
+    setup.boundaries.push(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]]);
+    setup.tags.push(Tag { number: "G-1".into(), name: String::new(), at: [5.0, 5.0] });
+    setup.tags.push(Tag { number: "G-2".into(), name: String::new(), at: [25.0, 5.0] });
+    let tiles = Finish { item: "4-2 Tiles".into(), measure: Measure::Floor };
+    setup.types.push(RoomType { name: "Store".into(), finishes: vec![tiles] });
+    setup.assign.insert("G-1".into(), "Store".into());
+    let path = scratch("tiny").join("tiny-rooms room setup.json");
+    Saved { setup, drawing: Some("tiny-rooms.dwg".into()) }.write(&path).unwrap();
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open_room_setup_from(path, window, cx)))
+        .unwrap();
+    wait_until(cx, handle, "the outlined room", |_, cx| {
+        ws.read(cx).measured_rooms(cx).is_some_and(|(_, rooms)| rooms.len() == 1)
+    });
     cx.update_window(handle, |_, window, cx| {
-        ws.update(cx, |ws, cx| ws.open_drawing(drawing, window, cx));
+        assert_eq!(label_of(window, "rooms-note"), note);
+        assert!(window.try_find("rooms-summary").is_none(), "no 0.00 m² room");
+        assert!(window.try_find("rooms-open-tags").is_none());
+        assert_eq!(window.try_find("rooms-export").and_then(|e| e.disabled()), Some(true));
+        assert!(ws.read(cx).quantities(cx).is_empty());
+        click_label(window, "Quantities", cx);
         window.render_frame(cx);
-        window.render_frame(cx);
-        window.press("ctrl-r", cx);
-    })
-    .unwrap();
-    wait_for(cx, handle, "the note", |window| label_of(window, "rooms-note").starts_with("With"));
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, "rooms-note"),
-            "With 1 unit = 1 mm, the plan in view is less than 1 m across, so no rooms could be found."
-        );
+        assert_eq!(label_of(window, "quantities-note"), "The plan in view is too small to hold rooms in this unit.");
     })
     .unwrap();
 }
@@ -2265,13 +2299,17 @@ fn room_names_come_from_the_layer_found_or_chosen(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_for(cx, handle, "no names", |window| label_of(window, "rooms-names") == "Names: none found");
-    // Without names the unit can't be guessed either, but the layers with
-    // room names are still offered.
+    // Without names the unit can't be guessed either: the plan, drawn in
+    // metres, is measured in its header's millimetres. The layers with room
+    // names are still offered.
     wait_until(cx, handle, "the layers with names", |_, cx| {
         cx.try_global::<etk_viewer::RoomNamesMenu>().is_some_and(|m| m.layers.is_some())
     });
     cx.update_window(handle, |_, window, cx| {
-        assert_eq!(label_of(window, "rooms-note"), "No closed rooms in view.");
+        assert_eq!(
+            label_of(window, "rooms-note"),
+            "With 1 unit = 1 mm, the plan in view is less than 1 m across, too small to hold rooms."
+        );
         window.click("rooms-names", cx);
     })
     .unwrap();

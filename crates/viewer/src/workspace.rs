@@ -2013,7 +2013,7 @@ impl Workspace {
 
         // Header: count and total, unmeasured tags, unit, commands.
         let mut summary = h_flex().gap_3().text_sm();
-        if let Some(m) = measured.filter(|m| !m.found.rooms.is_empty()) {
+        if let Some(m) = measured.filter(|m| !m.found.rooms.is_empty() && !m.tiny_in_unit()) {
             let n = m.found.rooms.len();
             let text: SharedString =
                 format!("{}  {} m²", plural(n, "room", "rooms"), number(m.found.total_m2(), 2)).into();
@@ -2021,7 +2021,8 @@ impl Workspace {
                 div().id("rooms-summary").test_support().aria_label(text.clone()).font_features(tnum()).child(text),
             );
         }
-        if let Some(m) = measured.filter(|m| !m.found.open_tags.is_empty() && !m.stopped_crowded()) {
+        if let Some(m) = measured.filter(|m| !m.found.open_tags.is_empty() && !m.stopped_crowded() && !m.tiny_in_unit())
+        {
             let k = m.found.open_tags.len();
             let text = format!("{} not measured", plural(k, "tag", "tags"));
             let why = if m.found.crowded {
@@ -2247,12 +2248,12 @@ impl Workspace {
             (Some(Outcome::Failed(why)), _) => {
                 note(format!("Room detection stopped: {why}."), "Zoom in to one floor plan and detect again.")
             }
-            (Some(Outcome::Measured(m)), _) if m.stopped_crowded() && m.tiny_in_unit() => note(
+            (Some(Outcome::Measured(m)), _) if m.tiny_in_unit() => note(
                 format!(
-                    "With {}, the plan in view is less than 1 m across, so no rooms could be found.",
+                    "With {}, the plan in view is less than 1 m across, too small to hold rooms.",
                     unit_label(m.unit_m)
                 ),
-                "Choose the drawing unit (Rooms > Drawing unit), then detect again.",
+                "Choose the drawing unit (Rooms > Drawing unit), or zoom out to a floor.",
             ),
             (Some(Outcome::Measured(m)), _) if m.stopped_crowded() => note(
                 "Wall lines in view are packed like hatching, so no rooms could be found.".into(),
@@ -2393,6 +2394,12 @@ impl Workspace {
         };
         let body = if rooms.measured().is_none() {
             note("No rooms detected yet.", "Detect the rooms in view first (Ctrl+R).").into_any_element()
+        } else if rooms.measured().is_some_and(|m| m.tiny_in_unit()) {
+            note(
+                "The plan in view is too small to hold rooms in this unit.",
+                "Choose the drawing unit (Rooms > Drawing unit), or zoom out to a floor.",
+            )
+            .into_any_element()
         } else if rooms.setup().types.is_empty() {
             note("No room types yet.", "Add room types and their finishes in Room types, then give each room a type.")
                 .child(
