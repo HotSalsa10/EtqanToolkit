@@ -2,7 +2,7 @@
 //! one floor in view do this: a take-off sheet can draw a floor several
 //! times side by side, and each copy's rooms would be counted again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::boq::Tag;
 use crate::{Found, Label, dist, is_room_number};
@@ -19,9 +19,9 @@ pub struct Repeat {
 /// in one space, or a tag drawn twice on one spot, counts once; rooms
 /// without a number are left out. `labels` are the plan's tags, which
 /// `found.open_tags` points into; `tags` are the engineer's
-/// ([`crate::boq::Setup::tags`]). A tag not measured with the number of one
-/// of theirs doesn't count: it is the drawing's tag for the space they
-/// named, written outside it.
+/// ([`crate::boq::Setup::tags`]). Each of theirs stands for the drawing's
+/// tag for the space it names, written outside it: the nearest tag not
+/// measured with its number doesn't count.
 pub fn repeated_numbers(found: &Found, labels: &[Label], tags: &[Tag]) -> Vec<Repeat> {
     let mut times: HashMap<&str, usize> = HashMap::new();
     for room in &found.rooms {
@@ -36,19 +36,28 @@ pub fn repeated_numbers(found: &Found, labels: &[Label], tags: &[Tag]) -> Vec<Re
     // one room, a bare "40" is part of a name (a capacity) when numbers like
     // "G-2" are about.
     let lettered = |t: &str| is_room_number(t) && t.starts_with(|c: char| c.is_ascii_alphabetic());
-    let open: Vec<&Label> = found.open_tags.iter().filter_map(|&i| labels.get(i)).collect();
-    let any_lettered = times.keys().any(|n| lettered(n)) || open.iter().any(|l| lettered(l.text.trim()));
-    // The numbers the engineer's tags give in this detection:
-    // `Setup::apply` adds the tags in the area to the labels as they are.
-    let named: HashSet<&str> = labels
-        .iter()
-        .filter(|l| tags.iter().any(|t| t.at == l.at && t.number == l.text))
-        .map(|l| l.text.trim())
+    // The engineer's tags in this detection: `Setup::apply` adds those in
+    // the area to the labels as they are. Each takes the place of the
+    // nearest of the drawing's tags not measured with its number.
+    let theirs: Vec<usize> = (0..labels.len())
+        .filter(|&i| tags.iter().any(|t| t.at == labels[i].at && t.number == labels[i].text))
         .collect();
+    let mut open: Vec<usize> = found.open_tags.iter().copied().filter(|&i| i < labels.len()).collect();
+    for &e in &theirs {
+        let (number, at) = (labels[e].text.trim(), labels[e].at);
+        let nearest = (0..open.len())
+            .filter(|&k| !theirs.contains(&open[k]) && labels[open[k]].text.trim() == number)
+            .min_by(|&a, &b| dist(labels[open[a]].at, at).total_cmp(&dist(labels[open[b]].at, at)));
+        if let Some(k) = nearest {
+            open.remove(k);
+        }
+    }
+    let open: Vec<&Label> = open.into_iter().map(|i| &labels[i]).collect();
+    let any_lettered = times.keys().any(|n| lettered(n)) || open.iter().any(|l| lettered(l.text.trim()));
     let mut counted: Vec<&Label> = Vec::new();
     for l in open {
         let t = l.text.trim();
-        let number = !named.contains(t) && if any_lettered { lettered(t) } else { is_room_number(t) };
+        let number = if any_lettered { lettered(t) } else { is_room_number(t) };
         let drawn_twice = counted.iter().any(|c| c.text.trim() == t && dist(c.at, l.at) <= c.height.max(l.height));
         if number && !drawn_twice {
             counted.push(l);
@@ -182,13 +191,27 @@ mod tests {
         let found = Found { rooms: vec![room("G-1"), room("S-5")], open_tags: vec![0], ..Found::default() };
         let mine = [Tag { number: "S-5".into(), name: String::new(), at: [5.75, 1.5] }];
         assert!(repeated_numbers(&found, &labels, &mine).is_empty());
-        // A tag of theirs that wasn't measured stands for nothing here.
+        // A tag of theirs outside the area measured stands for nothing here.
         let elsewhere = Tag { at: [105.75, 1.5], ..mine[0].clone() };
         assert_eq!(numbers(&repeated_numbers(&found, &labels, &[elsewhere])), [("S-5", 2)]);
         // Rooms count as ever: another copy's store, closed and tagged by
         // the drawing, is the same store again.
-        let found = Found { rooms: vec![room("S-5"), room("S-5")], ..found };
-        assert_eq!(numbers(&repeated_numbers(&found, &labels, &mine)), [("S-5", 2)]);
+        let twice = Found { rooms: vec![room("S-5"), room("S-5")], ..found };
+        assert_eq!(numbers(&repeated_numbers(&twice, &labels, &mine)), [("S-5", 2)]);
+        // With another copy in view, theirs stands for the drawing's tag
+        // nearest it; the other copy's tag still counts.
+        let copies = vec![tag("S-5", [12.0, 1.5]), tag("S-5", [5.75, 1.5]), tag("S-5", [32.0, 1.5])];
+        let found = Found { rooms: vec![room("S-5")], open_tags: vec![0, 2], ..Found::default() };
+        assert_eq!(numbers(&repeated_numbers(&found, &copies, &mine)), [("S-5", 2)]);
+        // A store still open: their tag and the drawing's, both not
+        // measured, are one store.
+        let found = Found { open_tags: vec![0, 1], ..Found::default() };
+        assert!(repeated_numbers(&found, &labels, &mine).is_empty());
+        // Their tag not measured, and another copy's store measured with
+        // the drawing's own tag: two.
+        let beside = vec![tag("S-5", [5.75, 1.5]), tag("S-5", [25.75, 1.5])];
+        let found = Found { rooms: vec![room("S-5")], open_tags: vec![0], ..Found::default() };
+        assert_eq!(numbers(&repeated_numbers(&found, &beside, &mine)), [("S-5", 2)]);
     }
 
     #[test]
