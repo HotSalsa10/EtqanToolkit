@@ -384,7 +384,7 @@ M4 takes off floors of drawings from outside the office's main layer standard. T
   - "Names: automatic" before any detection;
   - "Names: none found", with a warning icon, when no layer has names or the chosen layer isn't in this drawing.
 
-  An xref's layer shows its own part, after the last "$0$". Names longer than 32 characters end in "…". The tooltip gives the full name and how the layer was found, and adds "Choose another layer if the names look wrong." [§5.2a unit; principle 4]
+  An xref's layer shows its own part, after the last "$0$" ("$1$", "$2$"… where binding met a name in use). Names longer than 32 characters end in "…". The tooltip gives the full name and how the layer was found, and adds "Choose another layer if the names look wrong." [§5.2a unit; principle 4]
 - **Room names menu.** The button opens it, and Rooms > Room names ▸ has the same lines:
   - "Find automatically", checked when in use;
   - a separator;

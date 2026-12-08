@@ -32,7 +32,7 @@ use std::collections::HashMap;
 
 pub use plan::{
     Label, Names, Plan, could_be_tag, guess_name_layer, is_boundary_layer, is_room_word, is_tag_layer, name_layers,
-    open_to_list, plan, plan_named,
+    open_to_list, own_layer_name, plan, plan_named,
 };
 
 /// How rooms are found.

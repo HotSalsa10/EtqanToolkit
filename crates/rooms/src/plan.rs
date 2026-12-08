@@ -38,14 +38,32 @@ pub fn is_boundary_layer(name: &str) -> bool {
     const NOT: [&str; 9] = ["PATT", "HATCH", "IDEN", "TEXT", "DIM", "SYMB", "NOTE", "HIDDEN", "TITLE"];
     // "FILL" but not "INFILL", "ELEV" but not "ELEVATOR".
     const NOT_WORDS: [&str; 6] = ["NO", "TAG", "FILL", "ELEV", "ELEVATION", "ELEVATIONS"];
-    // All of it is read in the layer's own part: an xref's layers are named
-    // "<file>$0$<layer>", and a file named "VILLA NO 5", "RESIDENTIAL" or
-    // "WINDOWS & DOORS" says nothing about them.
-    let own = n.rsplit("$0$").next().unwrap_or(&n);
+    // All of it is read in the layer's own part: a file named "VILLA NO 5",
+    // "RESIDENTIAL" or "WINDOWS & DOORS" says nothing about its layers.
+    let own = own_layer_name(&n);
     let has_word = |list: &[&str]| own.split(|c: char| !c.is_alphanumeric()).any(|w| list.contains(&w));
     (BOUNDS.iter().any(|w| own.contains(w)) || has_word(&WORDS))
         && !NOT.iter().any(|w| own.contains(w))
         && !has_word(&NOT_WORDS)
+}
+
+/// A layer's own name. Binding an xref names its layers "<file>$0$<layer>",
+/// or "$1$", "$2$"… where that name is in use, and binding a drawing that
+/// holds bound layers nests them; the part after the last marker is the
+/// layer's.
+pub fn own_layer_name(name: &str) -> &str {
+    let b = name.as_bytes();
+    let mut own = 0;
+    for (i, &c) in b.iter().enumerate() {
+        // A "$" closing a marker: "$", one or more digits, "$".
+        if c == b'$' && i >= 2 && b[i - 1].is_ascii_digit() {
+            let digits = b[..i].iter().rev().take_while(|d| d.is_ascii_digit()).count();
+            if i > digits && b[i - 1 - digits] == b'$' {
+                own = i + 1;
+            }
+        }
+    }
+    &name[own..]
 }
 
 /// Room tags: names and numbers on an area or room layer.
@@ -453,6 +471,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn own_layer_names() {
+        for (name, own) in [
+            ("A-WALL", "A-WALL"),
+            ("PLAN$0$A-WALL", "A-WALL"),
+            ("PLAN$1$A-WALL", "A-WALL"),
+            ("SITE$0$PLAN$12$A-WALL", "A-WALL"),
+            ("COST $ PLAN$0$A-WALL", "A-WALL"),
+            ("A$X$B", "A$X$B"),
+            ("A$$B", "A$$B"),
+            ("WALL$0", "WALL$0"),
+            ("$0$A-WALL", "A-WALL"),
+            ("جدار$0$جدار خارجي", "جدار خارجي"),
+        ] {
+            assert_eq!(own_layer_name(name), own, "{name}");
+        }
+    }
+
+    #[test]
     fn layer_names() {
         for yes in
             ["A-WALL-____-MCUT", "A-GLAZ-CURT-OTLN", "S-COLS-____-OTLN", "WALL", "WALL-out", "BOUNDRY WALL", "جدار"]
@@ -464,6 +500,7 @@ mod tests {
         }
         // An xref's file name says nothing about its layers.
         for yes in [
+            "RESIDENTIAL VILLA$1$A-WALL",
             "VILLA NO 5$0$A-WALL",
             "BLDG NO.2$0$A-WALL",
             "RESIDENTIAL VILLA$0$A-WALL",
@@ -475,6 +512,7 @@ mod tests {
             assert!(is_boundary_layer(yes), "{yes}");
         }
         for no in [
+            "WINDOWS & DOORS$12$A-DOOR",
             "WINDOWS & DOORS$0$A-DOOR",
             "CURTAIN WALL$0$A-DOOR",
             "WALL$0$A-DOOR",

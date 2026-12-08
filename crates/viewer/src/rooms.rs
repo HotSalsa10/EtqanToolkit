@@ -94,7 +94,7 @@ pub(crate) enum NamesFrom {
 /// The part of a layer name to show: an xref's layer without the xref's
 /// file name ("A-ANNOTATION-IDEN" for "005-X-MU-FIRST FLOOR PLAN$0$A-ANNOTATION-IDEN").
 pub(crate) fn short_layer(name: &str) -> &str {
-    name.rsplit_once("$0$").map_or(name, |(_, own)| own)
+    etk_rooms::own_layer_name(name)
 }
 
 /// One line of the Room names menu (DESIGN §5.2e), in the Rooms header and
@@ -1557,6 +1557,7 @@ mod tests {
         assert_eq!(note(None, true), "Finding the layers with room names…");
         assert_eq!(note(Some(&[]), false), "No room names inside closed spaces in view");
         assert_eq!(short_layer("A$0$B$0$C"), "C");
+        assert_eq!(short_layer("A$0$B$1$C"), "C");
         assert_eq!(short_layer("A-WALL"), "A-WALL");
     }
 
