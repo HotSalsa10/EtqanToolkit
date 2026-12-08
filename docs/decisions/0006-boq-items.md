@@ -68,6 +68,8 @@ Status: engine accepted, 7 Dec 2026 (M2). The screens are DESIGN §5.2b.
 
 ## Known gaps
 
+- **Builds before M4 drop what M4 adds.** The M3 build reads a setup file or app state saved by M4 without its types given by name and its names layer, says nothing, and writes them back without them. Install M4 on every PC at once, and don't go back to the M3 build after.
+
 - **Wall items don't match the sheet yet.** The sheet's wall formulas are bare numbers, so it can't say which rooms each covers. Our wall lengths match his room by room where they can be paired. The engineer has to say which walls each sum covers before 1-1, 5-1 and 5-2 can be checked.
 - **Columns are not measured.** The sheet clads and plasters columns as their own lines; rooms leave them out (ADR-0005).
 - **A partition drawn as one line** is one wall face inside an outline, not two.
