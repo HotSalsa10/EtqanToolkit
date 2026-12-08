@@ -924,6 +924,11 @@ fn missing_fonts_lead_to_choosing_a_fonts_folder(cx: &mut TestAppContext) {
             banner(window),
             "2 SHX fonts are missing, so 30 texts use a stand-in font; Arabic may show as Latin letters."
         );
+        // The Issues panel says what each font changes, and offers the same.
+        window.click("show-issues", cx);
+        window.render_frame(cx);
+        let first = window.find(("issue", 0usize)).label().map(|l| l.to_string());
+        assert_eq!(first.as_deref(), Some("SHX font xarb.shx not found: 28 texts drawn in a stand-in font"));
         window.click("choose-fonts", cx);
     })
     .unwrap();
@@ -935,11 +940,8 @@ fn missing_fonts_lead_to_choosing_a_fonts_folder(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(banner(window).starts_with("2 SHX fonts"), "the drawing wasn't reopened: {}", banner(window));
-        // The Issues panel says what each font changes, and offers the same.
-        window.click("show-issues", cx);
-        window.render_frame(cx);
-        let first = window.find(("issue", 0usize)).label().map(|l| l.to_string());
-        assert_eq!(first.as_deref(), Some("SHX font xarb.shx not found: 28 texts drawn in a stand-in font"));
+        // The note saying so is still sliding in over the end of the banner
+        // (test time stands still), so the Issues panel's button this time.
         window.click("issues-choose-fonts", cx);
     })
     .unwrap();
