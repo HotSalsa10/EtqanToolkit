@@ -178,7 +178,8 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
     }
     let d = open(input)?;
     let chosen = setup.as_ref().and_then(|s| s.names_layer.as_deref());
-    let (mut plan, names) = etk_rooms::plan_named(&d, view_rect(&d, &view)?, chosen, usize::MAX);
+    let area = view_rect(&d, &view)?;
+    let (mut plan, names) = etk_rooms::plan_named(&d, area, chosen, usize::MAX);
     let drawn = plan.labels.len();
     let layer = |l: &usize| d.layers[*l].name.as_str();
     match &names {
@@ -204,7 +205,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         },
     };
     if let Some(setup) = setup.as_ref().filter(|s| s.changes_plan()) {
-        plan = setup.apply(&plan, unit_m);
+        plan = setup.apply(&plan, unit_m, area);
         found = etk_rooms::find(&plan, &etk_rooms::Settings::new(unit_m));
     }
     // Titles and notes beside the plan aren't rooms to list or export.

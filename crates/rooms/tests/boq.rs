@@ -94,7 +94,7 @@ fn items_match_the_engineers_sheet() {
     for case in cases() {
         let d = load(&case.file, &LoadOptions::default()).unwrap();
         let setup = Setup::read(&case.setup).unwrap();
-        let plan = setup.apply(&plan(&d, case.view), case.unit_m);
+        let plan = setup.apply(&plan(&d, case.view), case.unit_m, case.view);
         let found = find(&plan, &Settings::new(case.unit_m));
         let take = take_off(&found, &setup);
         let name = case.file.file_name().unwrap().to_string_lossy();
