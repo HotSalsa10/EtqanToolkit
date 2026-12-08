@@ -35,6 +35,8 @@ fontdb = "0.24"
 # Rooms (ADR-0005): polygon union for the spaces walls enclose, and Excel export.
 i_overlay = "9.2"
 rust_xlsxwriter = "0.105"
+# Tests read the Excel back: the zip rust_xlsxwriter already builds.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # acadrust's compile step is ~20x slower unoptimised; keep dependencies fast in dev builds.
 [profile.dev.package."*"]

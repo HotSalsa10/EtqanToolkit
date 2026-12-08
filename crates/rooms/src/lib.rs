@@ -19,6 +19,7 @@
 pub mod boq;
 mod openings;
 mod plan;
+pub mod repeats;
 pub mod xlsx;
 
 use i_overlay::core::fill_rule::FillRule;

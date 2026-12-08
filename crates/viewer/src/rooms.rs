@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use etk_drawing::{Drawing, Rect};
 use etk_rooms::boq::{Finish, Measure, RoomKey, RoomType, Setup, TakeOff, take_off};
+use etk_rooms::repeats::{Repeat, repeated_numbers, repeats_text};
 use etk_rooms::{Found, Label, Settings};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -71,6 +72,8 @@ pub(crate) struct Measured {
     pub span_m: f64,
     /// The unit was guessed from the room tags, not chosen.
     pub guessed: bool,
+    /// Room numbers found more than once: another copy of the floor in view.
+    pub repeated: Vec<Repeat>,
     /// Where the room tags were read from.
     pub names: NamesFrom,
 }
@@ -319,6 +322,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             found = Found { crowded: found.crowded, ..Found::default() };
         }
         Outcome::Measured(Measured {
+            repeated: repeated_numbers(&found, &plan.labels),
             found,
             span_m,
             lines: plan.lines.len(),
@@ -1427,6 +1431,69 @@ pub(crate) fn open_tag_dialog(rooms: Entity<Rooms>, at: [f64; 2], window: &mut W
     });
 }
 
+/// Before exporting rooms whose numbers repeat (DESIGN §5.2a): Cancel, the
+/// default (Enter, Esc), or Export anyway, which runs `export`.
+pub(crate) fn ask_to_export_repeats(
+    repeated: &[Repeat],
+    export: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use gpui_kit::component::{
+        WindowExt as _,
+        button::{Button, ButtonVariants as _},
+    };
+    let text = format!(
+        "{}, so some rooms may be counted twice. To measure one copy of the floor, cancel, zoom to it and press Ctrl+R.",
+        repeats_text(repeated)
+    );
+    let export = std::rc::Rc::new(export);
+    let [cancel, anyway] = [cx.focus_handle(), cx.focus_handle()];
+    let first_frame = std::cell::Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        // On the first frame, as for the About dialog (help.rs).
+        if first_frame.replace(false) {
+            cancel.focus(window, cx);
+        }
+        // Enter runs the dialog's OK before the focused button sees it, so
+        // OK does what the focused button does.
+        let ok = {
+            let (export, anyway) = (export.clone(), anyway.clone());
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                if anyway.is_focused(window) {
+                    export(window, cx);
+                }
+                true
+            }
+        };
+        let export = export.clone();
+        dialog
+            .w(gpui_kit::px(440.))
+            .title("Export with repeated room numbers?")
+            .on_ok(ok)
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(text.clone()))
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("export-cancel")
+                            .primary()
+                            .label("Cancel")
+                            .track_focus(&cancel)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("export-anyway").label("Export anyway").track_focus(&anyway).on_click(
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                            export(window, cx);
+                        },
+                    )),
+            )
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1651,6 +1718,7 @@ mod tests {
             unit_m: 1.0,
             span_m,
             guessed: true,
+            repeated: Vec::new(),
             names: NamesFrom::NotFound,
         };
         let stopped = Found { crowded: true, open_tags: vec![0], ..Found::default() };
