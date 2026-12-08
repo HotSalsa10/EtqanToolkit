@@ -74,6 +74,8 @@ pub(crate) struct Measured {
     pub guessed: bool,
     /// Room numbers found more than once: another copy of the floor in view.
     pub repeated: Vec<Repeat>,
+    /// Where the rooms were measured: what was in view.
+    pub area: Rect,
     /// Where the room tags were read from.
     pub names: NamesFrom,
 }
@@ -331,6 +333,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             unit_m,
             guessed,
             names,
+            area,
         })
     };
     // A geometry library panic on an odd drawing ends as a message, not a crash.
@@ -1719,6 +1722,7 @@ mod tests {
             span_m,
             guessed: true,
             repeated: Vec::new(),
+            area: Rect::new([0.0, 0.0], [10.0, 10.0]),
             names: NamesFrom::NotFound,
         };
         let stopped = Found { crowded: true, open_tags: vec![0], ..Found::default() };
