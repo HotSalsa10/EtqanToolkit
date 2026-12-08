@@ -954,9 +954,11 @@ impl Workspace {
                         Err(anyhow::anyhow!("no rooms were measured"))
                     }
                     (Outcome::Measured(m), Some(setup)) => {
-                        etk_rooms::xlsx::write_boq(&m.found, &m.labels, &setup, &source, &path)
+                        etk_rooms::xlsx::write_boq(&m.found, &m.labels, &m.repeated, &setup, &source, &path)
                     }
-                    (Outcome::Measured(m), None) => etk_rooms::xlsx::write(&m.found, &m.labels, &source, &path),
+                    (Outcome::Measured(m), None) => {
+                        etk_rooms::xlsx::write(&m.found, &m.labels, &m.repeated, &source, &path)
+                    }
                     _ => Err(anyhow::anyhow!("no rooms were measured")),
                 }
             }
