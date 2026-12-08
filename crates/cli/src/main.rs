@@ -178,7 +178,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
     }
     let d = open(input)?;
     let chosen = setup.as_ref().and_then(|s| s.names_layer.as_deref());
-    let (mut plan, names) = etk_rooms::plan_named(&d, view_rect(&d, &view)?, chosen);
+    let (mut plan, names) = etk_rooms::plan_named(&d, view_rect(&d, &view)?, chosen, usize::MAX);
     let drawn = plan.labels.len();
     let layer = |l: &usize| d.layers[*l].name.as_str();
     match &names {

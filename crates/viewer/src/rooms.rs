@@ -255,7 +255,7 @@ impl Measured {
 pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup) -> Outcome {
     let run = || {
         let chosen = setup.names_layer.as_deref();
-        let (plan, names) = etk_rooms::plan_named(d, area, chosen);
+        let (plan, names) = etk_rooms::plan_named(d, area, chosen, MAX_LINES);
         // The drawing's own tags; the engineer's come after them.
         let drawn = plan.labels.len();
         if plan.lines.len() > MAX_LINES {

@@ -139,8 +139,11 @@ pub enum Names {
 /// else the layer [`guess_name_layer`] picks, else layers named for tags
 /// anyway. Some drawings keep door and window tags on a layer named like
 /// "A-Tags-ROOM", and their room names elsewhere. On a layer not named for
-/// tags, only texts that could be tags count ([`could_be_tag`]).
-pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>) -> (Plan, Names) {
+/// tags, only texts that could be tags count ([`could_be_tag`]). With more
+/// than `max_lines` boundary lines in view nothing is guessed: guessing
+/// measures the rooms, and a caller that won't measure so many shouldn't
+/// wait for it.
+pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>, max_lines: usize) -> (Plan, Names) {
     let lines = lines_in(d, area);
     let texts: Vec<(usize, Label)> = texts_in(d, area).collect();
     let layer_of = |i: usize| usize::from(d.texts.layer[i]);
@@ -165,7 +168,9 @@ pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>) -> (Plan, Names
             if tags.iter().any(|l| is_room_word(&l.text)) {
                 named(tags)
             } else {
-                match pick(&room_word_layers(d, &lines, &texts, None)) {
+                let guess =
+                    if lines.len() > max_lines { None } else { pick(&room_word_layers(d, &lines, &texts, None)) };
+                match guess {
                     Some(l) => (labels_on(d, &texts, l), Names::Guessed(l)),
                     None if !tags.is_empty() => named(tags),
                     None => (Vec::new(), Names::NotFound),
@@ -544,7 +549,7 @@ mod tests {
             ["A-AREA-IDEN", "DOORS", "0"],
             &[(1, "G-1", [2.0, 2.0]), (1, "KITCHEN", [2.0, 1.5]), (2, "D01", [2.0, 1.0]), (1, "G-2", [6.0, 2.0])],
         );
-        let (p, names) = plan_named(&d, area, None);
+        let (p, names) = plan_named(&d, area, None, usize::MAX);
         assert_eq!(names, Names::Named(vec![1]));
         assert_eq!(tags(&p), ["G-1", "KITCHEN", "G-2"]);
 
@@ -561,29 +566,32 @@ mod tests {
             (3, "A", [2.0, 3.0]),
         ];
         let d = three_rooms_on(["A-Tags-ROOM", "DOORS", "0"], &texts);
-        let (p, names) = plan_named(&d, area, None);
+        let (p, names) = plan_named(&d, area, None, usize::MAX);
         assert_eq!(names, Names::Guessed(3));
+        // Over the lines a caller would measure, nothing is guessed.
+        assert_eq!(plan_named(&d, area, None, p.lines.len() - 1).1, Names::Named(vec![1]));
+        assert_eq!(plan_named(&d, area, None, p.lines.len()).1, Names::Guessed(3));
         // "11" is written beside "Bath", so it is Bath's number.
         assert_eq!(tags(&p), ["KITCHEN", "BED ROOM", "Bath", "11"]);
         assert_eq!(p.lines, plan(&d, area).lines);
 
         // No room names anywhere: the layer named for tags all the same.
         let d = three_rooms_on(["A-Tags-ROOM", "DOORS", "0"], &texts[..2]);
-        assert_eq!(plan_named(&d, area, None).1, Names::Named(vec![1]));
+        assert_eq!(plan_named(&d, area, None, usize::MAX).1, Names::Named(vec![1]));
         // Nothing at all.
         let d = three_rooms_on(["A-Tags-ROOM", "DOORS", "0"], &[]);
-        let (p, names) = plan_named(&d, area, None);
+        let (p, names) = plan_named(&d, area, None, usize::MAX);
         assert_eq!((names, p.labels.len()), (Names::NotFound, 0));
 
         // The engineer's choice wins, filtered when it isn't named for tags.
         let d = three_rooms_on(["A-Tags-ROOM", "DOORS", "0"], &texts);
-        let (p, names) = plan_named(&d, area, Some("A-Tags-ROOM"));
+        let (p, names) = plan_named(&d, area, Some("A-Tags-ROOM"), usize::MAX);
         assert_eq!((names, tags(&p)), (Names::Chosen(Some(1)), vec!["MD1".to_string(), "WD2".to_string()]));
-        let (p, names) = plan_named(&d, area, Some("0"));
+        let (p, names) = plan_named(&d, area, Some("0"), usize::MAX);
         assert_eq!(names, Names::Chosen(Some(3)));
         assert_eq!(tags(&p), ["KITCHEN", "BED ROOM", "Bath", "11"]);
         // A layer this drawing doesn't have: no tags, and it says so.
-        let (p, names) = plan_named(&d, area, Some("A-ANNO-IDEN"));
+        let (p, names) = plan_named(&d, area, Some("A-ANNO-IDEN"), usize::MAX);
         assert_eq!((names, p.labels.len()), (Names::Chosen(None), 0));
     }
 
@@ -603,7 +611,7 @@ mod tests {
             (3, "STORE", [14.0, 2.0]),
         ];
         let d = three_rooms_on(["DOORS", "NOTES", "0"], &texts);
-        let (p, names) = plan_named(&d, area, None);
+        let (p, names) = plan_named(&d, area, None, usize::MAX);
         assert_eq!(names, Names::Guessed(3));
         let read: Vec<&str> = p.labels.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(read, ["11", "FAMILY HALL", "BED ROOM", "KITCHEN", "GROUND FLOOR PLAN", "STORE"]);
@@ -636,7 +644,7 @@ mod tests {
             (3, "W.C", [14.0, 2.0]),
         ];
         let d = three_rooms_on(["DOORS", "NOTES", "0"], &texts);
-        let (p, names) = plan_named(&d, area, None);
+        let (p, names) = plan_named(&d, area, None, usize::MAX);
         assert_eq!(names, Names::Guessed(3));
         let found = crate::find(&p, &crate::Settings::new(1.0));
         let mut rooms: Vec<(&str, &str)> = found.rooms.iter().map(|r| (r.number.as_str(), r.name.as_str())).collect();
