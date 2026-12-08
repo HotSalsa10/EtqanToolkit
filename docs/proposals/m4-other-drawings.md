@@ -1,6 +1,6 @@
 # M4 proposal: the office's other drawings
 
-Status: **proposed, not built.** Needs the owner's OK, after the M3 trial (8 Dec 2026). Once approved, it moves into DESIGN.md as §5.2e and into ADR-0005/0006, and this file goes.
+Status: **approved (7 Dec 2026); §3 and §4 built** on the branch `m4-other-drawings` and moved into DESIGN.md §5.2e and ADR-0005/0006. The done test (§5) waits for a take-off from the office. This file goes when M4 is done.
 Evidence: ADR-0005's M4 updates; private rehearsal on the 13 samples and 12 other drawings (kept outside the repo).
 
 ## 1. Why
@@ -26,6 +26,8 @@ Not in M4:
 - single-line walls: the rehearsal found none that needed closing.
 
 ## 3. Where room names come from
+
+*Built 8 Dec 2026; DESIGN §5.2e is now the reference. Changed from this proposal while building: a bare number counts only beside a name (stair steps are numbered on names layers), texts outside every room are listed only when they name a room (plan titles), layers named like ROOM count only when they name rooms (door tags), menu lines read "A-TEXT (3 room names)", and the list follows the rooms instead of slowing them.*
 
 ```
 +---------------------------------------------------------------------------+

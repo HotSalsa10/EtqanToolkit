@@ -69,6 +69,104 @@ pub(crate) struct Measured {
     pub unit_m: f64,
     /// The unit was guessed from the room tags, not chosen.
     pub guessed: bool,
+    /// Where the room tags were read from.
+    pub names: NamesFrom,
+}
+
+/// Where a detection read the room tags from (DESIGN §5.2e): the names
+/// layer, by layer name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum NamesFrom {
+    /// Layers named like AREA or ROOM, the most tags first.
+    Named(Vec<String>),
+    /// The layer with the most room names inside closed spaces.
+    Guessed(String),
+    /// The layer the engineer chose.
+    Chosen(String),
+    /// The layer the engineer chose isn't in this drawing.
+    Missing(String),
+    /// No layer has room names.
+    NotFound,
+}
+
+/// The part of a layer name to show: an xref's layer without the xref's
+/// file name ("A-ANNOTATION-IDEN" for "005-X-MU-FIRST FLOOR PLAN$0$A-ANNOTATION-IDEN").
+pub(crate) fn short_layer(name: &str) -> &str {
+    name.rsplit_once("$0$").map_or(name, |(_, own)| own)
+}
+
+/// One line of the Room names menu (DESIGN §5.2e), in the Rooms header and
+/// in Rooms > Room names alike.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamesItem {
+    pub label: String,
+    /// The layer to read room names from; `None` finds it.
+    pub layer: Option<String>,
+    pub checked: bool,
+    /// A line that says something rather than does something.
+    pub disabled: bool,
+}
+
+/// What Rooms > Room names lists for the open drawing (DESIGN §5.2e): the
+/// workspace keeps it up to date, and the app builds its menus from it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoomNamesMenu {
+    /// The layer chosen in the room setup.
+    pub chosen: Option<String>,
+    /// The layers with room names in the last view ([`names_items`]).
+    pub layers: Option<Vec<(String, usize)>>,
+    /// They are being found.
+    pub finding: bool,
+}
+
+impl gpui_kit::Global for RoomNamesMenu {}
+
+/// Most layers the Room names menu lists.
+const MAX_NAME_LAYERS: usize = 8;
+
+/// The Room names menu: "Find automatically", then the layers with room
+/// names in the last view, the most first (`layers`; `None` before any
+/// detection or while `finding` them), with the chosen one checked. A chosen
+/// layer that isn't among them is listed too, so the menu shows what is in
+/// use. The second list follows a separator.
+pub fn names_items(
+    chosen: Option<&str>,
+    layers: Option<&[(String, usize)]>,
+    finding: bool,
+) -> (NamesItem, Vec<NamesItem>) {
+    let auto =
+        NamesItem { label: "Find automatically".into(), layer: None, checked: chosen.is_none(), disabled: false };
+    let note = |label: &str| NamesItem { label: label.into(), layer: None, checked: false, disabled: true };
+    let mut listed: Vec<(&str, Option<usize>)> =
+        layers.unwrap_or_default().iter().take(MAX_NAME_LAYERS).map(|(l, n)| (l.as_str(), Some(*n))).collect();
+    if let Some(c) = chosen.filter(|c| !listed.iter().any(|(l, _)| l == c)) {
+        listed.push((c, None));
+    }
+    // An xref's layers show without the xref, unless two would look alike.
+    let label = |name: &str| {
+        let own = short_layer(name);
+        let alike = listed.iter().filter(|(l, _)| short_layer(l) == own).count() > 1;
+        crate::format::ltr(if alike { name } else { own })
+    };
+    let mut items: Vec<NamesItem> = listed
+        .iter()
+        .map(|&(name, n)| NamesItem {
+            label: match n {
+                Some(n) => format!("{} ({})", label(name), crate::format::plural(n, "room name", "room names")),
+                None => label(name).to_string(),
+            },
+            layer: Some(name.to_string()),
+            checked: chosen == Some(name),
+            disabled: false,
+        })
+        .collect();
+    match layers {
+        None if finding => items.push(note("Finding the layers with room names…")),
+        None => items.push(note("Detect rooms to list the layers with room names")),
+        Some([]) => items.push(note("No room names inside closed spaces in view")),
+        Some(_) => {}
+    }
+    (auto, items)
 }
 
 /// A row of the rooms table: a measured room, then the tags that are not
@@ -156,7 +254,10 @@ impl Measured {
 /// tags; the setup is added in it.
 pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup) -> Outcome {
     let run = || {
-        let plan = etk_rooms::plan(d, area);
+        let chosen = setup.names_layer.as_deref();
+        let (plan, names) = etk_rooms::plan_named(d, area, chosen);
+        // The drawing's own tags; the engineer's come after them.
+        let drawn = plan.labels.len();
         if plan.lines.len() > MAX_LINES {
             return Outcome::TooMuch(plan.lines.len());
         }
@@ -169,13 +270,23 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
                 None => (etk_rooms::insunits_m(d.units).unwrap_or(0.001), true, None),
             },
         };
-        let (plan, found) = match found {
+        let (plan, mut found) = match found {
             Some(found) if !setup.changes_plan() => (plan, found),
             _ => {
                 let plan = if setup.changes_plan() { setup.apply(&plan, unit_m) } else { plan };
                 let found = etk_rooms::find(&plan, &Settings::new(unit_m));
                 (plan, found)
             }
+        };
+        // Titles and notes beside the plan aren't rooms to list.
+        found.open_tags = etk_rooms::open_to_list(&found.open_tags, &plan, drawn, &names, d);
+        let layer = |l: usize| d.layers[l].name.clone();
+        let names = match names {
+            etk_rooms::Names::Named(ls) => NamesFrom::Named(ls.into_iter().map(layer).collect()),
+            etk_rooms::Names::Guessed(l) => NamesFrom::Guessed(layer(l)),
+            etk_rooms::Names::Chosen(Some(l)) => NamesFrom::Chosen(layer(l)),
+            etk_rooms::Names::Chosen(None) => NamesFrom::Missing(chosen.unwrap_or_default().to_string()),
+            etk_rooms::Names::NotFound => NamesFrom::NotFound,
         };
         Outcome::Measured(Measured {
             found,
@@ -184,6 +295,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             labels: plan.labels,
             unit_m,
             guessed,
+            names,
         })
     };
     // A geometry library panic on an odd drawing ends as a message, not a crash.
@@ -227,8 +339,8 @@ pub(crate) fn beside(drawing: &Path, what: &str) -> (PathBuf, String) {
 /// and scroll to, or `None` to clear it.
 pub(crate) struct Picked(pub Option<usize>);
 
-/// The setup changed and is to be saved. `replan`: its boundaries or tags
-/// did, so the rooms are to be found again.
+/// The setup changed and is to be saved. `replan`: its boundaries, tags or
+/// names layer did, so the rooms are to be found again.
 pub(crate) struct SetupChanged {
     pub replan: bool,
 }
@@ -342,6 +454,15 @@ pub struct Rooms {
     item: Option<usize>,
     /// The room type selected in Room types.
     type_ix: Option<usize>,
+    /// The layers with room names in the last view, the most first, by
+    /// name; `None` while they are being found or before any detection.
+    name_layers: Option<Vec<(String, usize)>>,
+    /// Finding them, after the rooms show.
+    listing: Option<Task<()>>,
+    /// Where and in what unit (`None`: guessed) they were last found: they
+    /// don't change with the room setup, so they are found again only for
+    /// a new view or unit.
+    listed_for: Option<(Rect, Option<f64>)>,
 }
 
 impl EventEmitter<Picked> for Rooms {}
@@ -366,7 +487,26 @@ impl Rooms {
             takeoff: TakeOff::default(),
             item: None,
             type_ix: None,
+            name_layers: None,
+            listing: None,
+            listed_for: None,
         }
+    }
+
+    /// The layers with room names in the last view (DESIGN §5.2e).
+    pub(crate) fn name_layers(&self) -> Option<&[(String, usize)]> {
+        self.name_layers.as_deref()
+    }
+
+    /// The layers with room names are being found.
+    pub(crate) fn finding_name_layers(&self) -> bool {
+        self.listing.is_some()
+    }
+
+    /// Read room names from `layer`, or find them (`None`): one undo step,
+    /// and the rooms are detected again where they last were.
+    pub(crate) fn set_names_layer(&mut self, layer: Option<String>, cx: &mut Context<Self>) {
+        self.change(None, cx, |s| s.names_layer = layer);
     }
 
     pub(crate) fn outcome(&self) -> Option<&Arc<Outcome>> {
@@ -445,12 +585,26 @@ impl Rooms {
         let setup = self.setup.clone();
         self.area = Some(area);
         let task = cx.spawn(async move |this, cx| {
-            let outcome = cx.background_spawn(async move { detect(&drawing, area, unit, &setup) }).await;
+            let outcome = cx
+                .background_spawn({
+                    let drawing = drawing.clone();
+                    async move { detect(&drawing, area, unit, &setup) }
+                })
+                .await;
             let _ = this.update(cx, |rooms, cx| {
                 rooms.running = None;
+                // The layers are listed in the unit measured in, unless it
+                // couldn't be guessed (no room names, say from a wrong layer):
+                // then from their own room names.
+                let unit = match &outcome {
+                    Outcome::Measured(m) if m.guessed && m.found.rooms.is_empty() => Some(None),
+                    Outcome::Measured(m) => Some(Some(m.unit_m)),
+                    _ => None,
+                };
                 rooms.outcome = Some(Arc::new(outcome));
                 rooms.selected = None;
                 rooms.refresh_takeoff();
+                rooms.list_name_layers(drawing, area, unit, cx);
                 cx.notify();
             });
         });
@@ -465,6 +619,45 @@ impl Rooms {
         });
         self.running = Some(Running { shown: false, _task: task, _reveal: reveal });
         cx.notify();
+    }
+
+    /// Find the layers with room names in `area` after the rooms show: it
+    /// takes as long again as detecting (DESIGN §5.2e). `unit`: none to
+    /// list (nothing was measured), or the unit, or `Some(None)` to guess it.
+    fn list_name_layers(
+        &mut self,
+        drawing: Arc<Drawing>,
+        area: Rect,
+        unit: Option<Option<f64>>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = unit.map(|u| (area, u));
+        if key.is_some() && key == self.listed_for && self.name_layers.is_some() {
+            return;
+        }
+        self.name_layers = None;
+        self.listed_for = key;
+        self.listing = unit.map(|unit_m| {
+            cx.spawn(async move |this, cx| {
+                let list = cx
+                    .background_spawn(async move {
+                        let run = || {
+                            etk_rooms::name_layers(&drawing, area, unit_m)
+                                .into_iter()
+                                .map(|(l, n)| (drawing.layers[l].name.clone(), n))
+                                .collect::<Vec<_>>()
+                        };
+                        // As detection: an odd drawing ends with no list, not a crash.
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_default()
+                    })
+                    .await;
+                let _ = this.update(cx, |rooms, cx| {
+                    rooms.name_layers = Some(list);
+                    rooms.listing = None;
+                    cx.notify();
+                });
+            })
+        });
     }
 
     /// Stop a running detection; the last result stays.
@@ -548,7 +741,9 @@ impl Rooms {
     }
 
     fn replace(&mut self, next: Setup, cx: &mut Context<Self>) {
-        let replan = next.boundaries != self.setup.boundaries || next.tags != self.setup.tags;
+        let replan = next.boundaries != self.setup.boundaries
+            || next.tags != self.setup.tags
+            || next.names_layer != self.setup.names_layer;
         self.setup = next;
         if let Some(Mark::Boundary(i)) = self.mark
             && i >= self.setup.boundaries.len()
@@ -1239,6 +1434,99 @@ mod tests {
         assert_eq!(m.room_at([20_000.0, 1_000.0]), None);
         let b = m.bounds(Row::OpenTag(0));
         assert!(b.min[0] < 12_000.0 && b.max[0] > 12_000.0 && b.min[1] < 1_500.0 && b.max[1] > 1_500.0);
+    }
+
+    /// Three 4 × 3 m rooms in metres, named on a layer not named for tags,
+    /// a plan title beside them, and one room name on a note layer.
+    fn names_on_a_text_layer() -> Drawing {
+        Drawing::from_polylines(
+            &[("A-WALL", [255, 255, 255]), ("A-TEXT", [255, 255, 255]), ("NOTES", [255, 255, 255])],
+            &[
+                (0, vec![[0.0, 0.0], [12.0, 0.0], [12.0, 3.0], [0.0, 3.0], [0.0, 0.0]]),
+                (0, vec![[4.0, 0.0], [4.0, 3.0]]),
+                (0, vec![[8.0, 0.0], [8.0, 3.0]]),
+            ],
+        )
+        .with_labels(&[
+            (1, "KITCHEN", [2.0, 1.5], 0.3),
+            (1, "BED ROOM", [6.0, 1.5], 0.3),
+            (1, "Bath", [10.0, 1.5], 0.3),
+            (1, "GROUND FLOOR PLAN", [6.0, -2.0], 0.3),
+            (2, "Store", [10.0, 2.5], 0.3),
+        ])
+    }
+
+    #[test]
+    fn room_names_come_from_the_guessed_or_the_chosen_layer() {
+        let d = names_on_a_text_layer();
+        let area = Rect::new([-1.0, -3.0], [13.0, 4.0]);
+        let measured = |names_layer: Option<&str>| {
+            let setup = Setup { names_layer: names_layer.map(String::from), ..Setup::default() };
+            match detect(&d, area, None, &setup) {
+                Outcome::Measured(m) => m,
+                _ => panic!("measured"),
+            }
+        };
+        let m = measured(None);
+        assert_eq!(m.names, NamesFrom::Guessed("A-TEXT".into()));
+        assert_eq!(m.found.rooms.len(), 3);
+        // The plan title outside the rooms isn't a room to list.
+        assert!(m.found.open_tags.is_empty(), "{:?}", m.found.open_tags);
+        let m = measured(Some("NOTES"));
+        assert_eq!(m.names, NamesFrom::Chosen("NOTES".into()));
+        assert_eq!(m.found.rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Store"]);
+        let m = measured(Some("GONE"));
+        assert_eq!(m.names, NamesFrom::Missing("GONE".into()));
+        assert!(m.found.rooms.is_empty());
+        // Layers named for tags still come first.
+        let Outcome::Measured(m) =
+            detect(&walls_and_tags(), Rect::new([-1_000.0, -1_000.0], [13_000.0, 4_000.0]), None, &Setup::default())
+        else {
+            panic!("measured");
+        };
+        assert_eq!(m.names, NamesFrom::Named(vec!["A-AREA-IDEN".into()]));
+        // Their tags outside every room are still listed (mostly "مستودع").
+        assert_eq!(m.found.open_tags.len(), 1);
+    }
+
+    #[test]
+    fn the_room_names_menu_lists_layers_by_their_room_names() {
+        let labels = |items: &[NamesItem]| items.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
+        let layers = vec![("X$0$A-ANNOTATION-IDEN".to_string(), 13), ("A_Text".to_string(), 1)];
+        let (auto, items) = names_items(None, Some(&layers), false);
+        assert_eq!((auto.label.as_str(), auto.layer.as_deref(), auto.checked), ("Find automatically", None, true));
+        // An xref's layer shows without the xref's name.
+        assert_eq!(labels(&items), ["A-ANNOTATION-IDEN (13 room names)", "A_Text (1 room name)"]);
+        assert_eq!(items[0].layer.as_deref(), Some("X$0$A-ANNOTATION-IDEN"));
+        assert!(items.iter().all(|i| !i.checked && !i.disabled));
+        // The choice is checked; one that isn't listed is added, so it shows.
+        let (auto, items) = names_items(Some("A_Text"), Some(&layers), false);
+        assert!(!auto.checked && items[1].checked && !items[0].checked);
+        let (_, items) = names_items(Some("NOTES"), Some(&layers), false);
+        assert_eq!(labels(&items)[2], "NOTES");
+        assert!(items[2].checked);
+        // Two xrefs' layers alike keep their full names.
+        let alike = vec![("X1$0$A-ANNO".to_string(), 2), ("X2$0$A-ANNO".to_string(), 1)];
+        assert_eq!(
+            labels(&names_items(None, Some(&alike), false).1),
+            ["X1$0$A-ANNO (2 room names)", "X2$0$A-ANNO (1 room name)"]
+        );
+        // At most 8; Arabic layer names read left to right in the menu.
+        let many: Vec<(String, usize)> = (0..12).map(|i| (format!("L{i}"), 12 - i)).collect();
+        assert_eq!(names_items(None, Some(&many), false).1.len(), 8);
+        let arabic = vec![("أسماء".to_string(), 4)];
+        assert!(names_items(None, Some(&arabic), false).1[0].label.starts_with('\u{200E}'));
+        // Before detecting, while finding, and when nothing has room names.
+        let note = |layers: Option<&[(String, usize)]>, finding: bool| {
+            let (_, items) = names_items(None, layers, finding);
+            assert!(items.len() == 1 && items[0].disabled && items[0].layer.is_none());
+            items[0].label.clone()
+        };
+        assert_eq!(note(None, false), "Detect rooms to list the layers with room names");
+        assert_eq!(note(None, true), "Finding the layers with room names…");
+        assert_eq!(note(Some(&[]), false), "No room names inside closed spaces in view");
+        assert_eq!(short_layer("A$0$B$0$C"), "C");
+        assert_eq!(short_layer("A-WALL"), "A-WALL");
     }
 
     #[test]

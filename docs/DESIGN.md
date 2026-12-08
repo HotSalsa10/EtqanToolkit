@@ -239,7 +239,7 @@ The first M1 step (ADR-0005) measures rooms, links them to the plan and exports 
 ```
 
 - **Rooms menu** (between View and Help): Detect rooms in view (Ctrl+R); Drawing unit ▸ Guess from room tags, then Metres, Centimetres, Millimetres, the one in use checked; separator; Export rooms to Excel… (Ctrl+Shift+E), available once rooms are measured. [proposal; MS Win32 menus]
-- **Scope is the view.** The engineer zooms to one floor and detects; nothing runs over the whole drawing on its own (§8). Walls, columns and glazing are read from layers named like WALL, COLS or GLAZ, room tags from layers named like AREA or ROOM; layers that are off count too, so rooms don't change when a layer is switched off. Over 150,000 wall lines in view the command stops and says to zoom in. [ADR-0005]
+- **Scope is the view.** The engineer zooms to one floor and detects; nothing runs over the whole drawing on its own (§8). Walls, columns and glazing are read from layers named like WALL, COLS or GLAZ, room tags from layers named like AREA or ROOM (or another layer, §5.2e); layers that are off count too, so rooms don't change when a layer is switched off. Over 150,000 wall lines in view the command stops and says to zoom in. [ADR-0005]
 - **Unit.** Guessed from the height of the room tags (about 0.3 m on paper's scale) and shown as "1 unit = 1 m (guessed)", with a tooltip saying how and to change it if the areas look wrong. A unit chosen in the menu or the panel's unit button is used until changed, for this drawing, and detection runs again at once where it last looked. Not remembered between sessions yet. [ADR-0005]
 - **Running.** Off the UI thread. After 300 ms the status bar shows "Detecting rooms…" with Cancel; Cancel keeps what was shown before (§7). A new detection drops a running one's result. [§7]
 - **Bottom dock: Rooms | Issues tabs.** Ctrl+J opens and closes the dock; the tab stays as last left (Issues by default, as in M0). Detecting opens the dock on Rooms; "Show issues" and the status-bar issues count open it on Issues; ✕ closes the dock. [proposal]
@@ -252,8 +252,8 @@ The first M1 step (ADR-0005) measures rooms, links them to the plan and exports 
   - running, first time: "Detecting rooms…";
   - too much: "Too much in view to detect rooms: 160,000 wall lines." / "Zoom in to one floor plan and detect again.";
   - no walls: "No wall lines in view." / "Rooms are found from walls on layers named like WALL, COLS or GLAZ.";
-  - no closed rooms: "No closed rooms in view." / "Rooms need walls that close them and a tag on a layer named like AREA or ROOM.";
-  - spaces without tags: "3 closed spaces without room tags in view." / "Room names and numbers are read from layers named like AREA or ROOM.";
+  - no closed rooms: "No closed rooms in view." / "Rooms need walls that close them and a room name inside." (§5.2e);
+  - spaces without tags: "3 closed spaces without room names in view." / "Choose the layer with the room names (Names), or add room tags." (§5.2e);
   - failure: "Room detection stopped: <why>." / "Zoom in to one floor plan and detect again."
 - **Export.** The save dialog opens beside the drawing with "<drawing> rooms.xlsx"; the dialog asks before replacing a file (§6.5). The workbook is written off the UI thread. Done: notification "Exported to <name>" with Show in folder. Failed: "Couldn't save <name>: <cause>. If it is open in Excel, close it and export again." The sheet is Arabic, right to left: number, name, area, perimeter, a SUM total, a note on how areas are measured with the source drawing, the unmeasured tags, and a second sheet for closed spaces without a name. [§6.5; §9; ADR-0005]
 
@@ -365,7 +365,46 @@ M4 takes off floors of drawings from outside the office's main layer standard. T
 - **Why not numbers made up by the app:** they shift when a boundary splits a space or the drawing is revised, so types would move to other rooms without a word (§8). Names survive both, and a floor has fewer names than rooms, so there's less to click. [§8; proposal]
 - **Saying who it reaches.** The Room type menu (Rooms header and the plan's menu) for such a room starts with a disabled line, "Applies to 3 rooms named Bath" ("Applies to every room named Bath" when it is the only one), then the types. The header button's tooltip says "Give every room named Bath a type". Give rooms a type says "3 rooms named Bath are WC.", "… have no type now." or "… aren't WC, so there was nothing to take off."; Shift+click takes the type off all of them. [§5.2d; gpui-kit menu label]
 - **Unchanged:** the table, the plan's fills, quantities and export show each room's type as before. Rooms with neither number nor name can't take a type, and say so ("That room has no number or name…").
-- **Where room names come from** (proposal §3) is not built yet.
+
+**Where room names come from** (built 8 Dec 2026). **Primary task:** take off a floor whose room names aren't on a layer named like AREA or ROOM. **Object:** the room setup's names layer.
+
+- **Found automatically**, inside Detect rooms:
+  - layers named like AREA or ROOM, when their texts name rooms;
+  - else the layer with the most different room names inside closed spaces, if it has at least 3 and twice as many as any other layer;
+  - else the layers named like AREA or ROOM anyway.
+
+  On a layer not named for tags, a text is read only if it has two letters or more, or if it is a room number beside a name. Texts outside every closed space are listed as not measured only when they name a room, so plan titles and notes stay out of the table. [ADR-0005; HAX G2]
+- **Names button**, after the unit button in the Rooms header, works like the unit's:
+  - "Names: A-AREA-IDEN" when found by layer name;
+  - "Names: A-TEXT (guessed)" when guessed;
+  - "Names: A_Text" when chosen;
+  - "Names: automatic" before any detection;
+  - "Names: none found", with a warning icon, when no layer has names or the chosen layer isn't in this drawing.
+
+  An xref's layer shows its own part, after the last "$0$". Names longer than 32 characters end in "…". The tooltip gives the full name and how the layer was found, and adds "Choose another layer if the names look wrong." [§5.2a unit; principle 4]
+- **Room names menu.** The button opens it, and Rooms > Room names ▸ has the same lines:
+  - "Find automatically", checked when in use;
+  - a separator;
+  - up to 8 layers with room names inside closed spaces in the last view, the most first ("A-TEXT (3 room names)"), the chosen one checked. A chosen layer that isn't among them is listed too, so the menu always shows what is in use. An xref's layers show their own part, unless two would look alike.
+
+  A disabled line explains an empty list:
+  - before any detection: "Detect rooms to list the layers with room names";
+  - while they are being found: "Finding the layers with room names…";
+  - with none: "No room names inside closed spaces in view".
+
+  Rooms > Room names ends with "Read room names from layer". [gpui-kit command surfaces]
+- **Read room names from layer** acts on the layer selected in Layers. It is on a layer row's right-click menu and in Rooms > Room names, so the palette has it too (§6.4). It is unavailable when no layer is selected. [§6.4; cf. Dalux FM custom DWG formats]
+- **A choice** is one Ctrl+Z step, and the rooms are detected again where they last were, as after a boundary change. It belongs to the room setup:
+  - it is saved with the drawing in the app;
+  - in room setup files, "Everything" takes it and "Room types only" doesn't;
+  - the CLI reads it from `--setup`.
+
+  [§5.2b undo; §5.2c]
+- **Listing the layers** takes a second detection run: 0.02 s on D04's ground floor, about 5 s on a whole sheet. So it runs after the rooms show, and again only for a new view or unit. When the unit can't be guessed (a layer without names was chosen), the layers are listed in a unit guessed from their own room names, so the list is there when it is needed. [§7]
+- **Copy (§9):**
+  - spaces without tags: "3 closed spaces without room names in view." / "Choose the layer with the room names (Names), or add room tags.";
+  - no closed rooms: "Rooms need walls that close them and a room name inside.".
+- **Not built:** names drawn as lines rather than text; a different names layer for each floor of one drawing (the choice is per drawing).
 
 ### 5.3 Sizes, persistence, narrowing
 
@@ -378,7 +417,7 @@ M4 takes off floors of drawings from outside the office's main layer standard. T
 | Canvas | 400×300 | all remaining space | — | [gpui-kit; proposal] |
 
 - Persist per user: window placement (monitor, size, position, maximised; checked against current monitors, else moved or reset), dock layout (gpui-kit Dock serialises), theme, canvas background, interface size, recent files. Per drawing: last view and layer visibility. Clamp restored splits to the window. A dock that was hidden comes back at the size it had on screen, or its saved size, never squeezed to its smallest (gpui-kit 0.13 does that to a dock first shown in a split, so each dock gets a fresh split as it appears). Wayland: size and maximised state only. "Reset layout" in View and the palette. [MS Win32; gpui-kit; Wayland; JetBrains] (test)
-- Narrowing, in order: docks shrink to their minimum; the right dock hides; the left dock hides; the bottom dock hides before the canvas drops under 300 px high; the status bar drops zoom, then coordinates (progress, issues and units stay). Hidden docks return when space returns; their toggles always work. A dock header too narrow for one line puts its commands on the next line, right-aligned, never over its text; the Rooms header needs about 1,100 px for one line, more than a maximised 1366 px window at 125% scale leaves it. [gpui-kit; MS LOB] (test)
+- Narrowing, in order: docks shrink to their minimum; the right dock hides; the left dock hides; the bottom dock hides before the canvas drops under 300 px high; the status bar drops zoom, then coordinates (progress, issues and units stay). Hidden docks return when space returns; their toggles always work. A dock header too narrow for one line puts its commands on the next line, right-aligned, never over its text; the Rooms header needs about 1,300 px for one line, more than a maximised 1366 px window at 125% scale leaves it. [gpui-kit; MS LOB] (test)
 
 ## 6. Interaction
 
@@ -503,7 +542,8 @@ M4 takes off floors of drawings from outside the office's main layer standard. T
 | quantity (M1) | a measured value with a unit | metric, value |
 | Suggested, Confirmed, Edited, Rejected | review states | AI result, auto, verified |
 | Detect rooms | the command; "Detect rooms in view" in M1 step 1 | AI, smart, magic |
-| room tag (M1) | the number and name written in a room, on an area or room layer | label, text, annotation |
+| room tag (M1) | the number and name written in a room, on the names layer | label, text, annotation |
+| names layer (M4) | the layer room tags are read from | text layer, label layer |
 | not measured (M1) | a room tag with no closed outline around it | failed, error, missing |
 | drawing unit (M1) | what one unit of the drawing is in metres | scale, units setting |
 | boundary (M2) | a line the engineer draws on the plan: open, it divides spaces; closed, it is one space | zone, polygon, split |

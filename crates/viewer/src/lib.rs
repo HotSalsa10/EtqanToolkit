@@ -25,6 +25,7 @@ mod workspace;
 
 pub use actions::*;
 pub use recent::menu_labels as recent_menu_labels;
+pub use rooms::{NamesItem, RoomNamesMenu, names_items};
 pub use workspace::{APP_NAME, Region, Workspace};
 
 use gpui_kit::App;

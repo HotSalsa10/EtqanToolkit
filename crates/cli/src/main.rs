@@ -207,6 +207,8 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         plan = setup.apply(&plan, unit_m);
         found = etk_rooms::find(&plan, &etk_rooms::Settings::new(unit_m));
     }
+    // Titles and notes beside the plan aren't rooms to list or export.
+    found.open_tags = etk_rooms::open_to_list(&found.open_tags, &plan, drawn, &names, &d);
     println!(
         "{} lines, {} tag lines | unit {unit_m} m | {} rooms, {:.2} m² | {} openings closed | {:.0} ms",
         plan.lines.len(),
@@ -227,9 +229,8 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         let list: Vec<String> = found.untagged.iter().map(|s| format!("{:.2}", s.area_m2)).collect();
         println!("untagged spaces (m²): {}", list.join(", "));
     }
-    let open = etk_rooms::open_to_list(&found.open_tags, &plan, drawn, &names, &d);
-    if !open.is_empty() {
-        let list: Vec<&str> = open.iter().map(|&i| plan.labels[i].text.as_str()).collect();
+    if !found.open_tags.is_empty() {
+        let list: Vec<&str> = found.open_tags.iter().map(|&i| plan.labels[i].text.as_str()).collect();
         println!("tags not in an enclosed space: {}", list.join(" | "));
     }
     if let Some(setup) = &setup {

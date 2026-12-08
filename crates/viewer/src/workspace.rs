@@ -41,8 +41,9 @@ use crate::persist::{self, DrawingMemory, Layout, Persist, RecentDrawing, same_p
 use crate::quantities::{ItemList, QUANTITY_W, UNIT_W};
 use crate::recent::{RecentList, check_exist};
 use crate::rooms::{
-    AREA_W, ICON_W, NUMBER_W, Outcome, PERIMETER_W, Painted, Picked, RoomList, Rooms, Row, SetupChanged, TYPE_W, TagAt,
-    Tool, Typed, WALLS_W, export_name, tnum, unit_label,
+    AREA_W, ICON_W, NUMBER_W, NamesFrom, NamesItem, Outcome, PERIMETER_W, Painted, Picked, RoomList, RoomNamesMenu,
+    Rooms, Row, SetupChanged, TYPE_W, TagAt, Tool, Typed, WALLS_W, export_name, names_items, short_layer, tnum,
+    unit_label,
 };
 use crate::setup_file::{Take, ask_what_to_take, made_here, setup_name};
 use crate::sheets::SheetList;
@@ -571,9 +572,10 @@ impl Workspace {
             // The panel and status bar show the rooms and the running detection.
             cx.observe(&rooms, {
                 let (room_list, items) = (room_list.clone(), items.clone());
-                move |_, _, cx| {
+                move |ws, _, cx| {
                     room_list.update(cx, |_, cx| cx.notify());
                     items.update(cx, |_, cx| cx.notify());
+                    ws.sync_names_menu(cx);
                     cx.notify();
                 }
             }),
@@ -635,6 +637,7 @@ impl Workspace {
             banner_dismissed: false,
             _subscriptions: subscriptions,
         });
+        self.sync_names_menu(cx);
         cx.notify();
     }
 
@@ -722,6 +725,7 @@ impl Workspace {
         self.remember(cx);
         persist::update(cx, |s| s.session = None);
         self.open = None;
+        self.sync_names_menu(cx);
         self.failure = None;
         self.sync_recent(true, cx);
         self.focus_recent(window, cx);
@@ -844,6 +848,32 @@ impl Workspace {
         open.rooms.update(cx, |r, cx| r.set_unit(unit, cx));
         if let Some(area) = area {
             self.start_detection(area, window, cx);
+        }
+    }
+
+    /// Rooms > Room names: read them from `layer`, or find them (`None`). One
+    /// undo step; the rooms are detected again where they last were.
+    fn read_room_names(&mut self, layer: Option<String>, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        open.rooms.update(cx, |r, cx| r.set_names_layer(layer, cx));
+    }
+
+    /// What Rooms > Room names lists, for the app's menus: the open
+    /// drawing's choice and the layers with room names in its last view.
+    fn sync_names_menu(&self, cx: &mut App) {
+        let menu = match &self.open {
+            Some(open) => {
+                let rooms = open.rooms.read(cx);
+                RoomNamesMenu {
+                    chosen: rooms.setup().names_layer.clone(),
+                    layers: rooms.name_layers().map(<[_]>::to_vec),
+                    finding: rooms.finding_name_layers(),
+                }
+            }
+            None => RoomNamesMenu::default(),
+        };
+        if cx.try_global::<RoomNamesMenu>() != Some(&menu) {
+            cx.set_global(menu);
         }
     }
 
@@ -1207,12 +1237,18 @@ impl Workspace {
         .menu_with_disabled("Isolate layer", Box::new(IsolateLayer), layer.is_none())
         .menu_with_disabled("Unisolate layers", Box::new(UnisolateLayers), !doc.is_isolated())
         .separator()
+        .menu_with_disabled("Read room names from layer", Box::new(ReadRoomNamesFromLayer), layer.is_none())
+        .separator()
         .menu_with_disabled("Undo", Box::new(Undo), self.undo_target(cx).is_none())
         .menu_with_disabled("Redo", Box::new(Redo), self.redo_target(cx).is_none())
     }
 
     fn selected_layer(&self, cx: &App) -> Option<usize> {
         self.open.as_ref()?.layers.read(cx).delegate().selected_layer()
+    }
+
+    fn layer_name(&self, layer: usize, cx: &App) -> Option<String> {
+        self.open.as_ref()?.doc.read(cx).drawing().layers.get(layer).map(|l| l.name.clone())
     }
 
     /// The drawing the title names: the one opening, else the one open.
@@ -1337,6 +1373,9 @@ impl Render for Workspace {
                 |this| this.on_action(cx.listener(|ws, _: &GiveRoomsType, window, cx| ws.give_rooms_type(window, cx))),
             )
             .when(self.open.is_some(), |this| {
+                this.on_action(cx.listener(|ws, a: &ReadRoomNames, _, cx| ws.read_room_names(a.layer.clone(), cx)))
+            })
+            .when(self.open.is_some(), |this| {
                 this.on_action(cx.listener(|ws, _: &AddRoomType, window, cx| ws.add_room_type(window, cx)))
                     .on_action(cx.listener(Self::open_room_setup))
                     .on_action(cx.listener(Self::save_room_setup))
@@ -1369,6 +1408,12 @@ impl Render for Workspace {
                 .on_action(cx.listener(|ws, _: &ToggleSelectedLayer, _, cx| {
                     if let Some(layer) = ws.selected_layer(cx) {
                         ws.with_doc(cx, |d, cx| d.toggle_layer(layer, cx));
+                    }
+                }))
+                .on_action(cx.listener(|ws, _: &ReadRoomNamesFromLayer, _, cx| {
+                    let name = ws.selected_layer(cx).and_then(|l| ws.layer_name(l, cx));
+                    if name.is_some() {
+                        ws.read_room_names(name, cx);
                     }
                 }))
             })
@@ -2001,6 +2046,62 @@ impl Workspace {
                     .menu_with_check("Millimetres", unit == Some(0.001), Box::new(RoomsInMillimetres))
             },
         );
+        // Where the room tags were read from (DESIGN §5.2e); before any
+        // detection, what will be used.
+        let chosen = rooms.setup().names_layer.as_deref();
+        let again = "Choose another layer if the names look wrong.";
+        let (names_text, names_tip, names_missing): (String, String, bool) = match (measured.map(|m| &m.names), chosen) {
+            (Some(NamesFrom::Named(layers)), _) => (
+                format!("Names: {}", clip(short_layer(&layers[0]))),
+                format!("Read from {}, named like AREA or ROOM. {again}", layers.join(", ")),
+                false,
+            ),
+            (Some(NamesFrom::Guessed(l)), _) => (
+                format!("Names: {} (guessed)", clip(short_layer(l))),
+                format!("Guessed: {l} has the most room names inside closed spaces. {again}"),
+                false,
+            ),
+            (Some(NamesFrom::Chosen(l)), _) => {
+                (format!("Names: {}", clip(short_layer(l))), format!("{l}, chosen in Rooms > Room names"), false)
+            }
+            (Some(NamesFrom::Missing(l)), _) => (
+                "Names: none found".into(),
+                format!("This drawing has no layer {l}. Choose the layer with the room names."),
+                true,
+            ),
+            (Some(NamesFrom::NotFound), _) => (
+                "Names: none found".into(),
+                "No layer named like AREA or ROOM, and no layer clearly holds the room names. Choose the layer with the room names.".into(),
+                true,
+            ),
+            (None, Some(l)) => {
+                (format!("Names: {}", clip(short_layer(l))), format!("{l}, chosen in Rooms > Room names"), false)
+            }
+            (None, None) => (
+                "Names: automatic".into(),
+                "Found when rooms are detected: layers named like AREA or ROOM, else the layer with the most room names inside closed spaces".into(),
+                false,
+            ),
+        };
+        let names_button = {
+            let weak = open.rooms.downgrade();
+            Button::new("rooms-names")
+                .ghost()
+                .small()
+                .when(names_missing, |b| b.icon(Icon::new(Lucide::TriangleAlert).text_color(warning)))
+                .label(names_text)
+                .tooltip(names_tip)
+                .dropdown_menu(move |menu, _, cx| {
+                    let Some(rooms) = weak.upgrade() else { return menu };
+                    let rooms = rooms.read(cx);
+                    let (auto, layers) = names_items(
+                        rooms.setup().names_layer.as_deref(),
+                        rooms.name_layers(),
+                        rooms.finding_name_layers(),
+                    );
+                    names_menu(menu, auto, layers)
+                })
+        };
         let has_rooms = rooms.has_rooms();
         let measured_any = measured.is_some();
         // The selected room's type (DESIGN §5.2b).
@@ -2087,6 +2188,7 @@ impl Workspace {
             .border_color(border)
             .child(summary)
             .child(unit_button)
+            .child(names_button)
             .child(commands);
 
         // Body: the table, or a status and the next step (DESIGN §9).
@@ -2135,17 +2237,14 @@ impl Workspace {
                         "Rooms are found from walls on layers named like WALL, COLS or GLAZ.",
                     )
                 } else if m.found.untagged.is_empty() {
-                    note(
-                        "No closed rooms in view.".into(),
-                        "Rooms need walls that close them and a tag on a layer named like AREA or ROOM.",
-                    )
+                    note("No closed rooms in view.".into(), "Rooms need walls that close them and a room name inside.")
                 } else {
                     note(
                         format!(
-                            "{} without room tags in view.",
+                            "{} without room names in view.",
                             plural(m.found.untagged.len(), "closed space", "closed spaces")
                         ),
-                        "Room names and numbers are read from layers named like AREA or ROOM.",
+                        "Choose the layer with the room names (Names), or add room tags.",
                     )
                 }
             }
@@ -2512,6 +2611,25 @@ fn tool_prompt(tool: Option<&Tool>) -> Option<String> {
 
 /// The room types to choose for room `number`, the current one checked,
 /// then "No type".
+/// The Room names menu of the Rooms header: the same lines as Rooms > Room
+/// names (`names_items`), running the same commands.
+fn names_menu(menu: PopupMenu, auto: NamesItem, layers: Vec<NamesItem>) -> PopupMenu {
+    use gpui_kit::component::menu::PopupMenuItem;
+    let item = |i: NamesItem| {
+        PopupMenuItem::new(i.label)
+            .action(Box::new(ReadRoomNames { layer: i.layer }))
+            .checked(i.checked)
+            .disabled(i.disabled)
+    };
+    layers.into_iter().fold(menu.item(item(auto)).separator(), |menu, i| menu.item(item(i)))
+}
+
+/// A layer name short enough for a button; the tooltip has all of it.
+fn clip(name: &str) -> String {
+    const MOST: usize = 32;
+    if name.chars().count() <= MOST { name.to_string() } else { name.chars().take(MOST - 1).chain(['…']).collect() }
+}
+
 fn type_items(
     mut menu: PopupMenu,
     rooms: &gpui_kit::WeakEntity<Rooms>,

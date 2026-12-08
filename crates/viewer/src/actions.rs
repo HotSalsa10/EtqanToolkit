@@ -89,6 +89,8 @@ actions!(
         OpenRoomSetup,
         /// Save the drawing's room setup to a file, to back it up or share it.
         SaveRoomSetup,
+        /// Read room names from the layer selected in Layers.
+        ReadRoomNamesFromLayer,
         /// End the boundary being drawn as an open line (Enter).
         FinishBoundary,
         /// Close the boundary being drawn into an outline.
@@ -107,6 +109,14 @@ actions!(
 #[action(namespace = viewer, no_json)]
 pub struct OpenRecent {
     pub path: PathBuf,
+}
+
+/// Read room names from a layer, or find the layer (Rooms > Room names).
+#[derive(Clone, Debug, PartialEq, Deserialize, Action)]
+#[action(namespace = viewer, no_json)]
+pub struct ReadRoomNames {
+    /// `None`: find it automatically.
+    pub layer: Option<String>,
 }
 
 pub(crate) fn bind_keys(cx: &mut App) {

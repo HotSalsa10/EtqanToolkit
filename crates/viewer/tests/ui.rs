@@ -407,7 +407,14 @@ fn right_click_menus_offer_what_applies_where_you_click(cx: &mut TestAppContext)
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             menu_items(window),
-            ["Turn layer off", "Isolate layer", "Unisolate layers (off)", "Undo (off)", "Redo (off)"]
+            [
+                "Turn layer off",
+                "Isolate layer",
+                "Unisolate layers (off)",
+                "Read room names from layer",
+                "Undo (off)",
+                "Redo (off)"
+            ]
         );
         window.press("down", cx);
         window.press("down", cx);
@@ -2017,6 +2024,123 @@ fn the_rooms_header_fits_beside_the_widest_left_dock(cx: &mut TestAppContext) {
     header_fits(handle, cx);
 }
 
+/// Three 4 × 3 m rooms in metres, named on a layer not named for tags, a
+/// plan title beside them, and one room name on a note layer.
+fn names_plan() -> Drawing {
+    let mut drawing = Drawing::from_polylines(
+        &[("A-WALL", [255, 255, 255]), ("A-TEXT", [255, 255, 255]), ("NOTES", [255, 255, 255])],
+        &[
+            (0, vec![[0.0, 0.0], [12.0, 0.0], [12.0, 3.0], [0.0, 3.0], [0.0, 0.0]]),
+            (0, vec![[4.0, 0.0], [4.0, 3.0]]),
+            (0, vec![[8.0, 0.0], [8.0, 3.0]]),
+        ],
+    )
+    .with_labels(&[
+        (1, "KITCHEN", [2.0, 1.5], 0.3),
+        (1, "BED ROOM", [6.0, 1.5], 0.3),
+        (1, "Bath", [10.0, 1.5], 0.3),
+        (1, "GROUND FLOOR PLAN", [6.0, -2.0], 0.3),
+        (2, "Store", [10.0, 2.5], 0.3),
+    ]);
+    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("names.dwg");
+    drawing
+}
+
+/// The open menu's checked items.
+fn checked_items(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::MenuItem)
+        .iter()
+        .filter(|e| e.checked() == Some(true))
+        .map(|e| e.label().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn room_names_come_from_the_layer_found_or_chosen(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(names_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    // Found: the layer with the most room names inside rooms; the plan's
+    // title beside them isn't listed as a room. Then the layers to choose from.
+    wait_until(cx, handle, "the rooms and the layers with names", |window, cx| {
+        !label_of(window, "rooms-summary").is_empty()
+            && cx.try_global::<etk_viewer::RoomNamesMenu>().is_some_and(|m| m.layers.is_some())
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(label_of(window, "rooms-summary"), "3 rooms  36.00 m²");
+        assert_eq!(label_of(window, "rooms-names"), "Names: A-TEXT (guessed)");
+        assert!(window.try_find(("room-row", 3usize)).is_none(), "no row for the title");
+        window.click("rooms-names", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(menu_items(window), ["Find automatically", "A-TEXT (3 room names)", "NOTES (1 room name)"]);
+        assert_eq!(checked_items(window), ["Find automatically"]);
+        click_label(window, "NOTES (1 room name)", cx);
+    })
+    .unwrap();
+    // A choice is kept in the room setup, and the rooms are found again.
+    wait_for(cx, handle, "the rooms named on NOTES", |window| label_of(window, "rooms-summary") == "1 room  12.00 m²");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(label_of(window, "rooms-names"), "Names: NOTES");
+        assert_eq!(label_of(window, ("room-row", 0usize)), "Store: 12.00 m²");
+        assert_eq!(ws.read(cx).room_setup(cx).unwrap().names_layer.as_deref(), Some("NOTES"));
+        // The title bar's Rooms > Room names shows the same choice.
+        let menu = cx.global::<etk_viewer::RoomNamesMenu>();
+        assert_eq!(menu.chosen.as_deref(), Some("NOTES"));
+        // One Ctrl+Z step puts the guess back.
+        window.press("ctrl-z", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the guessed names again", |window| label_of(window, "rooms-summary") == "3 rooms  36.00 m²");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(label_of(window, "rooms-names"), "Names: A-TEXT (guessed)");
+        assert_eq!(ws.read(cx).room_setup(cx).unwrap().names_layer, None);
+        // Any layer: right-click its row in Layers.
+        window.right_click(("layer", 1usize), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| click_label(window, "Read room names from layer", cx)).unwrap();
+    wait_for(cx, handle, "the names chosen in Layers", |window| label_of(window, "rooms-names") == "Names: A-TEXT");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(label_of(window, "rooms-summary"), "3 rooms  36.00 m²");
+        // A layer that isn't in the drawing (a setup from another one) finds nothing, and says so.
+        window.dispatch_action(Box::new(etk_viewer::ReadRoomNames { layer: Some("GONE".into()) }), cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "no names", |window| label_of(window, "rooms-names") == "Names: none found");
+    // Without names the unit can't be guessed either, but the layers with
+    // room names are still offered.
+    wait_until(cx, handle, "the layers with names", |_, cx| {
+        cx.try_global::<etk_viewer::RoomNamesMenu>().is_some_and(|m| m.layers.is_some())
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(label_of(window, "rooms-note"), "No closed rooms in view.");
+        window.click("rooms-names", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            menu_items(window),
+            ["Find automatically", "A-TEXT (3 room names)", "NOTES (1 room name)", "GONE"],
+            "the choice in use shows too"
+        );
+        assert_eq!(checked_items(window), ["GONE"]);
+        click_label(window, "Find automatically", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "found again", |window| label_of(window, "rooms-names") == "Names: A-TEXT (guessed)");
+}
+
 /// No item in the Rooms header overlaps another or leaves the dock, and the
 /// table still shows a room under it.
 fn header_fits(handle: AnyWindowHandle, cx: &mut TestAppContext) {
@@ -2026,6 +2150,7 @@ fn header_fits(handle: AnyWindowHandle, cx: &mut TestAppContext) {
             "rooms-summary",
             "rooms-open-tags",
             "rooms-unit",
+            "rooms-names",
             "rooms-type",
             "rooms-draw-boundary",
             "rooms-add-tag",

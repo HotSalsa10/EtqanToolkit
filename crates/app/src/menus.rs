@@ -31,7 +31,20 @@ fn open_recent(recent: &[RecentDrawing]) -> MenuItem {
     MenuItem::submenu(Menu::new("Open recent").items(items))
 }
 
-fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
+/// Rooms > Room names (DESIGN §5.2e): the same lines as the Names button in
+/// the Rooms header, then the command for the layer selected in Layers.
+fn room_names(names: &RoomNamesMenu) -> MenuItem {
+    let (auto, layers) = names_items(names.chosen.as_deref(), names.layers.as_deref(), names.finding);
+    let item = |i: NamesItem| {
+        MenuItem::action(i.label, ReadRoomNames { layer: i.layer }).checked(i.checked).disabled(i.disabled)
+    };
+    let mut items = vec![item(auto), MenuItem::separator()];
+    items.extend(layers.into_iter().map(item));
+    items.extend([MenuItem::separator(), MenuItem::action("Read room names from layer", ReadRoomNamesFromLayer)]);
+    MenuItem::submenu(Menu::new("Room names").items(items))
+}
+
+fn menus(recent: &[RecentDrawing], names: &RoomNamesMenu) -> Vec<Menu> {
     vec![
         Menu::new("File").items([
             MenuItem::action("Open drawing…", OpenDrawing),
@@ -77,6 +90,7 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
                 MenuItem::action("Centimetres", RoomsInCentimetres),
                 MenuItem::action("Millimetres", RoomsInMillimetres),
             ])),
+            room_names(names),
             MenuItem::separator(),
             MenuItem::action("Draw boundary", DrawBoundary),
             MenuItem::action("Add room tag", AddRoomTag),
@@ -97,27 +111,31 @@ fn menus(recent: &[RecentDrawing]) -> Vec<Menu> {
 }
 
 /// Give the menus to the platform and to gpui-kit's in-window menu bar, and
-/// rebuild them whenever the recent list changes.
+/// rebuild them whenever the recent list or Rooms > Room names changes.
 pub fn install(menu_bar: &Entity<AppMenuBar>, cx: &mut App) {
-    let recent = persist::state(cx).map(|s| s.recent.clone()).unwrap_or_default();
-    build(menu_bar, &recent, cx);
-    let menu_bar = menu_bar.clone();
-    let mut shown = recent;
+    build(menu_bar, cx);
+    let mut shown = persist::state(cx).map(|s| s.recent.clone()).unwrap_or_default();
+    let bar = menu_bar.clone();
     cx.observe_global::<Persist>(move |cx| {
         let recent = persist::state(cx).map(|s| s.recent.clone()).unwrap_or_default();
         // Labels depend on paths only, so a reopened drawing moving to the top
         // is the only change that matters; times are not shown in menus.
         let paths = |r: &[RecentDrawing]| r.iter().map(|d| d.path.clone()).collect::<Vec<_>>();
         if paths(&recent) != paths(&shown) {
-            build(&menu_bar, &recent, cx);
             shown = recent;
+            build(&bar, cx);
         }
     })
     .detach();
+    // The workspace sets it only when it changes.
+    let bar = menu_bar.clone();
+    cx.observe_global::<RoomNamesMenu>(move |cx| build(&bar, cx)).detach();
 }
 
-fn build(menu_bar: &Entity<AppMenuBar>, recent: &[RecentDrawing], cx: &mut App) {
-    cx.set_menus(menus(recent));
-    GlobalState::global_mut(cx).set_app_menus(menus(recent).into_iter().map(|m| m.owned()).collect());
+fn build(menu_bar: &Entity<AppMenuBar>, cx: &mut App) {
+    let recent = persist::state(cx).map(|s| s.recent.clone()).unwrap_or_default();
+    let names = cx.try_global::<RoomNamesMenu>().cloned().unwrap_or_default();
+    cx.set_menus(menus(&recent, &names));
+    GlobalState::global_mut(cx).set_app_menus(menus(&recent, &names).into_iter().map(|m| m.owned()).collect());
     menu_bar.update(cx, |bar, cx| bar.reload(cx));
 }
