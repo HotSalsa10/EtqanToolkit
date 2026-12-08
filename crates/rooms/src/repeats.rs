@@ -2,8 +2,9 @@
 //! one floor in view do this: a take-off sheet can draw a floor several
 //! times side by side, and each copy's rooms would be counted again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::boq::Tag;
 use crate::{Found, Label, dist, is_room_number};
 
 /// A room number found more than once, and how many times.
@@ -17,8 +18,11 @@ pub struct Repeat {
 /// measured, in natural order ("F-2" before "F-10"). A number written twice
 /// in one space, or a tag drawn twice on one spot, counts once; rooms
 /// without a number are left out. `labels` are the plan's tags, which
-/// `found.open_tags` points into.
-pub fn repeated_numbers(found: &Found, labels: &[Label]) -> Vec<Repeat> {
+/// `found.open_tags` points into; `tags` are the engineer's
+/// ([`crate::boq::Setup::tags`]). A tag not measured with the number of one
+/// of theirs doesn't count: it is the drawing's tag for the space they
+/// named, written outside it.
+pub fn repeated_numbers(found: &Found, labels: &[Label], tags: &[Tag]) -> Vec<Repeat> {
     let mut times: HashMap<&str, usize> = HashMap::new();
     for room in &found.rooms {
         let mut numbers: Vec<&str> = room.number.split(" + ").map(str::trim).filter(|n| !n.is_empty()).collect();
@@ -34,10 +38,17 @@ pub fn repeated_numbers(found: &Found, labels: &[Label]) -> Vec<Repeat> {
     let lettered = |t: &str| is_room_number(t) && t.starts_with(|c: char| c.is_ascii_alphabetic());
     let open: Vec<&Label> = found.open_tags.iter().filter_map(|&i| labels.get(i)).collect();
     let any_lettered = times.keys().any(|n| lettered(n)) || open.iter().any(|l| lettered(l.text.trim()));
+    // The numbers the engineer's tags give in this detection:
+    // `Setup::apply` adds the tags in the area to the labels as they are.
+    let named: HashSet<&str> = labels
+        .iter()
+        .filter(|l| tags.iter().any(|t| t.at == l.at && t.number == l.text))
+        .map(|l| l.text.trim())
+        .collect();
     let mut counted: Vec<&Label> = Vec::new();
     for l in open {
         let t = l.text.trim();
-        let number = if any_lettered { lettered(t) } else { is_room_number(t) };
+        let number = !named.contains(t) && if any_lettered { lettered(t) } else { is_room_number(t) };
         let drawn_twice = counted.iter().any(|c| c.text.trim() == t && dist(c.at, l.at) <= c.height.max(l.height));
         if number && !drawn_twice {
             counted.push(l);
@@ -133,7 +144,7 @@ mod tests {
     fn two_copies_of_a_floor_repeat_every_number() {
         let rooms = ["F-10", "F-2", "F-1", "F-10", "F-2", "F-1", "F-3"].map(room).to_vec();
         let found = Found { rooms, ..Found::default() };
-        assert_eq!(numbers(&repeated_numbers(&found, &[])), [("F-1", 2), ("F-2", 2), ("F-10", 2)]);
+        assert_eq!(numbers(&repeated_numbers(&found, &[], &[])), [("F-1", 2), ("F-2", 2), ("F-10", 2)]);
     }
 
     #[test]
@@ -141,7 +152,7 @@ mod tests {
         let rooms = vec![room("F-1 + F-1"), room("F-2 + F-3"), room("F-3")];
         let labels = vec![tag("F-9", [0.0, 0.0]), tag("F-9", [0.1, 0.0]), tag("F-8", [0.0, 0.0])];
         let found = Found { rooms, open_tags: vec![0, 1, 2], ..Found::default() };
-        assert_eq!(numbers(&repeated_numbers(&found, &labels)), [("F-3", 2)]);
+        assert_eq!(numbers(&repeated_numbers(&found, &labels, &[])), [("F-3", 2)]);
     }
 
     #[test]
@@ -154,11 +165,30 @@ mod tests {
         let found = Found { rooms, open_tags: vec![0, 1, 2, 3], ..Found::default() };
         // Rooms without a number are left out, and so are names; a bare 40
         // beside lettered numbers is a capacity.
-        assert_eq!(numbers(&repeated_numbers(&found, &labels)), [("F-1", 2)]);
+        assert_eq!(numbers(&repeated_numbers(&found, &labels, &[])), [("F-1", 2)]);
         // With only bare numbers about, they are the numbers.
         let found = Found { rooms: vec![room("101")], open_tags: vec![2, 3], ..Found::default() };
         let labels = vec![tag("x", [0.0, 0.0]), tag("y", [0.0, 0.0]), tag("101", [70.0, 0.0]), tag("101", [90.0, 0.0])];
-        assert_eq!(numbers(&repeated_numbers(&found, &labels)), [("101", 3)]);
+        assert_eq!(numbers(&repeated_numbers(&found, &labels, &[])), [("101", 3)]);
+    }
+
+    #[test]
+    fn the_engineers_tag_stands_for_the_drawings_tag_beside_the_space() {
+        use crate::boq::Tag;
+        // The drawing tags a store S-5 beside it, outside every closed
+        // outline; the engineer tags the store itself S-5 (Add room tag).
+        // Their tag is among the labels as `Setup::apply` adds it.
+        let labels = vec![tag("S-5", [12.0, 1.5]), tag("S-5", [5.75, 1.5])];
+        let found = Found { rooms: vec![room("G-1"), room("S-5")], open_tags: vec![0], ..Found::default() };
+        let mine = [Tag { number: "S-5".into(), name: String::new(), at: [5.75, 1.5] }];
+        assert!(repeated_numbers(&found, &labels, &mine).is_empty());
+        // A tag of theirs that wasn't measured stands for nothing here.
+        let elsewhere = Tag { at: [105.75, 1.5], ..mine[0].clone() };
+        assert_eq!(numbers(&repeated_numbers(&found, &labels, &[elsewhere])), [("S-5", 2)]);
+        // Rooms count as ever: another copy's store, closed and tagged by
+        // the drawing, is the same store again.
+        let found = Found { rooms: vec![room("S-5"), room("S-5")], ..found };
+        assert_eq!(numbers(&repeated_numbers(&found, &labels, &mine)), [("S-5", 2)]);
     }
 
     #[test]

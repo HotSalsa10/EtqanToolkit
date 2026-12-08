@@ -324,7 +324,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             found = Found { crowded: found.crowded, ..Found::default() };
         }
         Outcome::Measured(Box::new(Measured {
-            repeated: repeated_numbers(&found, &plan.labels),
+            repeated: repeated_numbers(&found, &plan.labels, &setup.tags),
             found,
             span_m,
             lines: plan.lines.len(),
