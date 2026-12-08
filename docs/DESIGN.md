@@ -364,7 +364,7 @@ M3 puts the app in an engineer's hands at the office. **Primary task:** take a d
 | Window | 960×600 | maximised on first run; restored size about 75% of the work area | — | [MS Win32: restored size not near-maximised; proposal] |
 | Left dock | 200 | 280 | 480 | [Zed panels 240–360; proposal] |
 | Right dock (M1) | 240 | 320 | 480 | [proposal] |
-| Bottom dock | tabs, header and 3 rows | 280 (M1), open on Rooms; hidden (M0) | 60% of window height | [proposal] |
+| Bottom dock | tabs, header and 3 rows | 224 (M1), open on Rooms; hidden (M0) | 60% of window height | [proposal] |
 | Canvas | 400×300 | all remaining space | — | [gpui-kit; proposal] |
 
 - Persist per user: window placement (monitor, size, position, maximised; checked against current monitors, else moved or reset), dock layout (gpui-kit Dock serialises), theme, canvas background, interface size, recent files. Per drawing: last view and layer visibility. Clamp restored splits to the window. A dock that was hidden comes back at the size it had on screen, or its saved size, never squeezed to its smallest (gpui-kit 0.13 does that to a dock first shown in a split, so each dock gets a fresh split as it appears). Wayland: size and maximised state only. "Reset layout" in View and the palette. [MS Win32; gpui-kit; Wayland; JetBrains] (test)
