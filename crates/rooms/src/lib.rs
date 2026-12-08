@@ -104,8 +104,9 @@ pub struct Found {
     pub open_tags: Vec<usize>,
     /// The lines added across openings, in drawing units, to show the user.
     pub closures: Vec<[[f64; 2]; 2]>,
-    /// Detection stopped: the lines are packed like hatching ([`find`]).
-    /// Only the engineer's outlines ([`Plan::zones`]) became rooms.
+    /// Detection stopped: the lines are packed like hatching, or like it in a
+    /// unit far too small ([`find`]). Only the engineer's outlines
+    /// ([`Plan::zones`]) became rooms.
     pub crowded: bool,
 }
 

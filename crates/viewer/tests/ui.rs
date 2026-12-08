@@ -2057,12 +2057,18 @@ fn checked_items(window: &Window) -> Vec<String> {
 }
 
 /// Hatching drawn as lines on a wall layer stops detection (ADR-0005): the
-/// Rooms tab says so, and lists no tag as unmeasured for want of a closed
-/// outline.
+/// Rooms tab says so, lists no tag as unmeasured for want of a closed
+/// outline, and F6 still leaves the plan. Once an outline closes a room, the
+/// tag left over says why it wasn't measured.
 #[gpui_kit::test]
 fn hatching_drawn_as_lines_stops_detection_and_says_so(cx: &mut TestAppContext) {
-    // A 10 × 10 m room with 12,100 one-millimetre strokes in one square metre.
-    let mut strokes = vec![(0, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]])];
+    use etk_rooms::boq::{Saved, Setup};
+    // Two 10 × 10 m rooms; the left one has 12,100 one-millimetre strokes in
+    // one square metre.
+    let mut strokes = vec![
+        (0, vec![[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0], [0.0, 0.0]]),
+        (0, vec![[10.0, 0.0], [10.0, 10.0]]),
+    ];
     for i in 0..110 {
         for j in 0..110 {
             let (x, y) = (1.0 + 0.009 * f64::from(i), 1.0 + 0.009 * f64::from(j));
@@ -2072,8 +2078,77 @@ fn hatching_drawn_as_lines_stops_detection_and_says_so(cx: &mut TestAppContext) 
     let white = [255, 255, 255];
     let mut drawing =
         Drawing::from_polylines(&[("A-WALL", white), ("A-WINDOW", white), ("A-AREA-IDEN", white)], &strokes)
-            .with_labels(&[(2, "G-1", [5.0, 5.0], 0.3)]);
+            .with_labels(&[(2, "G-1", [5.0, 5.0], 0.3), (2, "G-2", [15.0, 5.0], 0.3)]);
+    // In metres: packed like hatching in the right unit.
+    drawing.units = 6;
     drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("hatch.dwg");
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        // Focus events need an active window, as the app's is.
+        window.activate_window();
+        ws.update(cx, |ws, cx| ws.open_drawing(drawing, window, cx));
+        window.render_frame(cx);
+        // It opens on the hatched patch, taken for the main content: zoom out
+        // to both rooms.
+        window.dispatch_action(Box::new(etk_viewer::ZoomExtents), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the note", |window| label_of(window, "rooms-note").contains("hatching"));
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            label_of(window, "rooms-note"),
+            "Wall lines in view are packed like hatching, so no rooms could be found."
+        );
+        assert!(window.try_find("rooms-open-tags").is_none(), "its tags aren't listed as unmeasured");
+        // No table to focus: F6 goes to the panel's buttons.
+        ws.update(cx, |ws, cx| ws.focus_region(Region::Drawing, window, cx));
+        window.render_frame(cx);
+        window.press("f6", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(region(&ws, window, cx), Some(Region::BottomPanel));
+    })
+    .unwrap();
+
+    // The right-hand room outlined: it is measured, and G-1 is listed as
+    // not measured because of the hatching, not for an opening.
+    let mut setup = Setup::default();
+    setup.boundaries.push(vec![[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0], [10.0, 0.0]]);
+    let path = scratch("hatch").join("hatch room setup.json");
+    Saved { setup, drawing: Some("hatch.dwg".into()) }.write(&path).unwrap();
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open_room_setup_from(path, window, cx)))
+        .unwrap();
+    wait_for(cx, handle, "the outlined room", |window| label_of(window, "rooms-summary") == "1 room  100.00 m²");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("rooms-note").is_none(), "the table is back");
+        assert_eq!(
+            label_of(window, "rooms-open-tags"),
+            "1 tag not measured. Wall lines in view are packed like hatching: only rooms you outlined (Draw boundary) were measured"
+        );
+    })
+    .unwrap();
+}
+
+/// A unit far too small packs a whole floor's walls together as hatching
+/// does: the Rooms tab points to the drawing unit instead.
+#[gpui_kit::test]
+fn a_unit_far_too_small_is_not_called_hatching(cx: &mut TestAppContext) {
+    // 12,000 one-metre walls over 100 × 60 m, in a drawing whose unit says
+    // millimetres, with no room names to guess the unit from.
+    let strokes: Vec<_> = (0..12_000u32)
+        .map(|k| {
+            let (x, y) = (f64::from(k % 100), 0.5 * f64::from(k / 100));
+            (0, vec![[x, y], [x + 1.0, y]])
+        })
+        .collect();
+    let mut drawing = Drawing::from_polylines(&[("A-WALL", [255, 255, 255])], &strokes);
+    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("tiny.dwg");
     let (handle, ws) = open(cx);
     cx.update_window(handle, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_drawing(drawing, window, cx));
@@ -2082,13 +2157,12 @@ fn hatching_drawn_as_lines_stops_detection_and_says_so(cx: &mut TestAppContext) 
         window.press("ctrl-r", cx);
     })
     .unwrap();
-    wait_for(cx, handle, "the note", |window| label_of(window, "rooms-note").contains("hatching"));
+    wait_for(cx, handle, "the note", |window| label_of(window, "rooms-note").starts_with("With"));
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "rooms-note"),
-            "Wall lines in view are packed like hatching, so no rooms could be found."
+            "With 1 unit = 1 mm, the plan in view is less than 1 m across, so no rooms could be found."
         );
-        assert!(window.try_find("rooms-open-tags").is_none(), "its tag isn't listed as unmeasured");
     })
     .unwrap();
 }

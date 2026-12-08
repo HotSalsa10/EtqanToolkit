@@ -182,11 +182,29 @@ impl Measured {
         self.found.rooms.len() + self.found.open_tags.len()
     }
 
-    /// Detection stopped at wall lines packed like hatching (ADR-0005), and
-    /// the engineer outlined no room: nothing in view was measured, so its
-    /// tags aren't "not measured" for want of a closed outline.
-    pub fn stopped_by_hatching(&self) -> bool {
-        self.found.crowded && self.found.rooms.is_empty()
+    /// Detection stopped at wall lines packed together (ADR-0005), and no
+    /// outline the engineer drew closed a space: nothing in view was
+    /// measured, so its tags aren't "not measured" for want of a closed
+    /// outline. Outlined spaces, named or not, show as usual.
+    pub fn stopped_crowded(&self) -> bool {
+        self.found.crowded && self.found.rooms.is_empty() && self.found.untagged.is_empty()
+    }
+
+    /// The wall lines in view are less than 1 m across in the unit measured:
+    /// a unit far too small packs a whole floor's walls together, as
+    /// hatching does.
+    pub fn tiny_in_unit(&self) -> bool {
+        let span = |k: usize| {
+            let (lo, hi) =
+                self.walls.iter().flatten().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])));
+            hi - lo
+        };
+        !self.walls.is_empty() && span(0).max(span(1)) * self.unit_m < 1.0
+    }
+
+    /// The Rooms tab lists rows, not a note (render_rooms).
+    pub fn shows_rows(&self) -> bool {
+        self.rows() > 0 && !self.stopped_crowded()
     }
 
     pub fn row(&self, i: usize) -> Option<Row> {
@@ -1188,7 +1206,12 @@ impl ListDelegate for RoomList {
             Row::OpenTag(i) => {
                 let text = m.labels[m.found.open_tags[i]].text.trim().to_string();
                 let is_number = etk_rooms::is_room_number(&text);
-                let label = format!("{text}: not measured, no closed outline around its tag");
+                let why = if m.found.crowded {
+                    "wall lines in view are packed like hatching"
+                } else {
+                    "no closed outline around its tag"
+                };
+                let label = format!("{text}: not measured, {why}");
                 let (number, name) = if is_number { (text, String::new()) } else { (String::new(), text) };
                 (number.into(), crate::format::ltr(&name), "—".into(), "—".into(), label)
             }
@@ -1608,5 +1631,30 @@ mod tests {
         assert_eq!(parse_height("0"), None);
         assert_eq!(parse_height("100"), None);
         assert_eq!(parse_height("tall"), None);
+    }
+
+    #[test]
+    fn a_stop_at_hatching_gives_way_to_what_was_outlined() {
+        // A 10 m square of wall lines in metres, its tag unmeasured.
+        let measured = |found: Found, unit_m: f64| Measured {
+            found,
+            labels: vec![Label { text: "G-1".into(), at: [5.0, 5.0], height: 0.3 }],
+            lines: 4,
+            walls: vec![[[0.0, 0.0], [10.0, 0.0]], [[10.0, 0.0], [10.0, 10.0]], [[10.0, 10.0], [0.0, 10.0]]],
+            unit_m,
+            guessed: true,
+            names: NamesFrom::NotFound,
+        };
+        let stopped = Found { crowded: true, open_tags: vec![0], ..Found::default() };
+        let m = measured(stopped.clone(), 1.0);
+        assert!(m.stopped_crowded() && !m.tiny_in_unit() && !m.shows_rows());
+        // An outline without a name is a space to name: the stop note gives way.
+        let space = etk_rooms::Space { outline: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], area_m2: 1.0 };
+        let m = measured(Found { untagged: vec![space], ..stopped.clone() }, 1.0);
+        assert!(!m.stopped_crowded() && m.shows_rows());
+        // Ten units across, in millimetres: 1 cm.
+        let m = measured(stopped.clone(), 0.001);
+        assert!(m.stopped_crowded() && m.tiny_in_unit());
+        assert!(!measured(Found::default(), 0.001).stopped_crowded());
     }
 }

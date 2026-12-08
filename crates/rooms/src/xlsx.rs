@@ -97,10 +97,8 @@ fn workbook(found: &Found, labels: &[Label], source: &str, setup: Option<&Setup>
         0,
         format!("المساحة داخل الجدران حتى خطوطها، ولا تُخصم الأعمدة داخل الغرفة. المصدر: {source} (Etqan Toolkit)"),
     )?;
-    // Tags with no closed outline around them: said, never dropped.
-    let open: Vec<&str> = found.open_tags.iter().filter_map(|&i| labels.get(i)).map(|l| l.text.trim()).collect();
-    if !open.is_empty() {
-        sheet.write_string(last + 3, 0, format!("لم تُقَس هذه الغرف لأن حدودها غير مغلقة: {}", open.join("، ")))?;
+    if let Some(note) = open_note(found, labels) {
+        sheet.write_string(last + 3, 0, note)?;
     }
     sheet.set_column_width(0, 12)?;
     sheet.set_column_width(1, 34)?;
@@ -215,6 +213,20 @@ fn boq_sheets(book: &mut Workbook, found: &Found, take: &TakeOff, source: &str, 
     Ok(())
 }
 
+/// The rooms sheet's note on tags that weren't measured: said, never
+/// dropped, with why.
+fn open_note(found: &Found, labels: &[Label]) -> Option<String> {
+    let open: Vec<&str> = found.open_tags.iter().filter_map(|&i| labels.get(i)).map(|l| l.text.trim()).collect();
+    // Detection stopped at lines packed like hatching: only the engineer's
+    // outlines were measured, and an outline isn't missing around these.
+    let why = if found.crowded {
+        "خطوط الجدران متراصة كالتهشير"
+    } else {
+        "حدودها غير مغلقة"
+    };
+    (!open.is_empty()).then(|| format!("لم تُقَس هذه الغرف لأن {why}: {}", open.join("، ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +252,11 @@ mod tests {
         let bytes = to_bytes(&found, &labels, "D01").unwrap();
         // An xlsx is a zip file.
         assert_eq!(&bytes[..2], b"PK");
+        assert_eq!(open_note(&found, &labels).unwrap(), "لم تُقَس هذه الغرف لأن حدودها غير مغلقة: مستودع");
+        // Where detection stopped at hatching, the outline isn't to blame.
+        let crowded = Found { crowded: true, ..found };
+        assert_eq!(open_note(&crowded, &labels).unwrap(), "لم تُقَس هذه الغرف لأن خطوط الجدران متراصة كالتهشير: مستودع");
+        assert_eq!(open_note(&Found::default(), &labels), None);
     }
 
     #[test]

@@ -297,7 +297,7 @@ impl Workspace {
                 });
             }
             (Region::BottomPanel, Some(open))
-                if self.bottom_tab == ROOMS_TAB && open.rooms.read(cx).measured().is_some_and(|m| m.rows() > 0) =>
+                if self.bottom_tab == ROOMS_TAB && open.rooms.read(cx).measured().is_some_and(|m| m.shows_rows()) =>
             {
                 return open.room_list.update(cx, |l, cx| {
                     if l.selected_index().is_none() {
@@ -2021,21 +2021,24 @@ impl Workspace {
                 div().id("rooms-summary").test_support().aria_label(text.clone()).font_features(tnum()).child(text),
             );
         }
-        if let Some(m) = measured.filter(|m| !m.found.open_tags.is_empty() && !m.stopped_by_hatching()) {
+        if let Some(m) = measured.filter(|m| !m.found.open_tags.is_empty() && !m.stopped_crowded()) {
             let k = m.found.open_tags.len();
+            let text = format!("{} not measured", plural(k, "tag", "tags"));
+            let why = if m.found.crowded {
+                // Detection stopped; the rooms shown are the engineer's outlines.
+                "Wall lines in view are packed like hatching: only rooms you outlined (Draw boundary) were measured"
+            } else {
+                "No closed outline around these tags: an opening wider than 6 m, or a tag on a wall"
+            };
             summary = summary.child(
                 h_flex()
                     .id("rooms-open-tags")
                     .test_support()
+                    .aria_label(SharedString::from(format!("{text}. {why}")))
                     .gap_1()
                     .child(Icon::new(Lucide::TriangleAlert).small().text_color(warning))
-                    .child(format!("{} not measured", plural(k, "tag", "tags")))
-                    .tooltip(|window, cx| {
-                        Tooltip::new(
-                            "No closed outline around these tags: an opening wider than 6 m, or a tag on a wall",
-                        )
-                        .build(window, cx)
-                    }),
+                    .child(text)
+                    .tooltip(move |window, cx| Tooltip::new(why).build(window, cx)),
             );
         }
         // The unit the shown rooms were measured in; before any, the one chosen.
@@ -2244,7 +2247,14 @@ impl Workspace {
             (Some(Outcome::Failed(why)), _) => {
                 note(format!("Room detection stopped: {why}."), "Zoom in to one floor plan and detect again.")
             }
-            (Some(Outcome::Measured(m)), _) if m.stopped_by_hatching() => note(
+            (Some(Outcome::Measured(m)), _) if m.stopped_crowded() && m.tiny_in_unit() => note(
+                format!(
+                    "With {}, the plan in view is less than 1 m across, so no rooms could be found.",
+                    unit_label(m.unit_m)
+                ),
+                "Choose the drawing unit (Rooms > Drawing unit), then detect again.",
+            ),
+            (Some(Outcome::Measured(m)), _) if m.stopped_crowded() => note(
                 "Wall lines in view are packed like hatching, so no rooms could be found.".into(),
                 "Zoom in to a part without it, or outline the rooms (Draw boundary).",
             ),
