@@ -240,8 +240,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
             println!("{:>12.2} {:<3} {}", l.quantity, l.unit, l.item);
         }
         if !take.untyped.is_empty() {
-            let list: Vec<&str> = take.untyped.iter().map(|&i| found.rooms[i].number.as_str()).collect();
-            println!("rooms without a type: {}", list.join(", "));
+            println!("rooms without a type: {}", take.untyped_rooms(&found).join(", "));
         }
     }
     if let Some(out) = xlsx {

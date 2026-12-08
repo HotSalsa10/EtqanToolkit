@@ -293,6 +293,30 @@ pub struct TakeOff {
     pub untyped: Vec<usize>,
 }
 
+impl TakeOff {
+    /// The rooms without a type as the engineer gives them one: by number,
+    /// or by name for rooms without one, each name once ("Bath" for every
+    /// untyped Bath). A room with neither shows its area.
+    pub fn untyped_rooms(&self, found: &Found) -> Vec<String> {
+        let mut keys: Vec<Option<RoomKey>> = Vec::new();
+        let mut out = Vec::new();
+        for &i in &self.untyped {
+            let room = &found.rooms[i];
+            let key = RoomKey::of(room);
+            if key.is_some() && keys.contains(&key) {
+                continue;
+            }
+            out.push(match &key {
+                Some(RoomKey::Number(n)) => n.clone(),
+                Some(RoomKey::Name(_)) => room.name.split_whitespace().collect::<Vec<_>>().join(" "),
+                None => format!("{:.2} m²", room.area_m2),
+            });
+            keys.push(key);
+        }
+        out
+    }
+}
+
 /// One BOQ item.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -466,6 +490,25 @@ mod tests {
         assert_eq!(t.untyped.len(), 1);
         assert_eq!(found.rooms[t.untyped[0]].number, "G-2");
         assert!(t.lines.iter().all(|l| l.parts.iter().all(|p| found.rooms[p.room].number == "G-1")));
+        assert_eq!(t.untyped_rooms(&found), ["G-2"]);
+    }
+
+    #[test]
+    fn rooms_without_a_type_are_listed_by_number_or_name() {
+        let room = |number: &str, name: &str| Room {
+            number: number.into(),
+            name: name.into(),
+            area_m2: 4.0,
+            ..Room::default()
+        };
+        let found = Found {
+            rooms: vec![room("G-1", "Bath"), room("", "Bath"), room("", "bath "), room("", "Store"), room(" ", "")],
+            ..Found::default()
+        };
+        let t = take_off(&found, &Setup::default());
+        assert_eq!(t.untyped.len(), 5);
+        // Each name once: one type given to "Bath" reaches them all.
+        assert_eq!(t.untyped_rooms(&found), ["G-1", "Bath", "Store", "4.00 m²"]);
     }
 
     #[test]

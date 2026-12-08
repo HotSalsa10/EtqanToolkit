@@ -204,7 +204,7 @@ fn boq_sheets(book: &mut Workbook, found: &Found, take: &TakeOff, source: &str, 
     )?;
     if !take.untyped.is_empty() {
         note += 1;
-        let rooms: Vec<&str> = take.untyped.iter().map(|&i| found.rooms[i].number.as_str()).collect();
+        let rooms = take.untyped_rooms(found);
         sheet.write_string(note, 0, format!("لم يُحدَّد نوع هذه الغرف فلم تدخل في أي بند: {}", rooms.join("، ")))?;
     }
     sheet.set_column_width(0, 40)?;
