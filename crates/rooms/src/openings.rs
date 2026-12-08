@@ -6,10 +6,12 @@
 //! wider than the widest opening, the parallel face has a gap in the same
 //! place, each end meets a line that turns off it (the jamb, or a wall), and
 //! nothing crosses the gap, the gap is an opening: a line is added across it.
-//! Not when the lines at its two ends run off opposite ways, each further
-//! than the thickest wall: those are two walls, and the gap lies across the
-//! room between them (a window in one and a door in the other whose edges
-//! happen to line up).
+//! Not when the pieces beside it are no longer than the thickest wall and the
+//! lines at its two ends run off opposite ways, each further than that: the
+//! pieces are the edges of a jamb or a column in each of two walls, and the
+//! gap lies across the room between them (a window in one and a door in the
+//! other whose edges happen to line up). A wall's face runs on past its
+//! openings, so a longer piece means the gap is in that wall.
 //!
 //! Breaks of a few centimetres in a straight line (drafting gaps, glazing
 //! broken at its mullions) are joined whatever is around them.
@@ -79,8 +81,9 @@ fn close_parallel(
         .collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    // The gaps in each straight line: (offset, from, to).
-    let mut gaps: Vec<(f64, f64, f64)> = Vec::new();
+    // The gaps in each straight line: (offset, from, to, the longer of the
+    // two pieces of the line beside it).
+    let mut gaps: Vec<(f64, f64, f64, f64)> = Vec::new();
     let mut i = 0;
     while i < spans.len() {
         let mut j = i + 1;
@@ -90,25 +93,31 @@ fn close_parallel(
         let offset = spans[i..j].iter().map(|s| s.0).sum::<f64>() / (j - i) as f64;
         let mut line: Vec<(f64, f64)> = spans[i..j].iter().map(|s| (s.1, s.2)).collect();
         line.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut reach = line[0].1;
-        for &(s, e) in &line[1..] {
-            if s - reach > tol && s - reach <= max {
-                gaps.push((offset, reach, s));
+        // Spans that meet or overlap are one piece.
+        let mut pieces: Vec<(f64, f64)> = Vec::new();
+        for (s, e) in line {
+            match pieces.last_mut() {
+                Some(piece) if s - piece.1 <= tol => piece.1 = piece.1.max(e),
+                _ => pieces.push((s, e)),
             }
-            reach = reach.max(e);
+        }
+        for w in pieces.windows(2) {
+            if w[1].0 - w[0].1 <= max {
+                gaps.push((offset, w[0].1, w[1].0, (w[0].1 - w[0].0).max(w[1].1 - w[1].0)));
+            }
         }
         i = j;
     }
 
     // Gaps sorted by offset, so a wall's other face is a short search away.
-    for (k, &(offset, from, to)) in gaps.iter().enumerate() {
+    for (k, &(offset, from, to, piece)) in gaps.iter().enumerate() {
         let width = to - from;
         let at = |t: f64| [n[0] * offset + d[0] * t, n[1] * offset + d[1] * t];
         if width <= join {
             out.push([at(from), at(to)]);
             continue;
         }
-        let paired = gaps.iter().enumerate().any(|(m, &(o, f, t))| {
+        let paired = gaps.iter().enumerate().any(|(m, &(o, f, t, _))| {
             let apart = (o - offset).abs();
             let overlap = to.min(t) - from.max(f);
             m != k
@@ -120,7 +129,7 @@ fn close_parallel(
                     lines,
                     [at(from), at(to)],
                     [n[0] * (o - offset).signum(), n[1] * (o - offset).signum()],
-                    [apart, wall, tol],
+                    [piece, apart, wall, tol],
                 )
         });
         if !paired {
@@ -134,19 +143,24 @@ fn close_parallel(
 }
 
 /// Whether the gap from `ends[0]` to `ends[1]` lies across a room between two
-/// walls rather than in one wall: at one end a line runs back, away from the
-/// face it pairs with (`toward` it, `apart` away), and at the other end a line
-/// runs on past that face, each further than the thickest wall. A jamb or a
-/// pier is no longer than a wall is thick, so those lines are walls: the
-/// room's two sides, where a window in one and a door in the other end level
-/// (D01's bedrooms, D07).
+/// walls rather than in one wall. The pieces of line beside it are no longer
+/// than the thickest wall (`piece` is the longer one): a jamb's edge or a
+/// column's, where a wall's face would run on past its opening. And at one end
+/// a line runs back, away from the face it pairs with (`toward` it, `apart`
+/// away), and at the other end a line runs on past that face, each further
+/// than the thickest wall. A jamb or a pier is no longer than a wall is thick,
+/// so those lines are walls: the room's two sides, where a window in one and
+/// a door in the other end level (D01's bedrooms, D07).
 fn across_a_room(
     grid: &Grid,
     lines: &[[[f64; 2]; 2]],
     ends: [[f64; 2]; 2],
     toward: [f64; 2],
-    [apart, wall, tol]: [f64; 3],
+    [piece, apart, wall, tol]: [f64; 4],
 ) -> bool {
+    if piece > wall {
+        return false;
+    }
     let [(back0, on0), (back1, on1)] = ends.map(|e| grid.reach(lines, e, toward, tol));
     (back0 > wall && on1 - apart > wall) || (back1 > wall && on0 - apart > wall)
 }
@@ -394,6 +408,33 @@ mod tests {
         ]);
         let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
         assert!(out.iter().any(|&l| near(l, [[0.0, 0.0], [3.8, 0.0]])), "{out:?}");
+    }
+
+    #[test]
+    fn an_opening_between_offset_rooms_is_closed() {
+        // A 0.2 wall with a 3 m opening from x = 1.5 to 4.5. The room below
+        // has its left wall flush with the opening, the room above its right
+        // wall, and each wall's inner face runs on across the wall as the
+        // jamb: lines run off opposite ways at the two ends, as across a
+        // room, but the wall's faces run on past the opening. Only 0.8 m of
+        // wall on its left is the same: one face running on is enough.
+        for left in [0.2, 0.7] {
+            let lines = vec![
+                [[left, 0.0], [1.5, 0.0]],
+                [[4.5, 0.0], [9.5, 0.0]],
+                [[left, 0.2], [1.5, 0.2]],
+                [[4.5, 0.2], [9.5, 0.2]],
+                // The left wall below.
+                [[1.3, -4.0], [1.3, 0.0]],
+                [[1.5, -4.0], [1.5, 0.2]],
+                // The right wall above.
+                [[4.5, 0.0], [4.5, 3.2]],
+                [[4.7, 0.2], [4.7, 3.2]],
+            ];
+            let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+            assert!(out.iter().any(|&l| near(l, [[1.5, 0.0], [4.5, 0.0]])), "{left}: {out:?}");
+            assert!(out.iter().any(|&l| near(l, [[1.5, 0.2], [4.5, 0.2]])), "{left}: {out:?}");
+        }
     }
 
     fn near_tol(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
