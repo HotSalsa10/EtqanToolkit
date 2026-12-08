@@ -28,6 +28,9 @@ actions!(
         ZoomToContent,
         /// Fit everything, stray objects included.
         ZoomExtents,
+        /// Show the view the drawing opened at: the file's own view, or its
+        /// main content if it has none.
+        BackToOpeningView,
         PreviousView,
         NextView,
         PanLeft,
@@ -48,6 +51,8 @@ actions!(
         IsolateLayer,
         /// Put layers back as they were before Isolate.
         UnisolateLayers,
+        /// Turn every layer on or off as the drawing file has it.
+        ResetLayers,
         /// Turn the selected layer on or off.
         ToggleSelectedLayer,
         /// Search every command by name.

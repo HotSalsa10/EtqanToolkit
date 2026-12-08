@@ -242,6 +242,100 @@ fn drawings_reopen_where_they_were_left(cx: &mut TestAppContext) {
     cx.update(|cx| assert_eq!(persist::state(cx).unwrap().session, Some(plan_path())));
 }
 
+/// `plan` as a file saved zoomed in on one corner, with Furniture frozen,
+/// as D01 opens on a detail with a layer frozen.
+fn saved_plan() -> Drawing {
+    let mut drawing = plan();
+    drawing.saved_view = Some(Rect::new([0.0, 0.0], [200.0, 200.0]));
+    drawing.layers[1].frozen = true;
+    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("saved plan.dwg");
+    drawing
+}
+
+#[gpui_kit::test]
+fn layers_and_view_changed_last_time_have_a_way_back(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    let view = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).view_rect(cx)).unwrap();
+    let on = |cx: &mut TestAppContext, layer: usize| cx.update(|cx| ws.read(cx).is_layer_on(layer, cx)).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(saved_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let first = view(cx);
+    assert!(!on(cx, 1), "frozen in the file, so off");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(zoom(window), "100%");
+        assert!(window.try_find("layers-changed").is_none() && window.try_find("status-layers-changed").is_none());
+        // Exploring: Walls off, Furniture on, the main content in view.
+        window.click(("layer-on", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(label_of(window, "layers-changed"), "Layers changed: 1 off");
+        window.click(("layer-on", 1usize), cx);
+        window.press("ctrl-0", cx);
+        window.render_frame(cx);
+        assert_eq!(label_of(window, "layers-changed"), "Layers changed: 1 off, 1 on");
+        window.press("ctrl-w", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Next time, it opens as it was left, and says so.
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(saved_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_ne!(zoom(window), "100%");
+        assert_eq!(label_of(window, "layers-changed"), "Layers changed: 1 off, 1 on");
+        assert_eq!(label_of(window, "status-layers-changed"), "Layers changed: 1 off, 1 on");
+        // One click for the layers.
+        window.click("status-reset-layers", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("layers-changed").is_none() && window.try_find("status-layers-changed").is_none());
+        // The zoom menu for the view.
+        window.click("status-zoom", cx);
+    })
+    .unwrap();
+    assert!(on(cx, 0) && !on(cx, 1), "as in the file");
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| click_label(window, "Back to opening view", cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(view(cx), first, "the screen it first opened on");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(zoom(window), "100%");
+        // Both can be taken back.
+        window.press("ctrl-z", cx);
+        window.press("alt-left", cx);
+        window.render_frame(cx);
+        assert_ne!(zoom(window), "100%");
+    })
+    .unwrap();
+    assert!(!on(cx, 0) && on(cx, 1), "Ctrl+Z turns them back");
+}
+
+#[gpui_kit::test]
+fn reset_layers_runs_from_the_menus_and_ends_isolate(cx: &mut TestAppContext) {
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| window.click(("layer", 0usize), cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::IsolateLayer), cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("unisolate").is_some());
+        assert_eq!(label_of(window, "status-layers-changed"), "Layers changed: 1 off");
+        window.dispatch_action(Box::new(etk_viewer::ResetLayers), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("unisolate").is_none(), "Isolate ends with it");
+        assert!(window.try_find("status-layers-changed").is_none());
+        assert_eq!((ws.read(cx).is_layer_on(0, cx), ws.read(cx).is_layer_on(1, cx)), (Some(true), Some(true)));
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn missing_recent_drawings_say_so_and_can_be_removed(cx: &mut TestAppContext) {
     let (handle, _) = open(cx);
@@ -381,13 +475,15 @@ fn right_click_menus_offer_what_applies_where_you_click(cx: &mut TestAppContext)
             [
                 "Zoom to main content",
                 "Zoom extents",
+                "Back to opening view",
                 "Previous view (off)",
                 "Next view (off)",
                 "Undo (off)",
                 "Redo (off)",
                 "Unisolate layers (off)",
+                "Reset layers (off)",
             ],
-            "nothing to go back to, undo or unisolate yet"
+            "nothing to go back to, undo, unisolate or reset yet"
         );
         window.press("down", cx);
         window.press("down", cx);
@@ -408,7 +504,14 @@ fn right_click_menus_offer_what_applies_where_you_click(cx: &mut TestAppContext)
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             menu_items(window),
-            ["Turn layer off", "Isolate layer", "Unisolate layers (off)", "Undo (off)", "Redo (off)"]
+            [
+                "Turn layer off",
+                "Isolate layer",
+                "Unisolate layers (off)",
+                "Reset layers (off)",
+                "Undo (off)",
+                "Redo (off)"
+            ]
         );
         window.press("down", cx);
         window.press("down", cx);
@@ -638,7 +741,15 @@ fn the_status_bar_zoom_opens_the_zoom_commands(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             menu_items(window),
-            ["Zoom in", "Zoom out", "Zoom to main content", "Zoom extents", "Previous view (off)", "Next view (off)",]
+            [
+                "Zoom in",
+                "Zoom out",
+                "Zoom to main content",
+                "Zoom extents",
+                "Back to opening view",
+                "Previous view (off)",
+                "Next view (off)",
+            ]
         );
         window.press("down", cx);
         window.press("enter", cx);

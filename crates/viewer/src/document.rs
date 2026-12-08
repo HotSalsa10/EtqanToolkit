@@ -191,6 +191,24 @@ impl DrawingDoc {
             .collect()
     }
 
+    /// How many layers are off, and how many on, that the file has the
+    /// other way.
+    pub fn changed_layers(&self) -> (usize, usize) {
+        let layers = self.drawing.layers.iter().zip(self.visible.iter());
+        layers
+            .filter(|(l, on)| l.visible_in_file() != **on)
+            .fold((0, 0), |(off, on), (_, &now)| if now { (off, on + 1) } else { (off + 1, on) })
+    }
+
+    /// Turn every layer on or off as the file has it, as one undo step.
+    /// Isolate ends with it.
+    pub fn reset_layers(&mut self, cx: &mut Context<Self>) {
+        let next = self.drawing.layers.iter().map(|l| l.visible_in_file()).collect();
+        self.apply(next, cx);
+        self.before_isolate = None;
+        cx.notify();
+    }
+
     /// The step Undo would take back, to order it among other undoable changes.
     pub fn undo_step(&self) -> Option<u64> {
         self.undo.last().map(|(step, _)| *step)
