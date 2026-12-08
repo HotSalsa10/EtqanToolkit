@@ -204,9 +204,15 @@ impl Grid {
         ids.into_iter()
     }
 
+    /// The lines in the cells within `tol` of `p`: a line that close may be
+    /// in the next cell, when `p` is on a cell's edge.
+    fn around(&self, p: [f64; 2], tol: f64) -> impl Iterator<Item = usize> + '_ {
+        self.near([p[0] - tol, p[1] - tol], [p[0] + tol, p[1] + tol])
+    }
+
     /// A line not parallel to `d` passes within `tol` of `p`: a jamb or a wall.
     fn turns_off(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], d: [f64; 2], tol: f64) -> bool {
-        self.near(p, p).any(|i| {
+        self.around(p, tol).any(|i| {
             let [a, b] = lines[i];
             let len = super::dist(a, b);
             len > tol && ((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0]).abs() / len > 0.5 && seg_dist(p, a, b) <= tol
@@ -217,7 +223,7 @@ impl Grid {
     /// (against `n`) and on from it (along `n`).
     fn reach(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], n: [f64; 2], tol: f64) -> (f64, f64) {
         let (mut back, mut on) = (0.0f64, 0.0f64);
-        for i in self.near(p, p) {
+        for i in self.around(p, tol) {
             let [a, b] = lines[i];
             let len = super::dist(a, b);
             let along = ((b[0] - a[0]) * n[0] + (b[1] - a[1]) * n[1]).abs() / len.max(f64::MIN_POSITIVE);
@@ -435,6 +441,35 @@ mod tests {
             assert!(out.iter().any(|&l| near(l, [[1.5, 0.0], [4.5, 0.0]])), "{left}: {out:?}");
             assert!(out.iter().any(|&l| near(l, [[1.5, 0.2], [4.5, 0.2]])), "{left}: {out:?}");
         }
+    }
+
+    #[test]
+    fn a_door_on_a_grid_cell_edge_is_closed() {
+        // Lines are looked up by 6 m cell (`max`). A wall on x = 0, where
+        // rounding puts a gap's end just left of the cell edge, and a jamb
+        // drawn 1 mm short of x = 6, in the cell before the gap's end.
+        let on_axis = vec![
+            [[0.0, 0.0], [0.0, 2.0]],
+            [[0.0, 2.9], [0.0, 6.0]],
+            [[0.2, 0.0], [0.2, 2.0]],
+            [[0.2, 2.9], [0.2, 6.0]],
+            [[0.0, 2.0], [0.2, 2.0]],
+            [[0.0, 2.9], [0.2, 2.9]],
+        ];
+        let out = close(&on_axis, 0.002, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[0.0, 2.0], [0.0, 2.9]])), "{out:?}");
+        assert!(out.iter().any(|&l| near(l, [[0.2, 2.0], [0.2, 2.9]])), "{out:?}");
+        let short = vec![
+            [[0.0, 0.0], [6.0, 0.0]],
+            [[6.9, 0.0], [12.0, 0.0]],
+            [[0.0, 0.2], [6.0, 0.2]],
+            [[6.9, 0.2], [12.0, 0.2]],
+            [[5.999, 0.0], [5.999, 0.2]],
+            [[6.9, 0.0], [6.9, 0.2]],
+        ];
+        let out = close(&short, 0.002, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[6.0, 0.0], [6.9, 0.0]])), "{out:?}");
+        assert!(out.iter().any(|&l| near(l, [[6.0, 0.2], [6.9, 0.2]])), "{out:?}");
     }
 
     fn near_tol(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
