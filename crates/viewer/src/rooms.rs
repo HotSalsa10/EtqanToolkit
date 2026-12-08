@@ -182,6 +182,13 @@ impl Measured {
         self.found.rooms.len() + self.found.open_tags.len()
     }
 
+    /// Detection stopped at wall lines packed like hatching (ADR-0005), and
+    /// the engineer outlined no room: nothing in view was measured, so its
+    /// tags aren't "not measured" for want of a closed outline.
+    pub fn stopped_by_hatching(&self) -> bool {
+        self.found.crowded && self.found.rooms.is_empty()
+    }
+
     pub fn row(&self, i: usize) -> Option<Row> {
         let rooms = self.found.rooms.len();
         if i < rooms {

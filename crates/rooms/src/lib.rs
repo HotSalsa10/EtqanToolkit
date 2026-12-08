@@ -104,6 +104,9 @@ pub struct Found {
     pub open_tags: Vec<usize>,
     /// The lines added across openings, in drawing units, to show the user.
     pub closures: Vec<[[f64; 2]; 2]>,
+    /// Detection stopped: the lines are packed like hatching ([`find`]).
+    /// Only the engineer's outlines ([`Plan::zones`]) became rooms.
+    pub crowded: bool,
 }
 
 impl Found {
@@ -162,7 +165,7 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         return Found { open_tags: (0..plan.labels.len()).collect(), ..Found::default() };
     }
     if crowded(&plan.lines, s.unit_m) {
-        return Found { open_tags: (0..plan.labels.len()).collect(), ..Found::default() };
+        return Found { open_tags: (0..plan.labels.len()).collect(), crowded: true, ..Found::default() };
     }
     let width = s.gap_m / s.unit_m;
     let closures =
@@ -273,7 +276,7 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     }
     rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
-    Found { rooms, untagged, open_tags, closures }
+    Found { rooms, untagged, open_tags, closures, crowded: false }
 }
 
 /// The rooms of `base` divided by the engineer's lines, with the spaces only
@@ -359,7 +362,7 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     let edges: Vec<[[f64; 2]; 2]> =
         zones.iter().flat_map(|z| (0..z.len()).map(move |i| [z[i], z[(i + 1) % z.len()]])).collect();
     let m2 = s.unit_m * s.unit_m;
-    let mut found = Found { closures: base.closures, ..Found::default() };
+    let mut found = Found { closures: base.closures, crowded: base.crowded, ..Found::default() };
     for (sh, outlined) in shapes.into_iter().zip(outlined) {
         let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
         let tags: Vec<usize> = (0..plan.labels.len()).filter(|&i| within(&sh, local(&plan.labels[i].at))).collect();
@@ -876,10 +879,16 @@ mod tests {
                 lines.push([[x, y], [x + 0.001, y]]);
             }
         }
-        let hatched = Plan { lines, ..room };
+        let hatched = Plan { lines, ..room.clone() };
         let found = find(&hatched, &Settings::new(1.0));
         assert!(found.rooms.is_empty());
         assert_eq!(found.open_tags, vec![0]);
+        // It says why, so the viewer doesn't blame an opening.
+        assert!(found.crowded && !find(&room, &Settings::new(1.0)).crowded);
+        // An outline the engineer draws is still a room.
+        let outlined = Plan { zones: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]], ..hatched };
+        let found = find(&outlined, &Settings::new(1.0));
+        assert_eq!((found.rooms.len(), found.crowded), (1, true));
     }
 
     #[test]

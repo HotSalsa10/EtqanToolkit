@@ -253,6 +253,7 @@ The first M1 step (ADR-0005) measures rooms, links them to the plan and exports 
   - too much: "Too much in view to detect rooms: 160,000 wall lines." / "Zoom in to one floor plan and detect again.";
   - no walls: "No wall lines in view." / "Rooms are found from walls on layers named like WALL, COLS or GLAZ.";
   - no closed rooms: "No closed rooms in view." / "Rooms need walls that close them and a room name inside." (§5.2e);
+  - lines packed like hatching, where detection stops (ADR-0005): "Wall lines in view are packed like hatching, so no rooms could be found." / "Zoom in to a part without it, or outline the rooms (Draw boundary).", with no tags listed as not measured;
   - spaces without tags: "3 closed spaces without room names in view." / "Choose the layer with the room names (Names), or add room tags." (§5.2e);
   - failure: "Room detection stopped: <why>." / "Zoom in to one floor plan and detect again."
 - **Export.** The save dialog opens beside the drawing with "<drawing> rooms.xlsx"; the dialog asks before replacing a file (§6.5). The workbook is written off the UI thread. Done: notification "Exported to <name>" with Show in folder. Failed: "Couldn't save <name>: <cause>. If it is open in Excel, close it and export again." The sheet is Arabic, right to left: number, name, area, perimeter, a SUM total, a note on how areas are measured with the source drawing, the unmeasured tags, and a second sheet for closed spaces without a name. [§6.5; §9; ADR-0005]

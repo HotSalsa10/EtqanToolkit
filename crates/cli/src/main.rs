@@ -225,6 +225,9 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
             r.area_m2, r.perimeter_m, r.wall_m, r.number, r.name, kind
         );
     }
+    if found.crowded {
+        println!("stopped: wall lines packed like hatching; only outlines from --setup are rooms");
+    }
     if !found.untagged.is_empty() {
         let list: Vec<String> = found.untagged.iter().map(|s| format!("{:.2}", s.area_m2)).collect();
         println!("untagged spaces (m²): {}", list.join(", "));

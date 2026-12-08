@@ -2056,6 +2056,43 @@ fn checked_items(window: &Window) -> Vec<String> {
         .collect()
 }
 
+/// Hatching drawn as lines on a wall layer stops detection (ADR-0005): the
+/// Rooms tab says so, and lists no tag as unmeasured for want of a closed
+/// outline.
+#[gpui_kit::test]
+fn hatching_drawn_as_lines_stops_detection_and_says_so(cx: &mut TestAppContext) {
+    // A 10 × 10 m room with 12,100 one-millimetre strokes in one square metre.
+    let mut strokes = vec![(0, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]])];
+    for i in 0..110 {
+        for j in 0..110 {
+            let (x, y) = (1.0 + 0.009 * f64::from(i), 1.0 + 0.009 * f64::from(j));
+            strokes.push((1, vec![[x, y], [x + 0.001, y]]));
+        }
+    }
+    let white = [255, 255, 255];
+    let mut drawing =
+        Drawing::from_polylines(&[("A-WALL", white), ("A-WINDOW", white), ("A-AREA-IDEN", white)], &strokes)
+            .with_labels(&[(2, "G-1", [5.0, 5.0], 0.3)]);
+    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("hatch.dwg");
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(drawing, window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the note", |window| label_of(window, "rooms-note").contains("hatching"));
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "rooms-note"),
+            "Wall lines in view are packed like hatching, so no rooms could be found."
+        );
+        assert!(window.try_find("rooms-open-tags").is_none(), "its tag isn't listed as unmeasured");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn room_names_come_from_the_layer_found_or_chosen(cx: &mut TestAppContext) {
     let (handle, ws) = open(cx);

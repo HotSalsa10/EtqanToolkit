@@ -2007,7 +2007,7 @@ impl Workspace {
                 div().id("rooms-summary").test_support().aria_label(text.clone()).font_features(tnum()).child(text),
             );
         }
-        if let Some(m) = measured.filter(|m| !m.found.open_tags.is_empty()) {
+        if let Some(m) = measured.filter(|m| !m.found.open_tags.is_empty() && !m.stopped_by_hatching()) {
             let k = m.found.open_tags.len();
             summary = summary.child(
                 h_flex()
@@ -2230,6 +2230,10 @@ impl Workspace {
             (Some(Outcome::Failed(why)), _) => {
                 note(format!("Room detection stopped: {why}."), "Zoom in to one floor plan and detect again.")
             }
+            (Some(Outcome::Measured(m)), _) if m.stopped_by_hatching() => note(
+                "Wall lines in view are packed like hatching, so no rooms could be found.".into(),
+                "Zoom in to a part without it, or outline the rooms (Draw boundary).",
+            ),
             (Some(Outcome::Measured(m)), _) if m.rows() == 0 => {
                 if m.lines == 0 {
                     note(
