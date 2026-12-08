@@ -6,6 +6,10 @@
 //! wider than the widest opening, the parallel face has a gap in the same
 //! place, each end meets a line that turns off it (the jamb, or a wall), and
 //! nothing crosses the gap, the gap is an opening: a line is added across it.
+//! Not when the lines at its two ends run off opposite ways, each further
+//! than the thickest wall: those are two walls, and the gap lies across the
+//! room between them (a window in one and a door in the other whose edges
+//! happen to line up).
 //!
 //! Breaks of a few centimetres in a straight line (drafting gaps, glazing
 //! broken at its mullions) are joined whatever is around them.
@@ -107,7 +111,17 @@ fn close_parallel(
         let paired = gaps.iter().enumerate().any(|(m, &(o, f, t))| {
             let apart = (o - offset).abs();
             let overlap = to.min(t) - from.max(f);
-            m != k && apart > 2.0 * tol && apart <= wall && overlap >= 0.5 * width.min(t - f)
+            m != k
+                && apart > 2.0 * tol
+                && apart <= wall
+                && overlap >= 0.5 * width.min(t - f)
+                && !across_a_room(
+                    grid,
+                    lines,
+                    [at(from), at(to)],
+                    [n[0] * (o - offset).signum(), n[1] * (o - offset).signum()],
+                    [apart, wall, tol],
+                )
         });
         if !paired {
             continue;
@@ -117,6 +131,24 @@ fn close_parallel(
             out.push([p, q]);
         }
     }
+}
+
+/// Whether the gap from `ends[0]` to `ends[1]` lies across a room between two
+/// walls rather than in one wall: at one end a line runs back, away from the
+/// face it pairs with (`toward` it, `apart` away), and at the other end a line
+/// runs on past that face, each further than the thickest wall. A jamb or a
+/// pier is no longer than a wall is thick, so those lines are walls: the
+/// room's two sides, where a window in one and a door in the other end level
+/// (D01's bedrooms, D07).
+fn across_a_room(
+    grid: &Grid,
+    lines: &[[[f64; 2]; 2]],
+    ends: [[f64; 2]; 2],
+    toward: [f64; 2],
+    [apart, wall, tol]: [f64; 3],
+) -> bool {
+    let [(back0, on0), (back1, on1)] = ends.map(|e| grid.reach(lines, e, toward, tol));
+    (back0 > wall && on1 - apart > wall) || (back1 > wall && on0 - apart > wall)
 }
 
 /// Lines by grid cell, to find the ones near a point quickly.
@@ -165,6 +197,26 @@ impl Grid {
             let len = super::dist(a, b);
             len > tol && ((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0]).abs() / len > 0.5 && seg_dist(p, a, b) <= tol
         })
+    }
+
+    /// How far the lines through `p` across the gap's line run back from it
+    /// (against `n`) and on from it (along `n`).
+    fn reach(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], n: [f64; 2], tol: f64) -> (f64, f64) {
+        let (mut back, mut on) = (0.0f64, 0.0f64);
+        for i in self.near(p, p) {
+            let [a, b] = lines[i];
+            let len = super::dist(a, b);
+            let along = ((b[0] - a[0]) * n[0] + (b[1] - a[1]) * n[1]).abs() / len.max(f64::MIN_POSITIVE);
+            if len <= tol || along < 0.9 || seg_dist(p, a, b) > tol {
+                continue;
+            }
+            for e in [a, b] {
+                let t = (e[0] - p[0]) * n[0] + (e[1] - p[1]) * n[1];
+                back = back.max(-t);
+                on = on.max(t);
+            }
+        }
+        (back, on)
     }
 
     /// A line crosses the gap from `p` to `q` away from its ends.
@@ -275,6 +327,73 @@ mod tests {
         let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
         assert_eq!(out.len(), 2, "{out:?}");
         assert!(out.iter().any(|&l| near_tol(l, [turn([2.0, 0.0]), turn([2.9, 0.0])])));
+    }
+
+    /// A room 4 m wide between two 0.2 walls, from y = 0 to 5. The left wall
+    /// has a window from y = 2.0 to 2.7, the right one a door from 0.8 to 2.0,
+    /// and a wall leaves the right wall's back at y = 2.7: the window's lower
+    /// jamb and the door's upper one end level across the room, with lines
+    /// 0.7 further on like a wall's other face.
+    fn window_and_door_level() -> Vec<[[f64; 2]; 2]> {
+        let mut lines = vec![
+            // Left wall, both faces, below and above the window.
+            [[0.0, 0.0], [0.0, 2.0]],
+            [[0.0, 2.7], [0.0, 5.0]],
+            [[-0.2, 0.0], [-0.2, 2.0]],
+            [[-0.2, 2.7], [-0.2, 5.0]],
+            // Right wall, below and above the door.
+            [[4.0, 0.0], [4.0, 0.8]],
+            [[4.0, 2.0], [4.0, 5.0]],
+            [[4.2, 0.0], [4.2, 0.8]],
+            [[4.2, 2.0], [4.2, 2.7]],
+            [[4.2, 2.9], [4.2, 5.0]],
+            // The wall leaving the right wall's back.
+            [[4.2, 2.7], [8.0, 2.7]],
+            [[4.2, 2.9], [8.0, 2.9]],
+        ];
+        // Jambs.
+        for y in [2.0, 2.7] {
+            lines.push([[-0.2, y], [0.0, y]]);
+        }
+        for y in [0.8, 2.0] {
+            lines.push([[4.0, y], [4.2, y]]);
+        }
+        lines
+    }
+
+    #[test]
+    fn openings_that_end_level_across_a_room_do_not_cut_it() {
+        let lines = window_and_door_level();
+        let across =
+            |out: &[[[f64; 2]; 2]]| out.iter().any(|&[p, q]| (p[1] - q[1]).abs() < 1e-9 && (p[0] - q[0]).abs() > 3.0);
+        assert!(!across(&close(&lines, 0.002, 0.1, 6.0, 1.0)), "{:?}", close(&lines, 0.002, 0.1, 6.0, 1.0));
+        // A wall up to 3 m thick could be one: then the gap is an opening.
+        assert!(across(&close(&lines, 0.002, 0.1, 6.0, 3.0)));
+    }
+
+    #[test]
+    fn a_gate_between_short_piers_is_closed() {
+        // A 0.25 wall with a 3.8 gate; a 0.5 pier sticks out behind the
+        // wall at one post and in front of it at the other.
+        let mut lines = vec![
+            [[-4.0, 0.0], [0.0, 0.0]],
+            [[3.8, 0.0], [8.0, 0.0]],
+            [[-4.0, 0.25], [-0.5, 0.25]],
+            [[4.3, 0.25], [8.0, 0.25]],
+        ];
+        lines.extend([
+            // The pier at x = 0, from y = -0.5 to 0.25.
+            [[0.0, -0.5], [0.0, 0.25]],
+            [[-0.5, -0.5], [-0.5, 0.25]],
+            [[-0.5, -0.5], [0.0, -0.5]],
+            [[-0.5, 0.25], [0.0, 0.25]],
+            // The pier at x = 3.8, from y = 0 to 0.75.
+            [[3.8, 0.0], [3.8, 0.75]],
+            [[4.3, 0.0], [4.3, 0.75]],
+            [[3.8, 0.75], [4.3, 0.75]],
+        ]);
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[0.0, 0.0], [3.8, 0.0]])), "{out:?}");
     }
 
     fn near_tol(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {

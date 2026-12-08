@@ -28,6 +28,11 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
    - it is at most 6 m wide.
 
    Breaks of 0.1 m or less in a straight line are always joined, which covers glazing and drafting gaps. (`openings.rs`)
+   - *Update (M4):* openings in a room's two side walls can end level. On D07 a window's lower edge in one wall and the top of a door opening in the other do; on D01 it's columns set in both side walls. Their edge lines face each other across the room, and the edges 0.7–0.8 m further on look like a wall's other face, so the room was cut in two.
+     - A gap is now left open when the lines at its two ends run off opposite ways, each further than the thickest wall (1 m): back from one end, and on past the other face from the other end. Jambs and piers are shorter than that, so these lines are the room's walls.
+     - On the 13 samples, three copies of D01's bedroom 43 went from 6.47 to 16.25 m² (the engineer traced G-23, a room of the same size, at 16.29 m²). D07's first-floor bedroom went from 11.63 to 20.64 m², against 20.63 m² in the office's take-off. Nothing else changed, and the done tests didn't move.
+     - A first version counted lines longer than the faces are apart. It also dropped entrance openings on D03 and D09, whose piers stick out 0.4–0.5 m.
+     - Two unit tests: a room whose window and door end level isn't cut, and a gate between short piers is still closed. Each fails when its rule is turned round.
 3. **Spaces are the holes between lines.** Every line is drawn 5 mm wide with square ends, and all of them are merged into one shape. The holes in that shape are the enclosed spaces, and lines that stop up to 5 mm short still close one. Stroking, offsetting and the boolean operations use i_overlay 9.2 (pure Rust, MIT or Apache-2.0).
 4. **A space with a tag in it is a room**, measured to the line centres, as AutoCAD measures a boundary drawn on them:
    - Its outline is grown by half a line plus 0.6 m, then shrunk by 0.6 m. This fills partitions, stubs and pilasters up to 0.6 m thick that stand in the room without closing it off. A free-standing column is an island, so it isn't taken off either.
