@@ -177,7 +177,7 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
         let (plan, found) = match found {
             Some(found) if !setup.changes_plan() => (plan, found),
             _ => {
-                let plan = if setup.changes_plan() { setup.apply(&plan, unit_m) } else { plan };
+                let plan = if setup.changes_plan() { setup.apply(&plan, unit_m, area) } else { plan };
                 let found = etk_rooms::find(&plan, &Settings::new(unit_m));
                 (plan, found)
             }

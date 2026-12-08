@@ -1093,6 +1093,13 @@ impl Workspace {
         self.open.as_ref()?.rooms.read(cx).measured().map(crate::rooms::summary)
     }
 
+    /// Show this part of the drawing, as zooming to it does (tests).
+    pub fn show_part(&mut self, part: etk_drawing::Rect, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open {
+            open.canvas.update(cx, |canvas, cx| canvas.zoom_to(part, cx));
+        }
+    }
+
     /// The part of the drawing in view (tests).
     pub fn view_rect(&self, cx: &App) -> Option<etk_drawing::Rect> {
         self.open.as_ref()?.canvas.read(cx).view_rect()

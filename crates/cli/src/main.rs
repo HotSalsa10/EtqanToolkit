@@ -177,7 +177,8 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         }
     }
     let d = open(input)?;
-    let mut plan = etk_rooms::plan(&d, view_rect(&d, &view)?);
+    let area = view_rect(&d, &view)?;
+    let mut plan = etk_rooms::plan(&d, area);
     let t = Instant::now();
     let (unit_m, mut found) = match unit {
         Some(u) => (u, etk_rooms::find(&plan, &etk_rooms::Settings::new(u))),
@@ -192,7 +193,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         },
     };
     if let Some(setup) = setup.as_ref().filter(|s| s.changes_plan()) {
-        plan = setup.apply(&plan, unit_m);
+        plan = setup.apply(&plan, unit_m, area);
         found = etk_rooms::find(&plan, &etk_rooms::Settings::new(unit_m));
     }
     println!(

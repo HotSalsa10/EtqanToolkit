@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 
+use etk_drawing::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::{Found, Label, Plan};
@@ -81,19 +82,36 @@ impl Measure {
 }
 
 impl Setup {
-    /// `plan` with these boundaries and tags. An open line is lengthened by
-    /// 1 cm at each end, so one that stops at a wall's face, as a click on
-    /// it can, still crosses the room's outline. Tags are written 0.3 m
-    /// tall, a name line under its number.
-    pub fn apply(&self, plan: &Plan, unit_m: f64) -> Plan {
+    /// `plan`, found in `area`, with the boundaries and tags drawn on it,
+    /// so what was drawn on one floor of a sheet stays there. A boundary
+    /// counts where it reaches the area or the walls taken with it (a wall
+    /// that reaches into the area is taken whole, and so is the room it
+    /// closes); a tag counts inside the area, as the drawing's own do.
+    ///
+    /// An open line is lengthened by 1 cm at each end, so one that stops at
+    /// a wall's face, as a click on it can, still crosses the room's
+    /// outline. Tags are written 0.3 m tall, a name line under its number.
+    pub fn apply(&self, plan: &Plan, unit_m: f64, area: Rect) -> Plan {
         let mut out = plan.clone();
+        // A boundary counts where it reaches the area or the walls taken.
+        let mut near = area;
+        for p in plan.lines.iter().flatten() {
+            near.include(*p);
+        }
+        let reaches = |b: &[[f64; 2]]| {
+            let mut r = Rect::EMPTY;
+            b.iter().for_each(|&p| r.include(p));
+            r.intersects(&near)
+        };
+        let inside =
+            |p: [f64; 2]| (area.min[0]..=area.max[0]).contains(&p[0]) && (area.min[1]..=area.max[1]).contains(&p[1]);
         let reach = 0.01 / unit_m;
         let beyond = |from: [f64; 2], to: [f64; 2]| {
             let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
             let len = dx.hypot(dy);
             if len > 0.0 { [to[0] + dx / len * reach, to[1] + dy / len * reach] } else { to }
         };
-        for b in &self.boundaries {
+        for b in self.boundaries.iter().filter(|b| reaches(b)) {
             if b.len() >= 4 && b.first() == b.last() {
                 out.zones.push(b.clone());
             } else if b.len() >= 2 {
@@ -105,7 +123,7 @@ impl Setup {
             }
         }
         let height = 0.3 / unit_m;
-        for t in &self.tags {
+        for t in self.tags.iter().filter(|t| inside(t.at)) {
             out.labels.push(Label { text: t.number.clone(), at: t.at, height });
             if !t.name.trim().is_empty() {
                 out.labels.push(Label { text: t.name.clone(), at: [t.at[0], t.at[1] - 1.5 * height], height });
@@ -288,6 +306,9 @@ mod tests {
         vec![[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]]
     }
 
+    /// No view: a setup applies everywhere.
+    const EVERYWHERE: Rect = Rect { min: [f64::NEG_INFINITY; 2], max: [f64::INFINITY; 2] };
+
     fn label(text: &str, x: f64, y: f64) -> Label {
         Label { text: text.into(), at: [x, y], height: 0.3 }
     }
@@ -413,7 +434,7 @@ mod tests {
             ],
             assign: [("G-1".to_string(), "Hall".to_string()), ("G-1a".to_string(), "Open".to_string())].into(),
         };
-        let plan = setup.apply(&hall_and_wc(), 1.0);
+        let plan = setup.apply(&hall_and_wc(), 1.0, EVERYWHERE);
         let found = find(&plan, &Settings::new(1.0));
         let room = |n: &str| found.rooms.iter().find(|r| r.number == n).unwrap();
         assert!((room("G-1").area_m2 - 120.0).abs() < 0.01, "{}", room("G-1").area_m2);
@@ -431,6 +452,36 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_counts_on_the_floor_it_was_drawn_on() {
+        // A carpet outline and its tag, drawn in the hall; the hall and WC
+        // drawn again 100 m to the right, as a take-off sheet repeats a floor.
+        let setup = Setup {
+            boundaries: vec![vec![[7.0, 3.0], [13.0, 3.0], [13.0, 7.0], [7.0, 7.0], [7.0, 3.0]]],
+            tags: vec![Tag { number: "C-1".into(), name: String::new(), at: [10.0, 4.0] }],
+            ..Setup::default()
+        };
+        let mut copy = hall_and_wc();
+        copy.lines.iter_mut().flatten().for_each(|p| p[0] += 100.0);
+        copy.labels.iter_mut().for_each(|l| l.at[0] += 100.0);
+        let found = find(&setup.apply(&copy, 1.0, Rect::new([95.0, -5.0], [130.0, 15.0])), &Settings::new(1.0));
+        let numbers: Vec<&str> = found.rooms.iter().map(|r| r.number.as_str()).collect();
+        assert_eq!(numbers, ["G-1", "G-2"], "nothing of the other copy's setup");
+        assert!(found.untagged.is_empty(), "not even its outline: {:?}", found.untagged);
+        assert!((found.rooms[0].area_m2 - 200.0).abs() < 0.01, "{}", found.rooms[0].area_m2);
+
+        // On its own floor, the outline counts past the view's edge, as far
+        // as the walls taken with the view; its tag only in view, as the
+        // drawing's own.
+        let plan = setup.apply(&hall_and_wc(), 1.0, Rect::new([-5.0, -5.0], [9.0, 15.0]));
+        assert_eq!(plan.zones.len(), 1, "the outline crosses the view's edge");
+        assert!(plan.labels.iter().all(|l| l.text != "C-1"), "its tag is out of view");
+        let plan = setup.apply(&hall_and_wc(), 1.0, Rect::new([-5.0, -5.0], [5.0, 15.0]));
+        assert_eq!(plan.zones.len(), 1, "wholly past the view, inside the hall's walls");
+        let plan = setup.apply(&hall_and_wc(), 1.0, Rect::new([-5.0, -5.0], [11.0, 15.0]));
+        assert!(plan.labels.iter().any(|l| l.text == "C-1"), "in view, the tag counts");
+    }
+
+    #[test]
     fn an_island_drawn_in_a_hall_is_taken_out_of_it() {
         // A 6 × 4 m carpet area in the middle of the hall, drawn closed.
         let setup = Setup {
@@ -438,14 +489,14 @@ mod tests {
             tags: vec![Tag { number: "C-1".into(), name: String::new(), at: [10.0, 4.0] }],
             ..Setup::default()
         };
-        let mut plan = setup.apply(&hall_and_wc(), 1.0);
+        let mut plan = setup.apply(&hall_and_wc(), 1.0, EVERYWHERE);
         plan.labels[0].at = [3.0, 5.0];
         let found = find(&plan, &Settings::new(1.0));
         let room = |n: &str| found.rooms.iter().find(|r| r.number == n).unwrap();
         assert!((room("C-1").area_m2 - 24.0).abs() < 0.01, "{}", room("C-1").area_m2);
         assert!((room("G-1").area_m2 - 176.0).abs() < 0.01, "{}", room("G-1").area_m2);
         // Untagged, the hall around it is listed at what is left of it.
-        let mut bare = setup.apply(&hall_and_wc(), 1.0);
+        let mut bare = setup.apply(&hall_and_wc(), 1.0, EVERYWHERE);
         bare.labels.retain(|l| l.text != "G-1");
         let found = find(&bare, &Settings::new(1.0));
         assert_eq!(found.untagged.len(), 1);
@@ -462,7 +513,7 @@ mod tests {
             boundaries: vec![vec![[8.0, 0.0], [20.0, 0.0], [20.0, 10.0], [8.0, 10.0], [8.0, 0.0]]],
             ..Setup::default()
         };
-        let mut plan = setup.apply(&hall_and_wc(), 1.0);
+        let mut plan = setup.apply(&hall_and_wc(), 1.0, EVERYWHERE);
         plan.labels[0].at = [14.0, 5.0];
         let found = find(&plan, &Settings::new(1.0));
         let g1 = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
@@ -483,7 +534,7 @@ mod tests {
             ],
             ..Setup::default()
         };
-        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let found = find(&setup.apply(&plan, 1.0, EVERYWHERE), &Settings::new(1.0));
         let wc = found.rooms.iter().find(|r| r.number == "G-2").unwrap();
         assert!((wc.area_m2 - 80.0).abs() < 0.01, "{}", wc.area_m2);
         let areas: Vec<f64> = found.untagged.iter().map(|u| (u.area_m2 * 100.0).round() / 100.0).collect();
@@ -505,7 +556,7 @@ mod tests {
             "the dashes alone don't divide it"
         );
         let setup = Setup { boundaries: vec![vec![[0.0, 5.0], [20.0, 5.0]]], ..Setup::default() };
-        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let found = find(&setup.apply(&plan, 1.0, EVERYWHERE), &Settings::new(1.0));
         for n in ["G-1", "G-1a"] {
             let r = found.rooms.iter().find(|r| r.number == n).unwrap();
             assert!((r.area_m2 - 100.0).abs() < 0.01, "{n} {}", r.area_m2);
@@ -523,7 +574,7 @@ mod tests {
         let plan = Plan { lines, labels: vec![label("R-1", 15.0, 1.5)], ..Plan::default() };
         assert_eq!(find(&plan, &Settings::new(1.0)).open_tags, [0]);
         let setup = Setup { boundaries: vec![vec![[0.0, 3.0], [30.0, 3.0]]], ..Setup::default() };
-        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let found = find(&setup.apply(&plan, 1.0, EVERYWHERE), &Settings::new(1.0));
         assert_eq!(found.rooms.len(), 1);
         assert!(found.open_tags.is_empty());
         assert_eq!(found.untagged.len(), 1, "the store, once: {:?}", found.untagged);
@@ -532,7 +583,7 @@ mod tests {
         assert!((r.area_m2 - 90.0).abs() < 0.01, "{}", r.area_m2);
         assert!((r.wall_m - 36.0).abs() < 0.01, "{}", r.wall_m);
         // Without its tag it is listed, not lost.
-        let untagged = find(&setup.apply(&Plan { labels: Vec::new(), ..plan }, 1.0), &Settings::new(1.0));
+        let untagged = find(&setup.apply(&Plan { labels: Vec::new(), ..plan }, 1.0, EVERYWHERE), &Settings::new(1.0));
         let areas: Vec<f64> = untagged.untagged.iter().map(|u| (u.area_m2 * 100.0).round() / 100.0).collect();
         assert_eq!(areas, [90.0, 12.0]);
     }
@@ -565,7 +616,7 @@ mod tests {
             boundaries: vec![vec![[20.0, 0.0], [24.0, 0.0], [24.0, 10.0], [20.0, 10.0], [20.0, 0.0]]],
             ..Setup::default()
         };
-        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let found = find(&setup.apply(&plan, 1.0, EVERYWHERE), &Settings::new(1.0));
         let wc = found.rooms.iter().find(|r| r.number == "G-2").unwrap();
         // 28 m round it, the outer door with them, as the office measures; the
         // partition's two faces (3 + 3 m) and its ends at the door, not the door.
@@ -578,7 +629,7 @@ mod tests {
         let mut plan = hall_and_wc();
         plan.labels[0].at = [10.0, 5.0];
         let setup = Setup { boundaries: vec![vec![[0.3, 0.0], [0.3, 10.0]]], ..Setup::default() };
-        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let found = find(&setup.apply(&plan, 1.0, EVERYWHERE), &Settings::new(1.0));
         assert!(found.untagged.is_empty(), "{:?}", found.untagged);
         let g1 = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
         assert!((g1.area_m2 - 197.0).abs() < 0.01, "{}", g1.area_m2);
@@ -589,7 +640,7 @@ mod tests {
         // Snapped to the walls on screen, a click can land a hair inside them.
         for short in [1e-9, 0.004] {
             let setup = Setup { boundaries: vec![vec![[8.0, short], [8.0, 10.0 - short]]], ..Setup::default() };
-            let found = find(&setup.apply(&hall_and_wc(), 1.0), &Settings::new(1.0));
+            let found = find(&setup.apply(&hall_and_wc(), 1.0, EVERYWHERE), &Settings::new(1.0));
             let g1 = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
             assert!((g1.area_m2 - 120.0).abs() < 0.01, "{short}: {}", g1.area_m2);
             assert_eq!(found.untagged.iter().map(|s| s.area_m2.round()).collect::<Vec<_>>(), [80.0], "{short}");
@@ -597,7 +648,7 @@ mod tests {
         // Lengthened a little, a line ending on a wall doesn't cut the room
         // behind it.
         let setup = Setup { boundaries: vec![vec![[8.0, 3.0], [20.0, 3.0]]], ..Setup::default() };
-        let found = find(&setup.apply(&hall_and_wc(), 1.0), &Settings::new(1.0));
+        let found = find(&setup.apply(&hall_and_wc(), 1.0, EVERYWHERE), &Settings::new(1.0));
         let area = |n: &str| found.rooms.iter().find(|r| r.number == n).unwrap().area_m2;
         assert!((area("G-1") - 200.0).abs() < 0.01 && (area("G-2") - 40.0).abs() < 0.01);
     }
@@ -605,7 +656,7 @@ mod tests {
     #[test]
     fn a_boundary_that_closes_nothing_changes_nothing() {
         let setup = Setup { boundaries: vec![vec![[5.0, 2.0], [5.0, 8.0]]], ..Setup::default() };
-        let found = find(&setup.apply(&hall_and_wc(), 1.0), &Settings::new(1.0));
+        let found = find(&setup.apply(&hall_and_wc(), 1.0, EVERYWHERE), &Settings::new(1.0));
         let g1 = found.rooms.iter().find(|r| r.number == "G-1").unwrap();
         assert!((g1.area_m2 - 200.0).abs() < 0.01, "{}", g1.area_m2);
         assert!((g1.wall_m - 60.0).abs() < 0.01, "{}", g1.wall_m);
@@ -625,7 +676,7 @@ mod tests {
             boundaries: vec![vec![[20.0, 0.0], [24.0, 0.0], [24.0, 10.0], [20.0, 10.0], [20.0, 0.0]]],
             ..Setup::default()
         };
-        let found = find(&setup.apply(&plan, 1.0), &Settings::new(1.0));
+        let found = find(&setup.apply(&plan, 1.0, EVERYWHERE), &Settings::new(1.0));
         let wc: Vec<_> = found.rooms.iter().filter(|r| r.number.contains("G-2")).collect();
         assert_eq!(wc.len(), 1);
         assert_eq!(wc[0].number, "G-2 + G-3");

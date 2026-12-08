@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use etk_drawing::{Drawing, MissingFont};
+use etk_drawing::{Drawing, MissingFont, Rect};
 use etk_viewer::{ChooseFontsFolder, DetectRooms, Region, Workspace, persist};
 use gpui_kit::component::{GlobalState, WindowExt as _, menu::AppMenuBar};
 use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt};
@@ -976,6 +976,51 @@ fn two_copies_plan() -> Drawing {
         ]);
     drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("two copies.dwg");
     drawing
+}
+
+#[gpui_kit::test]
+fn a_room_setup_counts_on_the_floor_it_was_drawn_on(cx: &mut TestAppContext) {
+    use etk_rooms::boq::{Saved, Setup, Tag};
+    // A 1.5 × 2 m carpet outline and its tag, drawn in the left copy's G-2.
+    let path = scratch("one-floor").join("two copies room setup.json");
+    let outline = vec![[5_000.0, 500.0], [6_500.0, 500.0], [6_500.0, 2_500.0], [5_000.0, 2_500.0], [5_000.0, 500.0]];
+    let tag = Tag { number: "C-1".into(), name: String::new(), at: [5_750.0, 1_500.0] };
+    Saved { setup: Setup { boundaries: vec![outline], tags: vec![tag], ..Setup::default() }, drawing: None }
+        .write(&path)
+        .unwrap();
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(two_copies_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        ws.update(cx, |ws, cx| ws.open_room_setup_from(path.clone(), window, cx));
+    })
+    .unwrap();
+    wait_until(cx, handle, "the setup", |_, cx| ws.read(cx).room_setup(cx).is_some_and(|s| s.tags.len() == 1));
+    // The rooms measured with one part of the sheet in view, in cm².
+    let rooms_in = |cx: &mut TestAppContext, part: Rect| {
+        cx.update_window(handle, |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.show_part(part, cx));
+            window.render_frame(cx);
+            window.press("ctrl-r", cx);
+        })
+        .unwrap();
+        let x = part.center()[0];
+        wait_until(cx, handle, "the rooms", |_, cx| {
+            ws.read(cx).measured_area(cx).is_some_and(|a| a.min[0] < x && x < a.max[0])
+        });
+        let (_, rooms) = cx.update(|cx| ws.read(cx).measured_rooms(cx)).unwrap();
+        let mut rooms: Vec<(String, i64)> = rooms.into_iter().map(|(n, a)| (n, (a * 100.0).round() as i64)).collect();
+        rooms.sort();
+        rooms
+    };
+    let right = Rect::new([19_000.0, -1_000.0], [31_000.0, 4_000.0]);
+    let right_rooms = rooms_in(cx, right);
+    assert_eq!(right_rooms, [("G-1".into(), 1_200), ("G-2".into(), 1_800)], "nothing of the other copy's setup");
+    let left = Rect::new([-1_000.0, -1_000.0], [11_000.0, 4_000.0]);
+    let left_rooms = rooms_in(cx, left);
+    assert_eq!(left_rooms, [("C-1".into(), 300), ("G-1".into(), 1_200), ("G-2".into(), 1_500)]);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[gpui_kit::test]
