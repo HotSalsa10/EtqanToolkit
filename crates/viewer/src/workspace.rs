@@ -918,6 +918,10 @@ impl Workspace {
             let path = path.clone();
             async move {
                 match (&*outcome, setup) {
+                    // Rooms detected again while the save dialog was open can be none.
+                    (Outcome::Measured(m), _) if m.found.rooms.is_empty() => {
+                        Err(anyhow::anyhow!("no rooms were measured"))
+                    }
                     (Outcome::Measured(m), Some(setup)) => {
                         etk_rooms::xlsx::write_boq(&m.found, &m.labels, &setup, &source, &path)
                     }
@@ -1109,6 +1113,11 @@ impl Workspace {
     /// Where a drawing point is on the canvas, from its top left corner (tests).
     pub fn plan_offset(&self, p: [f64; 2], cx: &App) -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
         self.open.as_ref()?.canvas.read(cx).offset_of(p)
+    }
+
+    /// Rooms are being detected (tests).
+    pub fn detecting_rooms(&self, cx: &App) -> bool {
+        self.open.as_ref().is_some_and(|o| o.rooms.read(cx).is_running())
     }
 
     /// The open drawing's room setup (tests).
@@ -2013,7 +2022,7 @@ impl Workspace {
 
         // Header: count and total, unmeasured tags, unit, commands.
         let mut summary = h_flex().gap_3().text_sm();
-        if let Some(m) = measured.filter(|m| !m.found.rooms.is_empty() && !m.tiny_in_unit()) {
+        if let Some(m) = measured.filter(|m| !m.found.rooms.is_empty()) {
             let n = m.found.rooms.len();
             let text: SharedString =
                 format!("{}  {} m²", plural(n, "room", "rooms"), number(m.found.total_m2(), 2)).into();
@@ -2021,8 +2030,7 @@ impl Workspace {
                 div().id("rooms-summary").test_support().aria_label(text.clone()).font_features(tnum()).child(text),
             );
         }
-        if let Some(m) = measured.filter(|m| !m.found.open_tags.is_empty() && !m.stopped_crowded() && !m.tiny_in_unit())
-        {
+        if let Some(m) = measured.filter(|m| !m.found.open_tags.is_empty() && !m.stopped_crowded()) {
             let k = m.found.open_tags.len();
             let text = format!("{} not measured", plural(k, "tag", "tags"));
             let why = if m.found.crowded {

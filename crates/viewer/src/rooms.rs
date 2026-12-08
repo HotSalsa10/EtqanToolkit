@@ -194,16 +194,15 @@ impl Measured {
 
     /// No room fits in the view in the unit measured: it is less than 1 m
     /// across in it. The unit is wrong (a plan drawn in metres read as
-    /// millimetres) or the view far too close, and what was measured is
-    /// neither shown nor taken off. A unit that small also packs a floor's
-    /// walls like hatching.
+    /// millimetres) or the view far too close; [`detect`] dropped what it
+    /// measured. A unit that small also packs a floor's walls like hatching.
     pub fn tiny_in_unit(&self) -> bool {
         self.span_m < 1.0
     }
 
     /// The Rooms tab lists rows, not a note (render_rooms).
     pub fn shows_rows(&self) -> bool {
-        self.rows() > 0 && !self.stopped_crowded() && !self.tiny_in_unit()
+        self.rows() > 0 && !self.stopped_crowded()
     }
 
     pub fn row(&self, i: usize) -> Option<Row> {
@@ -313,6 +312,12 @@ pub(crate) fn detect(d: &Drawing, area: Rect, unit_m: Option<f64>, setup: &Setup
             etk_rooms::Names::NotFound => NamesFrom::NotFound,
         };
         let span_m = if area.is_empty() { f64::INFINITY } else { area.width().max(area.height()) * unit_m };
+        // No room fits in a view less than 1 m across in this unit: what was
+        // measured in it is dropped, so nothing is drawn, listed, counted or
+        // exported until the unit is chosen (DESIGN §5.2a).
+        if span_m < 1.0 {
+            found = Found { crowded: found.crowded, ..Found::default() };
+        }
         Outcome::Measured(Measured {
             found,
             span_m,
@@ -568,7 +573,7 @@ impl Rooms {
     }
 
     pub fn has_rooms(&self) -> bool {
-        self.measured().is_some_and(|m| !m.found.rooms.is_empty() && !m.tiny_in_unit())
+        self.measured().is_some_and(|m| !m.found.rooms.is_empty())
     }
 
     pub fn setup(&self) -> &Setup {
@@ -729,8 +734,8 @@ impl Rooms {
 
     fn refresh_takeoff(&mut self) {
         self.takeoff = match self.measured() {
-            Some(m) if !m.tiny_in_unit() => take_off(&m.found, &self.setup),
-            _ => TakeOff::default(),
+            Some(m) => take_off(&m.found, &self.setup),
+            None => TakeOff::default(),
         };
         if self.item.is_some_and(|i| i >= self.takeoff.lines.len()) {
             self.item = None;
@@ -1656,9 +1661,32 @@ mod tests {
         let m = measured(Found { untagged: vec![space], ..stopped.clone() }, 10.0);
         assert!(!m.stopped_crowded() && m.shows_rows());
         assert!(!measured(Found::default(), 10.0).stopped_crowded());
-        // Less than 1 m across: whatever was found isn't listed.
-        let room = etk_rooms::Room { labels: vec![0], area_m2: 0.0001, ..etk_rooms::Room::default() };
-        let m = measured(Found { rooms: vec![room], ..Found::default() }, 0.01);
-        assert!(m.tiny_in_unit() && !m.shows_rows());
+    }
+
+    #[test]
+    fn a_unit_far_too_small_drops_what_it_measured() {
+        // Two rooms drawn in metres, the left one outlined by the engineer.
+        let d = Drawing::from_polylines(
+            &[("A-WALL", [255, 255, 255]), ("A-AREA-IDEN", [255, 255, 255])],
+            &[
+                (0, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 3.0], [0.0, 3.0], [0.0, 0.0]]),
+                (0, vec![[4.0, 0.0], [4.0, 3.0]]),
+            ],
+        )
+        .with_labels(&[(1, "G-1", [2.0, 1.5], 0.3), (1, "G-2", [7.0, 1.5], 0.3)]);
+        let area = Rect::new([-1.0, -1.0], [11.0, 4.0]);
+        let mut setup = Setup::default();
+        setup.boundaries.push(vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0], [0.0, 0.0]]);
+        let measure = |unit_m: f64| match detect(&d, area, Some(unit_m), &setup) {
+            Outcome::Measured(m) => m,
+            _ => panic!("measured"),
+        };
+        let m = measure(1.0);
+        assert!(!m.tiny_in_unit());
+        assert_eq!(m.found.rooms.len(), 2);
+        // In millimetres the view is 12 mm across: nothing is kept, outline included.
+        let m = measure(0.001);
+        assert!(m.tiny_in_unit());
+        assert!(m.found.rooms.is_empty() && m.found.untagged.is_empty() && m.found.open_tags.is_empty());
     }
 }

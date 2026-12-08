@@ -2172,8 +2172,9 @@ fn a_unit_far_too_small_is_not_called_hatching(cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, _| assert_eq!(label_of(window, "rooms-note"), note, "{name}")).unwrap();
     }
 
-    // The left room outlined, tagged and typed measures 0.0001 m² in
-    // millimetres: it isn't listed, counted, taken off or exported.
+    // The left room outlined, tagged and typed would measure 0.0001 m² in
+    // millimetres: it is dropped, so nothing is listed, counted, taken off
+    // or exported.
     let mut setup = Setup::default();
     setup.boundaries.push(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]]);
     setup.tags.push(Tag { number: "G-1".into(), name: String::new(), at: [5.0, 5.0] });
@@ -2185,10 +2186,11 @@ fn a_unit_far_too_small_is_not_called_hatching(cx: &mut TestAppContext) {
     Saved { setup, drawing: Some("tiny-rooms.dwg".into()) }.write(&path).unwrap();
     cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open_room_setup_from(path, window, cx)))
         .unwrap();
-    wait_until(cx, handle, "the outlined room", |_, cx| {
-        ws.read(cx).measured_rooms(cx).is_some_and(|(_, rooms)| rooms.len() == 1)
+    wait_until(cx, handle, "the outline measured", |_, cx| {
+        ws.read(cx).room_setup(cx).is_some_and(|s| s.boundaries.len() == 1) && !ws.read(cx).detecting_rooms(cx)
     });
     cx.update_window(handle, |_, window, cx| {
+        assert_eq!(ws.read(cx).measured_rooms(cx), Some((0.001, Vec::new())));
         assert_eq!(label_of(window, "rooms-note"), note);
         assert!(window.try_find("rooms-summary").is_none(), "no 0.00 m² room");
         assert!(window.try_find("rooms-open-tags").is_none());
@@ -2199,6 +2201,16 @@ fn a_unit_far_too_small_is_not_called_hatching(cx: &mut TestAppContext) {
         assert_eq!(label_of(window, "quantities-note"), "The plan in view is too small to hold rooms in this unit.");
     })
     .unwrap();
+    // An export asked for before the unit changed writes nothing.
+    let book = scratch("tiny-export").join("rooms.xlsx");
+    let before = cx
+        .update_window(handle, |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.export_rooms_to(book.clone(), window, cx));
+            window.notifications(cx).len()
+        })
+        .unwrap();
+    wait_until(cx, handle, "the export's notice", |window, cx| window.notifications(cx).len() > before);
+    assert!(!book.exists());
 }
 
 /// Rooms > Room names doesn't change while the menu bar has focus: the app
