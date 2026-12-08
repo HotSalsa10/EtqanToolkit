@@ -355,21 +355,67 @@ fn back_to_opening_view_comes_back_whole_at_100_percent_or_under(cx: &mut TestAp
 #[gpui_kit::test]
 fn reset_layers_runs_from_the_menus_and_ends_isolate(cx: &mut TestAppContext) {
     let (handle, ws) = open(cx);
-    cx.update_window(handle, |_, window, cx| window.click(("layer", 0usize), cx)).unwrap();
-    settle(cx, handle);
-    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::IsolateLayer), cx)).unwrap();
-    settle(cx, handle);
+    let on = |cx: &mut TestAppContext| cx.update(|cx| (ws.read(cx).is_layer_on(0, cx), ws.read(cx).is_layer_on(1, cx)));
+    // The drawing's menu, then a layer's: with a layer turned off and
+    // another isolated, each offers Reset layers, which turns every layer
+    // as the file has it (Unisolate would leave Furniture off) and ends
+    // Isolate too.
+    for (menu, row) in [("drawing", None), ("layer", Some(1usize))] {
+        cx.update_window(handle, |_, window, cx| window.click(("layer-on", 1usize), cx)).unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| window.click(("layer", 0usize), cx)).unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::IsolateLayer), cx))
+            .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.try_find("unisolate").is_some());
+            // The Layers panel offers Unisolate instead; the status bar says what changed.
+            assert!(window.try_find("layers-changed").is_none(), "{menu}");
+            assert_eq!(label_of(window, "status-layers-changed"), "Layers changed: 1 off");
+            match row {
+                None => window.right_click("drawing-canvas", cx),
+                Some(row) => window.right_click(("layer", row), cx),
+            }
+        })
+        .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            let items = menu_items(window);
+            assert!(items.contains(&"Reset layers".to_string()), "{menu}: {items:?}");
+            click_menu_item(window, "Reset layers", cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("unisolate").is_none(), "{menu}: Isolate ends with it");
+            assert!(window.try_find("status-layers-changed").is_none(), "{menu}");
+        })
+        .unwrap();
+        assert_eq!(on(cx), (Some(true), Some(true)), "{menu}");
+    }
+
+    // A tool's prompt takes the status bar's place; the notice comes back after it.
     cx.update_window(handle, |_, window, cx| {
-        assert!(window.try_find("unisolate").is_some());
-        assert_eq!(label_of(window, "status-layers-changed"), "Layers changed: 1 off");
-        window.dispatch_action(Box::new(etk_viewer::ResetLayers), cx);
+        ws.update(cx, |ws, cx| ws.open_drawing(two_copies_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
     })
     .unwrap();
+    wait_for(cx, handle, "the rooms", |window| label_of(window, "rooms-summary") == "4 rooms  60.00 m²");
+    cx.update_window(handle, |_, window, cx| window.click(("layer-on", 1usize), cx)).unwrap();
     settle(cx, handle);
     cx.update_window(handle, |_, window, cx| {
-        assert!(window.try_find("unisolate").is_none(), "Isolate ends with it");
-        assert!(window.try_find("status-layers-changed").is_none());
-        assert_eq!((ws.read(cx).is_layer_on(0, cx), ws.read(cx).is_layer_on(1, cx)), (Some(true), Some(true)));
+        assert_eq!(label_of(window, "status-layers-changed"), "Layers changed: 1 off");
+        window.press("ctrl-shift-d", cx);
+        window.render_frame(cx);
+        assert!(label_of(window, "tool-prompt").starts_with("Draw boundary"));
+        assert!(window.try_find("status-layers-changed").is_none(), "the prompt has the room");
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("tool-prompt").is_none());
+        assert_eq!(label_of(window, "status-layers-changed"), "Layers changed: 1 off");
     })
     .unwrap();
 }
