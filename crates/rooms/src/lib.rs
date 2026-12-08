@@ -63,7 +63,8 @@ impl Settings {
 /// A room: an enclosed space with at least one tag in it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Room {
-    /// Room number, as tagged ("G-1"); "G-2 + G-3" when one space holds several.
+    /// Room number, as tagged ("G-1"); "G-2 + G-3" when one space holds
+    /// several, each once.
     pub number: String,
     /// The other tag lines, in reading order ("قاعة الاجتماعات - 40"); with
     /// several numbers, each one's name in the same order, joined by " + ".
@@ -493,17 +494,31 @@ fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
     if numbers.len() <= 1 {
         return (numbers.iter().map(|&i| text(i)).collect(), words(&rest));
     }
-    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); numbers.len()];
-    for &i in &rest {
+    let number_of = |i: usize| {
         let p = label(i).at;
-        let nearest = (0..numbers.len())
-            .min_by(|&a, &b| dist(label(numbers[a]).at, p).total_cmp(&dist(label(numbers[b]).at, p)))
-            .unwrap_or(0);
-        groups[nearest].push(i);
+        let nearest = numbers
+            .iter()
+            .min_by(|&&a, &&b| dist(label(a).at, p).total_cmp(&dist(label(b).at, p)))
+            .copied()
+            .unwrap_or(numbers[0]);
+        label(nearest).text.trim()
+    };
+    // A number written twice is one room tagged twice (by the drawing and by
+    // the engineer, say): its lines go together, and "16 + 16" would match
+    // no type.
+    let mut distinct: Vec<&str> = Vec::new();
+    for &i in &numbers {
+        let t = label(i).text.trim();
+        if !distinct.contains(&t) {
+            distinct.push(t);
+        }
     }
-    let number = numbers.iter().map(|&i| text(i)).collect::<Vec<_>>().join(" + ");
-    let name = groups.iter().map(|g| words(g)).collect::<Vec<_>>().join(" + ");
-    (number, name)
+    let name = distinct
+        .iter()
+        .map(|&t| words(&rest.iter().copied().filter(|&i| number_of(i) == t).collect::<Vec<_>>()))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    (distinct.join(" + "), name)
 }
 
 /// "G-1", "F-01", "B12", "101": a room number rather than a name.
@@ -977,6 +992,30 @@ mod tests {
         let room = &find(&plan, &Settings::new(1.0)).rooms[0];
         assert_eq!(room.number, "G-2");
         assert_eq!(room.name, "قاعة الاجتماعات - 40");
+    }
+
+    #[test]
+    fn a_number_written_twice_is_one_number() {
+        // The drawing's tag, and the same number on the engineer's beside it.
+        let plan = Plan {
+            lines: rect(0.0, 0.0, 10.0, 10.0),
+            labels: vec![
+                label("16", 3.0, 6.0),
+                label("STORE", 3.0, 5.0),
+                label("16", 7.0, 6.0),
+                label("Store", 7.0, 5.0),
+            ],
+            ..Plan::default()
+        };
+        let room = &find(&plan, &Settings::new(1.0)).rooms[0];
+        assert_eq!(room.number, "16");
+        // Rows read right to left.
+        assert_eq!(room.name, "Store STORE");
+        // Two numbers still show two rooms run together.
+        let mut two = plan.clone();
+        two.labels[2].text = "17".into();
+        let room = &find(&two, &Settings::new(1.0)).rooms[0];
+        assert_eq!((room.number.as_str(), room.name.as_str()), ("17 + 16", "Store + STORE"));
     }
 
     #[test]
