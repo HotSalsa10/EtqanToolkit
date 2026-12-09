@@ -60,6 +60,14 @@ pub(crate) fn close(lines: &[[[f64; 2]; 2]], tol: f64, join: f64, max: f64, wall
 /// Lines whose directions differ by less than this (radians) are parallel.
 const SAME_ANGLE: f64 = 1e-4;
 
+/// A line in a parallel group: its offset across, where it starts and ends
+/// along, and its drawn ends at the start and at the end.
+type Span = (f64, f64, f64, [f64; 2], [f64; 2]);
+
+/// A gap in a straight line: its offset, from and to along, the longer of
+/// the two pieces of the line beside it, and the pieces' ends either side.
+type Gap = (f64, f64, f64, f64, [[f64; 2]; 2]);
+
 fn close_parallel(
     lines: &[[[f64; 2]; 2]],
     group: &[usize],
@@ -70,20 +78,21 @@ fn close_parallel(
 ) {
     let n = [-d[1], d[0]];
     let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
-    // (offset across, start along, end along)
-    let mut spans: Vec<(f64, f64, f64)> = group
+    let mut spans: Vec<Span> = group
         .iter()
         .map(|&i| {
             let [a, b] = lines[i];
             let (ta, tb) = (dot(a, d), dot(b, d));
-            ((dot(a, n) + dot(b, n)) / 2.0, ta.min(tb), ta.max(tb))
+            let offset = (dot(a, n) + dot(b, n)) / 2.0;
+            if ta <= tb { (offset, ta, tb, a, b) } else { (offset, tb, ta, b, a) }
         })
         .collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    // The gaps in each straight line: (offset, from, to, the longer of the
-    // two pieces of the line beside it).
-    let mut gaps: Vec<(f64, f64, f64, f64)> = Vec::new();
+    // The gaps in each straight line. A gap is closed between the pieces'
+    // ends, as drawn: the line's offset is an average over everything in
+    // view along it, which more of the drawing in view can move.
+    let mut gaps: Vec<Gap> = Vec::new();
     let mut i = 0;
     while i < spans.len() {
         let mut j = i + 1;
@@ -91,33 +100,36 @@ fn close_parallel(
             j += 1;
         }
         let offset = spans[i..j].iter().map(|s| s.0).sum::<f64>() / (j - i) as f64;
-        let mut line: Vec<(f64, f64)> = spans[i..j].iter().map(|s| (s.1, s.2)).collect();
+        let mut line: Vec<(f64, f64, [f64; 2], [f64; 2])> = spans[i..j].iter().map(|s| (s.1, s.2, s.3, s.4)).collect();
         line.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Spans that meet or overlap are one piece.
-        let mut pieces: Vec<(f64, f64)> = Vec::new();
-        for (s, e) in line {
+        let mut pieces: Vec<(f64, f64, [f64; 2], [f64; 2])> = Vec::new();
+        for (s, e, start, end) in line {
             match pieces.last_mut() {
-                Some(piece) if s - piece.1 <= tol => piece.1 = piece.1.max(e),
-                _ => pieces.push((s, e)),
+                Some(piece) if s - piece.1 <= tol => {
+                    if e > piece.1 {
+                        (piece.1, piece.3) = (e, end);
+                    }
+                }
+                _ => pieces.push((s, e, start, end)),
             }
         }
         for w in pieces.windows(2) {
             if w[1].0 - w[0].1 <= max {
-                gaps.push((offset, w[0].1, w[1].0, (w[0].1 - w[0].0).max(w[1].1 - w[1].0)));
+                gaps.push((offset, w[0].1, w[1].0, (w[0].1 - w[0].0).max(w[1].1 - w[1].0), [w[0].3, w[1].2]));
             }
         }
         i = j;
     }
 
     // Gaps sorted by offset, so a wall's other face is a short search away.
-    for (k, &(offset, from, to, piece)) in gaps.iter().enumerate() {
+    for (k, &(offset, from, to, piece, ends)) in gaps.iter().enumerate() {
         let width = to - from;
-        let at = |t: f64| [n[0] * offset + d[0] * t, n[1] * offset + d[1] * t];
         if width <= join {
-            out.push([at(from), at(to)]);
+            out.push(ends);
             continue;
         }
-        let paired = gaps.iter().enumerate().any(|(m, &(o, f, t, _))| {
+        let paired = gaps.iter().enumerate().any(|(m, &(o, f, t, _, _))| {
             let apart = (o - offset).abs();
             let overlap = to.min(t) - from.max(f);
             m != k
@@ -127,7 +139,7 @@ fn close_parallel(
                 && !across_a_room(
                     grid,
                     lines,
-                    [at(from), at(to)],
+                    ends,
                     [n[0] * (o - offset).signum(), n[1] * (o - offset).signum()],
                     [piece, apart, wall, tol],
                 )
@@ -135,7 +147,7 @@ fn close_parallel(
         if !paired {
             continue;
         }
-        let (p, q) = (at(from), at(to));
+        let [p, q] = ends;
         if grid.turns_off(lines, p, d, tol) && grid.turns_off(lines, q, d, tol) && !grid.crosses(lines, p, q, tol) {
             out.push([p, q]);
         }
@@ -239,14 +251,21 @@ impl Grid {
         (back, on)
     }
 
-    /// A line crosses the gap from `p` to `q` away from its ends.
+    /// A line crosses the gap from `p` to `q` away from its ends. One that
+    /// ends a hair past it, as a partition drawn to the wall's face can,
+    /// only reaches it: less than a fiftieth of `tol`, a tenth of a
+    /// millimetre. On the samples such ends stop 0.07 mm or less past a gap,
+    /// and lines that do cross it end 0.25 mm or more past.
     fn crosses(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], q: [f64; 2], tol: f64) -> bool {
         let len = super::dist(p, q);
         let u = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
         let (p2, q2) = ([p[0] + u[0] * tol, p[1] + u[1] * tol], [q[0] - u[0] * tol, q[1] - u[1] * tol]);
+        // How far `x` lies off the gap's line.
+        let off = |x: [f64; 2]| ((x[0] - p[0]) * u[1] - (x[1] - p[1]) * u[0]).abs();
+        let hair = tol / 50.0;
         self.near(p, q).any(|i| {
             let [a, b] = lines[i];
-            proper_cross(p2, q2, a, b)
+            proper_cross(p2, q2, a, b) && off(a) > hair && off(b) > hair
         })
     }
 }
@@ -296,6 +315,21 @@ mod tests {
     }
 
     #[test]
+    fn openings_are_closed_at_the_ends_as_drawn_whatever_else_lies_in_line() {
+        // A line further along, a millimetre and a half off the wall's face,
+        // is the same line; a door or a break is still closed between the
+        // face's ends, not on the average of all there is along it in view.
+        let far = [[20.0, 0.0015], [30.0, 0.0015]];
+        let mut lines = wall_with_door();
+        lines.push(far);
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[2.0, 0.0], [2.9, 0.0]])), "{out:?}");
+        let lines = vec![[[0.0, 0.0], [2.0, 0.0]], [[2.04, 0.0], [6.0, 0.0]], far];
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[2.0, 0.0], [2.04, 0.0]])), "{out:?}");
+    }
+
+    #[test]
     fn openings_wider_than_the_limit_stay_open() {
         assert!(close(&wall_with_door(), 0.002, 0.1, 0.8, 1.0).is_empty());
     }
@@ -337,6 +371,27 @@ mod tests {
         let mut lines = wall_with_door();
         lines.push([[2.45, -1.0], [2.45, 1.0]]);
         assert!(close(&lines, 0.002, 0.1, 6.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_line_that_only_reaches_a_door_does_not_keep_it_open() {
+        // The face steps 1.5 mm at the door, so the door is closed on a
+        // slant. A partition drawn to the face beside it, ending a few
+        // hundredths of a millimetre past that slant, leaves the door to be
+        // closed; a third of a millimetre past, or on into the wall, it
+        // crosses the door and keeps it open. Drawn either way.
+        let mut lines = wall_with_door();
+        lines[1] = [[2.9, -0.0015], [6.0, -0.0015]];
+        lines[5] = [[2.9, -0.0015], [2.9, 0.2]];
+        let door = [[2.0, 0.0], [2.9, -0.0015]];
+        for (end, closed) in [(0.00003, true), (0.0003, false), (0.1, false)] {
+            for partition in [[[2.02, -1.0], [2.02, end]], [[2.02, end], [2.02, -1.0]]] {
+                let mut lines = lines.clone();
+                lines.push(partition);
+                let out = close(&lines, 0.005, 0.1, 6.0, 1.0);
+                assert_eq!(out.iter().any(|&l| near(l, door)), closed, "{partition:?}: {out:?}");
+            }
+        }
     }
 
     #[test]

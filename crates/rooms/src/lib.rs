@@ -17,18 +17,15 @@
 //!    engineer's (a slab edge, a beam) leave no slivers.
 
 pub mod boq;
+mod grid;
 mod openings;
 mod plan;
 pub mod repeats;
 pub mod xlsx;
 
+use grid::Grid;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::float::single::SingleFloatOverlay;
-use i_overlay::float::slice::FloatSlice;
-use i_overlay::mesh::float::outline::offset::OutlineOffset;
-use i_overlay::mesh::float::stroke::offset::StrokeOffset;
-use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
 use std::collections::HashMap;
 
 pub use plan::{
@@ -173,15 +170,21 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     let closures =
         openings::close(&plan.lines, width, s.join_m / s.unit_m, s.max_opening_m / s.unit_m, s.max_wall_m / s.unit_m);
 
-    // Work near the origin: drawings can sit a million units away from it.
-    let origin = plan.lines[0][0];
-    let local = |p: [f64; 2]| [p[0] - origin[0], p[1] - origin[1]];
-    let world = |p: &[f64; 2]| [p[0] + origin[0], p[1] + origin[1]];
+    // One grid for every step, whatever else is in view; work near the
+    // plan, as drawings can sit a million units from their origin.
+    let grid = Grid::new(s.unit_m, plan.lines[0][0]);
+    let local = |p: [f64; 2]| grid.local(p);
+    let world = |p: &[f64; 2]| grid.world(*p);
     // Lines the engineer drew close spaces too, but don't open or close doors.
-    let paths: Vec<Contour> =
-        plan.lines.iter().chain(&closures).chain(extra).map(|[a, b]| vec![local(*a), local(*b)]).collect();
-    let style = StrokeStyle::new(width).start_cap(LineCap::Square).end_cap(LineCap::Square);
-    let shapes = paths.stroke(style, false);
+    let paths: Vec<Contour> = plan
+        .lines
+        .iter()
+        .chain(&closures)
+        .chain(extra)
+        .filter(|l| l.iter().all(|p| grid.holds(*p)))
+        .map(|[a, b]| vec![local(*a), local(*b)])
+        .collect();
+    let shapes = grid.stroke(&paths, width);
 
     // Holes in the merged lines are the enclosed spaces.
     let holes: Vec<Hole> = shapes
@@ -198,7 +201,7 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         let best = holes
             .iter()
             .enumerate()
-            .filter(|(_, h)| h.boxes_overlap(p, p) && contains(&h.contour, p))
+            .filter(|(_, h)| grid.holds(label.at) && h.boxes_overlap(p, p) && contains(&h.contour, p))
             .min_by(|a, b| a.1.area.total_cmp(&b.1.area))
             .map(|(i, _)| i);
         match best {
@@ -213,16 +216,20 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     let m2 = s.unit_m * s.unit_m;
     let mut rooms = Vec::new();
     // Shapes are measured on the lines' centres, as AutoCAD measures a
-    // boundary drawn on them: a space's edge is half a line width out.
-    let offset =
-        |region: Contour, by: f64| vec![region].outline(&OutlineStyle::new(by).line_join(LineJoin::Miter(0.1)));
+    // boundary drawn on them: a space's edge is half a line width out. Where
+    // lines meet at an angle (round a column, say), their square ends leave
+    // teeth a fraction of a millimetre proud; growing a tooth's corners
+    // throws spikes far out, so they go first.
+    let offset = |region: &Contour, by: f64| {
+        let region = grid.simplify(region);
+        if region.is_empty() { Vec::new() } else { grid.outline(&[region], by) }
+    };
     let reversed = |c: &Contour| c.iter().rev().copied().collect::<Contour>();
     for (ri, room) in holes.iter().enumerate().filter(|&(i, _)| is_room[i]) {
         // A hole's contour runs clockwise, a region's anticlockwise. Out to
         // the centres and then on, to fill what stands in from the walls up
         // to `fill_m` thick, and back.
-        let filled = offset(reversed(&room.contour), half + fill)
-            .outline(&OutlineStyle::new(-fill).line_join(LineJoin::Miter(0.1)));
+        let filled = grid.outline(&offset(&reversed(&room.contour), half + fill).concat(), -fill);
 
         // Take off rooms standing inside this one (to the centres of their
         // outer walls), and any other room or space the filling reached
@@ -235,18 +242,24 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
             }
             if room.holds(q) {
                 if is_room[qi] {
-                    cut.extend(offset(shapes[q.shape][0].clone(), -half).into_iter().flatten());
+                    cut.extend(offset(&shapes[q.shape][0], -half).into_iter().flatten());
                 }
             } else if (is_room[qi] || is_space(q, half, s.unit_m))
                 && q.boxes_overlap([room.min[0] - fill, room.min[1] - fill], [room.max[0] + fill, room.max[1] + fill])
             {
-                cut.extend(offset(reversed(&q.contour), half).into_iter().flatten());
+                cut.extend(offset(&reversed(&q.contour), half).into_iter().flatten());
             }
         }
-        let result =
-            if cut.is_empty() { filled } else { filled.overlay(&cut, OverlayRule::Difference, FillRule::NonZero) };
-        // The biggest piece is the room; filling never splits it, cutting rarely does.
-        let Some(piece) = result.into_iter().max_by(|a, b| signed_area(&a[0]).total_cmp(&signed_area(&b[0]))) else {
+        let result = if cut.is_empty() {
+            filled
+        } else {
+            grid.overlay(&filled.concat(), &cut, OverlayRule::Difference, FillRule::NonZero)
+        };
+        // The biggest piece is the room; filling never splits it, cutting
+        // rarely does. Where three edges meet at a point, growing and
+        // shrinking can leave a spike of no width as long as the fill, which
+        // would count twice over as wall.
+        let Some(piece) = biggest(result).and_then(|p| grid.simplify_shape(&p)) else {
             continue;
         };
         let area: f64 = piece.iter().map(|c| signed_area(c)).sum::<f64>().abs();
@@ -284,14 +297,22 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
 /// The rooms of `base` divided by the engineer's lines, with the spaces only
 /// those lines close, and each of the engineer's outlines a space of its own.
 fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
-    let origin = plan.lines[0][0];
-    let local = |p: &[f64; 2]| [p[0] - origin[0], p[1] - origin[1]];
-    let world = |p: &[f64; 2]| [p[0] + origin[0], p[1] + origin[1]];
+    // The grid `detect` works on; rooms' outlines go back onto its lattice,
+    // within half a micrometre.
+    let grid = Grid::new(s.unit_m, plan.lines[0][0]);
+    let local = |p: &[f64; 2]| grid.local(*p);
+    let world = |p: &[f64; 2]| grid.world(*p);
     let to_local = |c: &Vec<[f64; 2]>| c.iter().map(local).collect::<Contour>();
-    let splits: Vec<Contour> = plan.splits.iter().map(|[a, b]| vec![local(a), local(b)]).collect();
+    let splits: Vec<Contour> = plan
+        .splits
+        .iter()
+        .filter(|l| l.iter().all(|p| grid.holds(*p)))
+        .map(|[a, b]| vec![local(a), local(b)])
+        .collect();
     let zones: Vec<Contour> = plan
         .zones
         .iter()
+        .filter(|z| z.iter().all(|p| grid.holds(*p)))
         .map(|z| {
             let mut z = to_local(z);
             if z.len() > 1 && z.first() == z.last() {
@@ -310,14 +331,14 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
         if splits.is_empty() {
             shapes.push(outline);
         } else {
-            shapes.extend(outline.slice_by(&splits, FillRule::EvenOdd));
+            shapes.extend(grid.slice(&outline, &splits));
         }
     }
     // Untagged spaces, out to the lines' centres as rooms are.
     let half = s.gap_m / s.unit_m / 2.0;
     let to_centres = |c: &Vec<[f64; 2]>| -> Vec<Vec<Contour>> {
         let region: Contour = c.iter().rev().map(local).collect();
-        vec![region].outline(&OutlineStyle::new(half).line_join(LineJoin::Miter(0.1)))
+        grid.outline(&[region], half)
     };
     let mut spaces: Vec<Vec<Contour>> = base.untagged.iter().flat_map(|u| to_centres(&u.outline)).collect();
     if !splits.is_empty() {
@@ -341,7 +362,8 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     // Each outline is one space, taken out of whatever it overlaps.
     outlined.resize(shapes.len(), false);
     for z in &zones {
-        let cut = |sh: &Vec<Contour>| sh.overlay(z, OverlayRule::Difference, FillRule::EvenOdd);
+        let cut =
+            |sh: &Vec<Contour>| grid.overlay(sh, std::slice::from_ref(z), OverlayRule::Difference, FillRule::EvenOdd);
         let (mut next, mut flags) = (Vec::new(), Vec::new());
         for (sh, &o) in shapes.iter().zip(&outlined) {
             for piece in cut(sh) {
@@ -354,6 +376,10 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
         shapes.push(vec![z.clone()]);
         outlined.push(true);
     }
+
+    // No corner cutting off less than a square millimetre, as `detect` leaves rooms.
+    let (shapes, outlined): (Vec<_>, Vec<_>) =
+        shapes.iter().zip(outlined).filter_map(|(sh, o)| Some((grid.simplify_shape(sh)?, o))).unzip();
 
     // Tags and measures.
     let tol = 2.0 * s.gap_m / s.unit_m;
@@ -401,6 +427,11 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     found.rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     found.untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     found
+}
+
+/// The shape with the largest outside.
+fn biggest(shapes: Vec<Vec<Contour>>) -> Option<Vec<Contour>> {
+    shapes.into_iter().max_by(|a, b| signed_area(&a[0]).total_cmp(&signed_area(&b[0])))
 }
 
 /// How much of `line` runs inside `shape`, more than `tol` from its edges.
@@ -1066,5 +1097,168 @@ mod tests {
         for no in ["560 m", "غرفة", "-", "WC", "G-", "GROUND-1", "12345", "مكتب 2"] {
             assert!(!is_room_number(no), "{no}");
         }
+    }
+
+    /// A 10 × 6 m room at `at`, turned by `turn` radians, with a round column
+    /// of radius `r` on its south wall: drawn as 36 chords from 0°, as
+    /// circles are read, its centre `off` above the wall's face, which runs
+    /// into it from both sides and stops at the circle. Under the wall, its
+    /// other face.
+    fn column_room(at: [f64; 2], r: f64, off: f64, turn: f64) -> Plan {
+        let ring = column_ring(r, off);
+        let mut lines: Vec<[[f64; 2]; 2]> = (0..36).map(|k| [ring[k], ring[(k + 1) % 36]]).collect();
+        let x = (r * r - off * off).max(0.0).sqrt();
+        lines.extend([
+            [[-5.0, 0.0], [-x, 0.0]],
+            [[x, 0.0], [5.0, 0.0]],
+            [[5.0, 0.0], [5.0, 6.0]],
+            [[5.0, 6.0], [-5.0, 6.0]],
+            [[-5.0, 6.0], [-5.0, 0.0]],
+            [[-5.0, -0.385], [5.0, -0.385]],
+            [[-5.0, 0.0], [-5.0, -0.385]],
+            [[5.0, 0.0], [5.0, -0.385]],
+        ]);
+        let (c, s) = (turn.cos(), turn.sin());
+        let place = |p: [f64; 2]| [at[0] + c * p[0] - s * p[1], at[1] + s * p[0] + c * p[1]];
+        let tag = place([0.0, 3.0]);
+        Plan {
+            lines: lines.iter().map(|[a, b]| [place(*a), place(*b)]).collect(),
+            labels: vec![label("G-1", tag[0], tag[1])],
+            ..Plan::default()
+        }
+    }
+
+    fn column_ring(r: f64, off: f64) -> Vec<[f64; 2]> {
+        (0..36)
+            .map(|k| {
+                let a = (k as f64 * 10.0).to_radians();
+                [r * a.cos(), off + r * a.sin()]
+            })
+            .collect()
+    }
+
+    /// The perimeter of a [`column_room`] with the column cut round: 32 m,
+    /// less the wall's face across the column, plus the chords above it.
+    fn cut_round(r: f64, off: f64) -> f64 {
+        let ring = column_ring(r, off);
+        let (mut above, mut across) = (0.0, Vec::new());
+        for k in 0..36 {
+            let (p, q) = (ring[k], ring[(k + 1) % 36]);
+            if p[1] >= 0.0 && q[1] >= 0.0 {
+                above += dist(p, q);
+            } else if p[1] >= 0.0 || q[1] >= 0.0 {
+                let t = p[1] / (p[1] - q[1]);
+                across.push(p[0] + t * (q[0] - p[0]));
+                above += dist(p, q) * if p[1] >= 0.0 { t } else { 1.0 - t };
+            }
+        }
+        assert_eq!(across.len(), 2);
+        32.0 - (across[0] - across[1]).abs() + above
+    }
+
+    #[test]
+    fn a_wall_running_into_a_column_measures_the_same_in_any_view() {
+        let s = Settings::new(1.0);
+        let measure = |plan: &Plan| {
+            let found = find(plan, &s);
+            (found.rooms[0].area_m2, found.rooms[0].perimeter_m)
+        };
+        // 32 m round the room, less the column's width, plus its upper 18 chords.
+        let at = [512_345.67, -287_654.32];
+        let (area, perimeter) = measure(&column_room(at, 0.38, 0.0, 0.0));
+        let chords = 18.0 * 2.0 * 0.38 * 5f64.to_radians().sin();
+        assert!((perimeter - (32.0 - 0.76 + chords)).abs() < 1e-5, "{perimeter}");
+        assert!((perimeter - cut_round(0.38, 0.0)).abs() < 1e-5, "{perimeter}");
+        let half_column = 18.0 * 0.5 * 0.38 * 0.38 * 10f64.to_radians().sin();
+        assert!((area - (60.0 - half_column)).abs() < 1e-5, "{area}");
+
+        // Lines elsewhere in view change nothing: the room is measured on
+        // the same grid whatever else there is. (Only floats' last digits:
+        // the plan's first point is where local coordinates start.)
+        let mut wider = column_room(at, 0.38, 0.0, 0.0);
+        wider.lines.push([[at[0] + 50.0, at[1] + 50.0], [at[0] + 53.7, at[1] + 51.3]]);
+        wider.lines.insert(0, [[at[0] - 61.3, at[1] + 7.9], [at[0] - 60.0, at[1] - 4.4]]);
+        let (a, p) = measure(&wider);
+        assert!((a - area).abs() < 1e-9 && (p - perimeter).abs() < 1e-9, "{a} {p}");
+
+        // A copy of the floor beside it measures the same, in one view.
+        let mut two = column_room(at, 0.38, 0.0, 0.0);
+        let copy = column_room([at[0] + 85.0, at[1]], 0.38, 0.0, 0.0);
+        two.lines.extend(copy.lines);
+        two.labels.extend(copy.labels);
+        let found = find(&two, &s);
+        assert_eq!(found.rooms.len(), 2);
+        let (r0, r1) = (&found.rooms[0], &found.rooms[1]);
+        assert!(
+            (r0.perimeter_m - r1.perimeter_m).abs() < 1e-9 && (r0.area_m2 - r1.area_m2).abs() < 1e-9,
+            "{r0:?} {r1:?}"
+        );
+        assert!((r0.perimeter_m - perimeter).abs() < 1e-9, "{}", r0.perimeter_m);
+    }
+
+    #[test]
+    fn no_spike_is_left_where_a_wall_meets_a_column() {
+        // Where the wall's face meets a column, growing and shrinking the
+        // room can leave a spike of no width as long as the fill: 0.6 m more
+        // wall, or twice that, in one place and not 40 µm along.
+        let s = Settings::new(1.0);
+        let columns = [
+            (0.49692801320643315, -0.016123689105231345, 4.713186762204251, [512508.8477019056, -288045.1031302507]),
+            (0.39602833457335096, -0.00019973793596557156, 1.6324596096540305, [512032.8729978628, -288040.1516700528]),
+            (0.37420816386815176, -0.014247318855193553, 6.2811045106747025, [512385.14534376597, -288042.5382268097]),
+        ];
+        let along = [
+            [-1.6687548290924383e-5, 6.750796221436495e-6],
+            [6.773310658869659e-9, -4.443237743313273e-5],
+            [-1.268390478569711e-5, 2.947515565423248e-5],
+        ];
+        for ((r, off, turn, at), d) in columns.into_iter().zip(along) {
+            for at in [at, [at[0] + d[0], at[1] + d[1]]] {
+                let p = find(&column_room(at, r, off, turn), &s).rooms[0].perimeter_m;
+                assert!((p - cut_round(r, off)).abs() < 1e-4, "r {r}: {p}, not {}", cut_round(r, off));
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_nearly_as_wide_as_the_fill_draws_no_spike_into_the_room() {
+        // Growing the room round a column a little narrower than the fill
+        // leaves a notch of 10° under it; mitred back to its point, shrinking
+        // drew a spike 3 m up into the room, 5.7 m more wall. The column is
+        // filled over, cut round, or something between.
+        let (r, off, turn) = (0.275795990161611, -0.003388611577959305, 5.620404625474602);
+        let at = [511976.9758382121, -287218.9516113989];
+        let p = find(&column_room(at, r, off, turn), &Settings::new(1.0)).rooms[0].perimeter_m;
+        assert!(p > 32.0 - 1e-6 && p < cut_round(r, off) + 1e-3, "{p}");
+    }
+
+    #[test]
+    fn a_line_drawn_into_a_room_without_dividing_it_leaves_its_outline_as_it_was() {
+        // A room 10 × 6 m far from the drawing's origin, and a line the
+        // engineer drew from a wall 4 m into it. No corner is left where the
+        // line met the wall.
+        let at = [512_345.678, -287_654.321];
+        let mv = |[x, y]: [f64; 2]| [at[0] + x, at[1] + y];
+        let lines = rect(0.0, 0.0, 10.0, 6.0).into_iter().map(|[a, b]| [mv(a), mv(b)]).collect();
+        let splits = vec![[mv([0.0, 3.0]), mv([4.0, 3.7])]];
+        let plan = Plan { lines, labels: vec![label("G-1", at[0] + 7.0, at[1] + 4.5)], splits, ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 1);
+        let room = &found.rooms[0];
+        assert!((room.area_m2 - 60.0).abs() < 1e-6 && (room.perimeter_m - 32.0).abs() < 1e-6, "{room:?}");
+        assert_eq!(room.outline.iter().map(|c| c.len()).sum::<usize>(), 4, "{:?}", room.outline);
+    }
+
+    #[test]
+    fn a_plan_far_from_the_drawings_origin_is_measured() {
+        // Northings in the southern half of the UTM grid run up to 10,000 km.
+        let at = [712_345.678, 9_314_567.891];
+        let mv = |[x, y]: [f64; 2]| [at[0] + x, at[1] + y];
+        let lines = rect(0.0, 0.0, 10.0, 6.0).into_iter().map(|[a, b]| [mv(a), mv(b)]).collect();
+        let plan = Plan { lines, labels: vec![label("G-1", at[0] + 5.0, at[1] + 3.0)], ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 1, "{found:?}");
+        let room = &found.rooms[0];
+        assert!((room.area_m2 - 60.0).abs() < 1e-6 && (room.perimeter_m - 32.0).abs() < 1e-6, "{room:?}");
     }
 }

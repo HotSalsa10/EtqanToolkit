@@ -32,8 +32,9 @@ use crate::format::number;
 
 /// Background work shows nothing for its first 300 ms (DESIGN §7).
 const REVEAL_AFTER: Duration = Duration::from_millis(300);
-/// More wall lines than this in view take too long to measure (139,581 lines
-/// take about 5 s); the user is asked to zoom in to one floor.
+/// More wall lines than this in view take too long to measure (a whole D01
+/// sheet, 142,635 lines, takes about 17 s); the user is asked to zoom in to
+/// one floor.
 pub(crate) const MAX_LINES: usize = 150_000;
 
 /// Column widths of the rooms table, shared by its header and rows.
