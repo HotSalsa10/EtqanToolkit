@@ -48,9 +48,16 @@ pub struct Settings {
     /// The thickest wall, in metres: an opening's two faces are no further apart.
     pub max_wall_m: f64,
     /// Partitions, wall stubs and pilasters standing in a room, up to this
-    /// thick, are not taken off its area (metres).
+    /// thick, are not taken off its area (metres). One drawn exactly this
+    /// thick is filled however its corners fall on the lattice.
     pub fill_m: f64,
 }
+
+/// How far filling reaches past half of [`Settings::fill_m`], in metres:
+/// ten lattice steps. 0.6 m is a common module, and a pilaster drawn exactly
+/// that thick, turned or moved at random, came out cut round about half the
+/// time, as its corners fell on the lattice.
+const FILL_SPARE_M: f64 = 1e-5;
 
 impl Settings {
     pub fn new(unit_m: f64) -> Settings {
@@ -212,7 +219,7 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     let is_room: Vec<bool> = tags_of.iter().map(|t| !t.is_empty()).collect();
 
     let half = width / 2.0;
-    let fill = s.fill_m / s.unit_m / 2.0;
+    let fill = (s.fill_m / 2.0 + FILL_SPARE_M) / s.unit_m;
     let m2 = s.unit_m * s.unit_m;
     let mut rooms = Vec::new();
     // Shapes are measured on the lines' centres, as AutoCAD measures a
@@ -1260,5 +1267,46 @@ mod tests {
         assert_eq!(found.rooms.len(), 1, "{found:?}");
         let room = &found.rooms[0];
         assert!((room.area_m2 - 60.0).abs() < 1e-6 && (room.perimeter_m - 32.0).abs() < 1e-6, "{room:?}");
+    }
+
+    #[test]
+    fn a_pilaster_as_thick_as_the_fill_is_filled_however_it_is_drawn() {
+        // 0.6 m is a common module and the fill's limit. A pilaster that
+        // thick, turned or moved, came out filled or cut round as its
+        // corners fell on the lattice. Ten micrometres over, it is still
+        // filled; a millimetre over, cut round.
+        let place = |turn: f64, at: [f64; 2]| {
+            let (s, c) = turn.to_radians().sin_cos();
+            move |[x, y]: [f64; 2]| [at[0] + x * c - y * s, at[1] + x * s + y * c]
+        };
+        // Exactly the module, then just over, turned and moved: 40
+        // placements, about half of which cut it round before.
+        let placements: Vec<(f64, [f64; 2])> = (0..40)
+            .map(|k| (k as f64 * 0.9137, [k as f64 * 13.000_000_37, -(k as f64) * 7.123_456_789]))
+            .chain([(-17.0, [712_345.678, 9_314_567.891])])
+            .collect();
+        let mut wrong = Vec::new();
+        for (thick, filled) in [(0.6, true), (0.600_01, true), (0.601, false)] {
+            for &(turn, at) in &placements {
+                let mv = place(turn, at);
+                let mut lines = rect(0.0, 0.0, 6.0, 4.0);
+                // Standing 0.3 m in from the bottom wall.
+                lines.extend([
+                    [[2.0, 0.0], [2.0, 0.3]],
+                    [[2.0, 0.3], [2.0 + thick, 0.3]],
+                    [[2.0 + thick, 0.3], [2.0 + thick, 0.0]],
+                ]);
+                let lines = lines.into_iter().map(|[a, b]| [mv(a), mv(b)]).collect();
+                let tag = mv([4.0, 2.0]);
+                let plan = Plan { lines, labels: vec![label("G-1", tag[0], tag[1])], ..Plan::default() };
+                let found = find(&plan, &Settings::new(1.0));
+                let (area, walls) = if filled { (24.0, 20.0) } else { (24.0 - thick * 0.3, 20.6) };
+                match found.rooms.first() {
+                    Some(r) if (r.area_m2 - area).abs() < 1e-4 && (r.perimeter_m - walls).abs() < 1e-4 => {}
+                    r => wrong.push(format!("{thick} m turned {turn}°: {:?}", r.map(|r| (r.area_m2, r.perimeter_m)))),
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
