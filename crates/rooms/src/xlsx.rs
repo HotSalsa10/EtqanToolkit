@@ -5,6 +5,7 @@ use std::path::Path;
 
 use rust_xlsxwriter::{Format, FormatAlign, FormatBorder, Formula, Workbook, Worksheet, XlsxError};
 
+use crate::bill::{open_note, repeats_note};
 use crate::boq::{Measure, Setup, TakeOff};
 use crate::repeats::Repeat;
 use crate::{Found, Label};
@@ -152,19 +153,6 @@ fn workbook(
     Ok(book)
 }
 
-/// The warning for room numbers found more than once ([`crate::repeats`]),
-/// which may be rooms counted twice.
-fn repeats_note(repeats: &[Repeat]) -> Option<String> {
-    let numbers: Vec<&str> = repeats.iter().map(|r| r.number.as_str()).collect();
-    let list = crate::repeats::number_list(&numbers, " إلى ", "، ", "، ");
-    let times = if repeats.iter().all(|r| r.times == 2) { "مرتين" } else { "أكثر من مرة" };
-    match repeats.len() {
-        0 => None,
-        1 => Some(format!("تنبيه: ظهر رقم الغرفة {list} {times} عند القياس، فقد تكون الغرفة محسوبة {times}.")),
-        _ => Some(format!("تنبيه: ظهرت أرقام الغرف {list} {times} عند القياس، فقد تكون بعض الغرف محسوبة {times}.")),
-    }
-}
-
 /// A note under a table on `row`, across the table's columns (`widths`, in
 /// characters) and wrapped, so it prints with the table instead of running
 /// past its last column.
@@ -281,20 +269,6 @@ fn boq_sheets(
     sheet.set_freeze_panes(1, 0)?;
     book.push_worksheet(parts);
     Ok(())
-}
-
-/// The rooms sheet's note on tags that weren't measured: said, never
-/// dropped, with why.
-fn open_note(found: &Found, labels: &[Label]) -> Option<String> {
-    let open: Vec<&str> = found.open_tags.iter().filter_map(|&i| labels.get(i)).map(|l| l.text.trim()).collect();
-    // Detection stopped at lines packed like hatching: only the engineer's
-    // outlines were measured, and an outline isn't missing around these.
-    let why = if found.crowded {
-        "خطوط الجدران متراصة كالتهشير"
-    } else {
-        "حدودها غير مغلقة"
-    };
-    (!open.is_empty()).then(|| format!("لم تُقَس هذه الغرف لأن {why}: {}", open.join("، ")))
 }
 
 #[cfg(test)]

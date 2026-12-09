@@ -241,7 +241,7 @@ fn ascii_digit(c: char) -> Option<char> {
 }
 
 /// What a unit measures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnitKind {
     /// Square metres: floors, ceilings, walls to a height.
     Area,

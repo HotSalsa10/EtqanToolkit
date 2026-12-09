@@ -16,6 +16,7 @@
 //!    not the lines, keeps every square metre: lines drawn close beside the
 //!    engineer's (a slab edge, a beam) leave no slivers.
 
+pub mod bill;
 pub mod boq;
 mod grid;
 pub mod items;
