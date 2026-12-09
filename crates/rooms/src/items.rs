@@ -175,14 +175,23 @@ impl ItemKey {
     }
 }
 
+/// What may close a number before its words: "4-1) بلاط", "4-1: بلاط".
+const CLOSERS: [char; 6] = [')', ']', ':', ';', ',', '،'];
+
 /// The key `item` is matched by: "٤-١ بلاط", "4.1 بلاط" and "4-1 بلاط" are
 /// all number 4-1; "بلاط" is its words. `None` for an empty item.
+///
+/// The number is the item's first word. A word typed straight after it
+/// still leaves a number when the number has a dash ("4-1بلاط"); a size
+/// does not ("60x60 بلاط", "1.20م وزرة"), or two tiles of one width would
+/// be one item.
 pub fn item_key(item: &str) -> Option<ItemKey> {
     let text = item.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
         return None;
     }
-    let lead: String = text
+    let word = text.split(' ').next().unwrap_or_default();
+    let lead: String = word
         .chars()
         .map(|c| match c {
             '.' | '/' | '–' | '—' => '-',
@@ -191,9 +200,16 @@ pub fn item_key(item: &str) -> Option<ItemKey> {
         .take_while(|c| c.is_ascii_digit() || *c == '-')
         .collect();
     let number = lead.trim_end_matches('-');
-    let is_number = !number.is_empty()
+    let well_formed = !number.is_empty()
         && number.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
-    Some(if is_number { ItemKey::Number(number.to_string()) } else { ItemKey::Text(text) })
+    // Each character of the lead stands for one of the word's.
+    let read = lead.chars().count();
+    let dashed = word.chars().take(read).any(|c| matches!(c, '-' | '–' | '—'));
+    let alone = match word.chars().nth(read) {
+        None => true,
+        Some(next) => dashed && next.is_alphabetic() || CLOSERS.contains(&next),
+    };
+    Some(if well_formed && alone { ItemKey::Number(number.to_string()) } else { ItemKey::Text(text) })
 }
 
 /// The words after an item's number: "بلاط تيرازو" for "4-1 بلاط تيرازو";
@@ -205,6 +221,7 @@ pub fn item_label(item: &str) -> &str {
             .trim_start_matches(|c: char| {
                 c.is_ascii_digit() || ascii_digit(c).is_some() || matches!(c, '-' | '.' | '/' | '–' | '—')
             })
+            .trim_start_matches(CLOSERS)
             .trim(),
         _ => item,
     }
@@ -357,6 +374,19 @@ mod tests {
             assert!(matches!(item_key(text), Some(ItemKey::Text(_))), "{text}");
         }
         assert_eq!(item_key("  "), None);
+        // A size is not a number: tiles of two sizes are two items.
+        for text in ["60x60 بلاط", "60×60 بلاط", "60*60 بلاط", "60x120 بلاط", "1.20م وزرة", "30سم بلاط", "4.1بلاط"]
+        {
+            assert_eq!(item_key(text), Some(ItemKey::Text(text.into())), "{text}");
+        }
+        assert_eq!(item_label("60x60 بلاط"), "60x60 بلاط");
+        assert_eq!(item_key("4-1×2 بلاط"), Some(ItemKey::Text("4-1×2 بلاط".into())));
+        // A number closed before its words, or with them typed straight on.
+        for (item, key) in [("4–1Carpet", "4-1"), ("4-1) بلاط", "4-1"), ("4-1: بلاط", "4-1"), ("11، سجاد", "11")]
+        {
+            assert_eq!(item_key(item), number(key), "{item}");
+        }
+        assert_eq!((item_label("4-1) بلاط"), item_label("11: سجاد")), ("بلاط", "سجاد"));
     }
 
     #[test]

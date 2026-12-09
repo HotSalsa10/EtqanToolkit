@@ -1231,6 +1231,12 @@ mod tests {
             checks[0].text(&t, None),
             "4-1 is written two ways, «4-1 Carpet» and «٤-١ Carpet tiles»; they count as one item."
         );
+        // Tiles of two sizes are two items: a size is not a number.
+        setup.types[0].finishes = vec![finish("60x60 Tiles", Measure::Floor)];
+        setup.types[1].finishes = vec![finish("60x120 Tiles", Measure::Floor)];
+        let t = take_off(&found, &setup);
+        assert_eq!(t.lines.iter().map(|l| l.item.as_str()).collect::<Vec<_>>(), ["60x60 Tiles", "60x120 Tiles"]);
+        assert!(t.checks(None).is_empty());
     }
 
     #[test]
