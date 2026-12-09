@@ -1125,7 +1125,7 @@ impl Workspace {
             let before = r.setup().clone();
             r.change(None, cx, |s| match take {
                 Take::Everything => *s = setup,
-                Take::RoomTypes => s.take_types(&setup.types),
+                Take::RoomTypes => s.take_types(&setup.types, setup.item_list.as_ref()),
             });
             *r.setup() != before
         });

@@ -249,6 +249,10 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         for l in &take.lines {
             println!("{:>12.2} {:<3} {}", l.quantity, l.unit, l.item);
         }
+        let list = setup.item_list.as_deref();
+        for check in take.checks(list) {
+            println!("check: {}", check.text(&take, list));
+        }
         if !take.untyped.is_empty() {
             println!("rooms without a type: {}", take.untyped_rooms(&found).join(", "));
         }

@@ -1,0 +1,442 @@
+//! The office's item list (ADR-0007), and how a finish is matched to one of
+//! its items: by the item's number, however the engineer wrote it.
+//!
+//! The list is the office's own bill workbook read row by row: its sections,
+//! sub-headings, clauses and items, word for word. A finish names an item as
+//! free text, its number first ("4-1 بلاط تيرازو"); the number binds it, so a
+//! label that has drifted from the list's wording still finds its item, and
+//! "٤-١" or "4.1" finds it too. The item's unit decides how it may be
+//! measured: an area item on floors, ceilings or walls, a length item along
+//! the walls. Counted items, lump sums and volumes are typed in the bill.
+
+use serde::{Deserialize, Serialize};
+
+/// The office's item list, read from its bill workbook: its rows in order,
+/// text exactly as written, ends trimmed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemList {
+    /// The workbook's file name, never its folder.
+    pub source: String,
+    /// The sheet the list was read from.
+    pub sheet: String,
+    /// The header's labels and values, in order ("المشروع  /", …).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub header: Vec<(String, String)>,
+    /// The label beside the bill's total ("إجمالي تكلفة الاعمال المعمارية:").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub total_label: String,
+    /// The band above the headings ("الأعمال المعمارية").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub band: String,
+    pub rows: Vec<BillRow>,
+    /// What couldn't be read cleanly, kept while the list is in use.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<ListIssue>,
+}
+
+/// One row of the list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BillRow {
+    /// A section: a whole number and its title ("4", "أعمال تبليط الأرضيات").
+    Section { number: String, title: String },
+    /// A sub-heading inside a section ("7-1", "الأبواب المعدنية :").
+    Heading { number: String, title: String },
+    /// Words that belong to the bill but price nothing, numbered as written:
+    /// "-", "" or "5-1".
+    Clause { number: String, text: String },
+    /// An item to price.
+    Item {
+        number: String,
+        text: String,
+        /// As written ("م2", "م.ط", "عدد", "مقطوعية").
+        unit: String,
+        /// The workbook's unit price, when it had one (an estimate).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        price: Option<f64>,
+    },
+}
+
+impl BillRow {
+    /// The number as written.
+    pub fn number(&self) -> &str {
+        match self {
+            BillRow::Section { number, .. }
+            | BillRow::Heading { number, .. }
+            | BillRow::Clause { number, .. }
+            | BillRow::Item { number, .. } => number,
+        }
+    }
+
+    /// The title, the clause's words or the item's description.
+    pub fn text(&self) -> &str {
+        match self {
+            BillRow::Section { title, .. } | BillRow::Heading { title, .. } => title,
+            BillRow::Clause { text, .. } | BillRow::Item { text, .. } => text,
+        }
+    }
+}
+
+impl ItemList {
+    /// The title of the section row `row` is in; empty before the first.
+    pub fn section_title(&self, row: usize) -> &str {
+        self.rows[..=row.min(self.rows.len().saturating_sub(1))]
+            .iter()
+            .rev()
+            .find_map(|r| match r {
+                BillRow::Section { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .unwrap_or("")
+    }
+
+    /// The row of the section numbered as `number`'s first part ("10" for
+    /// "10-5"), where an item the list doesn't have goes.
+    pub fn section_for(&self, number: &str) -> Option<usize> {
+        let first = ItemKey::Number(number.split('-').next()?.to_string());
+        self.rows
+            .iter()
+            .position(|r| matches!(r, BillRow::Section { .. }) && item_key(r.number()) == Some(first.clone()))
+    }
+}
+
+/// What the import couldn't read cleanly. Rows are the workbook's, from 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "issue", rename_all = "snake_case")]
+pub enum ListIssue {
+    SectionTwice { number: String, rows: [u32; 2] },
+    ItemTwice { number: String, rows: [u32; 2] },
+    HeadingsWithoutItems { numbers: Vec<String> },
+    ItemWithoutNumber { row: u32 },
+    NumberReadAsDate { row: u32, value: String },
+    UnknownUnit { row: u32, unit: String },
+    OtherSheet { name: String },
+}
+
+impl ListIssue {
+    /// What the engineer reads in Issues and the CLI.
+    pub fn text(&self) -> String {
+        match self {
+            ListIssue::SectionTwice { number, rows } => {
+                format!("Section {number} appears twice (rows {} and {}).", rows[0], rows[1])
+            }
+            ListIssue::ItemTwice { number, rows } => {
+                format!("Item {number} appears twice (rows {} and {}); finishes use the first.", rows[0], rows[1])
+            }
+            ListIssue::HeadingsWithoutItems { numbers } => {
+                let (verb, they) =
+                    if numbers.len() == 1 { ("has", "it is a heading") } else { ("have", "they are headings") };
+                format!(
+                    "{} {verb} no unit and nothing numbered under {}, so {they}.",
+                    and_list(numbers),
+                    if numbers.len() == 1 { "it" } else { "them" }
+                )
+            }
+            ListIssue::ItemWithoutNumber { row } => {
+                format!("Row {row}: an item without a number; finishes can't use it.")
+            }
+            ListIssue::NumberReadAsDate { row, value } => format!(
+                "Row {row}: the item number reads {value}, so Excel took it for a date. Format the column as Text in the office's file, type the number again and import again."
+            ),
+            ListIssue::UnknownUnit { row, unit } => {
+                format!("Row {row}: unit «{unit}» isn't one the app knows; the item keeps it as written.")
+            }
+            ListIssue::OtherSheet { name } => format!("Sheet {name} also has bill columns; only the first was read."),
+        }
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// How a finish or a list item is matched: by its number when it starts with
+/// one, else by its words.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ItemKey {
+    /// Digits joined by "-" ("4-1"), whatever digits and separators were typed.
+    Number(String),
+    /// The whole text, trimmed, its spaces joined.
+    Text(String),
+}
+
+impl ItemKey {
+    /// The number, or the words.
+    pub fn as_str(&self) -> &str {
+        match self {
+            ItemKey::Number(s) | ItemKey::Text(s) => s,
+        }
+    }
+}
+
+/// The key `item` is matched by: "٤-١ بلاط", "4.1 بلاط" and "4-1 بلاط" are
+/// all number 4-1; "بلاط" is its words. `None` for an empty item.
+pub fn item_key(item: &str) -> Option<ItemKey> {
+    let text = item.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    let lead: String = text
+        .chars()
+        .map(|c| match c {
+            '.' | '/' | '–' | '—' => '-',
+            c => ascii_digit(c).unwrap_or(c),
+        })
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    let number = lead.trim_end_matches('-');
+    let is_number = !number.is_empty()
+        && number.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    Some(if is_number { ItemKey::Number(number.to_string()) } else { ItemKey::Text(text) })
+}
+
+/// The words after an item's number: "بلاط تيرازو" for "4-1 بلاط تيرازو";
+/// the whole item, trimmed, when it has no number.
+pub fn item_label(item: &str) -> &str {
+    let item = item.trim();
+    match item_key(item) {
+        Some(ItemKey::Number(_)) => item
+            .trim_start_matches(|c: char| {
+                c.is_ascii_digit() || ascii_digit(c).is_some() || matches!(c, '-' | '.' | '/' | '–' | '—')
+            })
+            .trim(),
+        _ => item,
+    }
+}
+
+/// The first line of `text` as a pick writes it: up to a line break or a run
+/// of three spaces, cut after a word to at most `max` characters.
+pub fn short_text(text: &str, max: usize) -> String {
+    let first = text.lines().next().unwrap_or("");
+    let first = first.split("   ").next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    if first.chars().count() <= max {
+        return first;
+    }
+    let mut out = String::new();
+    for word in first.split(' ') {
+        if out.chars().count() + usize::from(!out.is_empty()) + word.chars().count() > max {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.is_empty() { first.chars().take(max).collect() } else { out }
+}
+
+/// An Arabic-Indic or Persian digit as its ASCII digit.
+fn ascii_digit(c: char) -> Option<char> {
+    match c {
+        '\u{660}'..='\u{669}' => char::from_digit(c as u32 - 0x660, 10),
+        '\u{6F0}'..='\u{6F9}' => char::from_digit(c as u32 - 0x6F0, 10),
+        _ => None,
+    }
+}
+
+/// What a unit measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitKind {
+    /// Square metres: floors, ceilings, walls to a height.
+    Area,
+    /// Metres along the walls.
+    Length,
+    /// A count (عدد).
+    Count,
+    /// A lump sum (مقطوعية).
+    Lump,
+    /// Cubic metres.
+    Volume,
+    /// A unit the app doesn't know.
+    Other,
+}
+
+impl UnitKind {
+    /// The app measures this kind on rooms.
+    pub fn measured(self) -> bool {
+        matches!(self, UnitKind::Area | UnitKind::Length)
+    }
+}
+
+/// What `unit` measures, however it is written: "م2", "م²" and "متر مربع"
+/// are areas; "م.ط", "متر طولي" and "م" lengths; "عدد" and "بالعدد" counts;
+/// "مقطوعية" and "مقطوعه" lump sums.
+pub fn unit_kind(unit: &str) -> UnitKind {
+    let mut u: String = unit
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '\u{640}'))
+        .map(|c| match c {
+            'أ' | 'إ' | 'آ' => 'ا',
+            'ة' => 'ه',
+            '²' => '2',
+            '³' => '3',
+            c => ascii_digit(c).unwrap_or(c),
+        })
+        .flat_map(char::to_lowercase)
+        .collect();
+    for lead in ["بال", "ال"] {
+        if u.len() > lead.len() && u.starts_with(lead) {
+            u = u[lead.len()..].to_string();
+            break;
+        }
+    }
+    match u.as_str() {
+        "م2" | "مترمربع" | "ممربع" | "مترمسطح" | "m2" | "sqm" => UnitKind::Area,
+        "مط" | "مترطولي" | "مطولي" | "متر" | "م" | "lm" | "m" | "rm" => UnitKind::Length,
+        "عدد" | "نمره" | "قطعه" | "no" | "nr" | "pcs" => UnitKind::Count,
+        "مقطوعه" | "مقطوعيه" | "مقطوع" | "ls" => UnitKind::Lump,
+        "م3" | "مترمكعب" | "m3" => UnitKind::Volume,
+        _ => UnitKind::Other,
+    }
+}
+
+/// `s` as searches compare it: without tatweel and diacritics, alef forms as
+/// one, ى as ي, ة as ه, ؤ as و, ئ as ي, Arabic-Indic digits as ASCII, Latin
+/// letters in lower case, spaces joined.
+pub fn search_text(s: &str) -> String {
+    let folded: String = s
+        .chars()
+        .filter(|&c| !matches!(c, '\u{640}' | '\u{64B}'..='\u{65F}' | '\u{670}'))
+        .map(|c| match c {
+            'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+            'ى' => 'ي',
+            'ة' => 'ه',
+            'ؤ' => 'و',
+            'ئ' => 'ي',
+            c => ascii_digit(c).unwrap_or(c),
+        })
+        .flat_map(char::to_lowercase)
+        .collect();
+    folded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A finish's label agrees with its item unless none of its words of three
+/// letters or more (a leading ال dropped) is in the item's description or its
+/// section's title: a list renumbered under the finishes. An empty label
+/// always agrees.
+pub fn label_agrees(item_text: &str, section_title: &str, label: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        search_text(s)
+            .split(|c: char| !c.is_alphanumeric())
+            .map(|w| w.strip_prefix("ال").filter(|r| r.chars().count() >= 3).unwrap_or(w).to_string())
+            .filter(|w| w.chars().count() >= 3 && !w.chars().all(|c| c.is_ascii_digit()))
+            .collect()
+    };
+    let label = words(label);
+    if label.is_empty() {
+        return true;
+    }
+    let against = format!("{} {}", search_text(item_text), search_text(section_title));
+    label.iter().any(|w| against.contains(w.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn number(s: &str) -> Option<ItemKey> {
+        Some(ItemKey::Number(s.into()))
+    }
+
+    #[test]
+    fn item_keys_read_arabic_digits_dots_and_dashes() {
+        for item in ["4-1 بلاط", "٤-١ بلاط", "4.1 بلاط", "4/1 بلاط", "۴–۱ بلاط", "4-1بلاط", " 4-1. بلاط ", "4-1"]
+        {
+            assert_eq!(item_key(item), number("4-1"), "{item}");
+        }
+        assert_eq!(item_key("7-1-1 باب"), number("7-1-1"));
+        assert_eq!(item_key("11 سجاد"), number("11"));
+        assert_eq!(item_key("بلاط  تيرازو "), Some(ItemKey::Text("بلاط تيرازو".into())));
+        for text in ["- بند", "4--1 بلاط", "-4 بلاط"] {
+            assert!(matches!(item_key(text), Some(ItemKey::Text(_))), "{text}");
+        }
+        assert_eq!(item_key("  "), None);
+    }
+
+    #[test]
+    fn labels_are_the_words_after_the_number() {
+        assert_eq!(item_label("4-1 بلاط تيرازو"), "بلاط تيرازو");
+        assert_eq!(item_label(" ٤-١. بلاط "), "بلاط");
+        assert_eq!(item_label("4-1بلاط"), "بلاط");
+        assert_eq!(item_label("4-1"), "");
+        assert_eq!(item_label(" وزرة رخام "), "وزرة رخام");
+    }
+
+    #[test]
+    fn short_texts_end_at_the_first_line_and_a_word() {
+        assert_eq!(short_text("توريد وتركيب بلاط\nمقاس 40", 40), "توريد وتركيب بلاط");
+        assert_eq!(short_text("بلاط تيرازو   حسب المواصفات", 40), "بلاط تيرازو");
+        assert_eq!(short_text("one two three", 9), "one two");
+        assert_eq!(short_text("abcdefghij", 4), "abcd");
+    }
+
+    #[test]
+    fn sections_are_found_for_rows_and_numbers() {
+        let list = ItemList {
+            rows: vec![
+                BillRow::Clause { number: "-".into(), text: "عام".into() },
+                BillRow::Section { number: "4".into(), title: "أعمال تبليط الأرضيات".into() },
+                BillRow::Item { number: "4-1".into(), text: "بلاط".into(), unit: "م2".into(), price: None },
+                BillRow::Section { number: "١٠".into(), title: "الوزرات".into() },
+            ],
+            ..ItemList::default()
+        };
+        assert_eq!(list.section_title(0), "");
+        assert_eq!(list.section_title(2), "أعمال تبليط الأرضيات");
+        assert_eq!(list.section_for("4-9"), Some(1));
+        assert_eq!(list.section_for("10-5"), Some(3));
+        assert_eq!(list.section_for("7-1"), None);
+    }
+
+    #[test]
+    fn unit_kinds_cover_every_office_spelling() {
+        for (unit, kind) in [
+            ("م2", UnitKind::Area),
+            ("م²", UnitKind::Area),
+            ("متر مربع", UnitKind::Area),
+            ("M2", UnitKind::Area),
+            ("م.ط", UnitKind::Length),
+            ("م . ط ", UnitKind::Length),
+            ("متر طولي", UnitKind::Length),
+            ("متر", UnitKind::Length),
+            ("م", UnitKind::Length),
+            ("عدد", UnitKind::Count),
+            ("بالعدد", UnitKind::Count),
+            ("مقطوعة", UnitKind::Lump),
+            ("مقطوعه", UnitKind::Lump),
+            ("مقطوعية ", UnitKind::Lump),
+            ("بالمقطوعية", UnitKind::Lump),
+            ("م3", UnitKind::Volume),
+            ("طن", UnitKind::Other),
+            ("", UnitKind::Other),
+        ] {
+            assert_eq!(unit_kind(unit), kind, "{unit:?}");
+        }
+        assert!(UnitKind::Area.measured() && UnitKind::Length.measured() && !UnitKind::Count.measured());
+    }
+
+    #[test]
+    fn search_text_drops_diacritics_and_alef_forms() {
+        assert_eq!(search_text("أرضيَّات  الـمبنى"), search_text("ارضيات المبني"));
+        assert_eq!(search_text("إنارة"), "اناره");
+        assert_eq!(search_text("٤-١ Tiles"), "4-1 tiles");
+    }
+
+    #[test]
+    fn labels_agree_unless_no_word_matches() {
+        let item = "توريد وتركيب بلاط تيرازو مقاس 40×40 سم";
+        let section = "أعمال تبليط الأرضيات";
+        assert!(label_agrees(item, section, "بلاط تيرازو"));
+        assert!(label_agrees(item, section, "البلاط"));
+        assert!(label_agrees(item, section, "تبليط"));
+        assert!(label_agrees(item, section, ""));
+        assert!(label_agrees(item, section, "4-1"));
+        assert!(!label_agrees(item, section, "دهان بلاستيك"));
+    }
+}

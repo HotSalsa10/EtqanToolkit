@@ -18,6 +18,7 @@
 
 pub mod boq;
 mod grid;
+pub mod items;
 mod openings;
 mod plan;
 pub mod repeats;

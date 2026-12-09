@@ -11,10 +11,12 @@
 //! are its walls.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use etk_drawing::Rect;
 use serde::{Deserialize, Serialize};
 
+use crate::items::{BillRow, ItemKey, ItemList, UnitKind, item_key, item_label, label_agrees, short_text, unit_kind};
 use crate::{Found, Label, Plan, Room};
 
 /// What the engineer adds to a drawing's rooms. Saved with the drawing's
@@ -39,6 +41,10 @@ pub struct Setup {
     /// chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub names_layer: Option<String>,
+    /// The office's item list (ADR-0007), shared by every undo step. Left
+    /// out of files when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_list: Option<Arc<ItemList>>,
 }
 
 /// What a room's type is kept under: its number, or its name when it has
@@ -116,6 +122,14 @@ impl Measure {
         match self {
             Measure::Floor | Measure::Ceiling | Measure::Walls { .. } => "m²",
             Measure::WallLength => "m",
+        }
+    }
+
+    /// The kind of unit it gives: an area, or a length along the walls.
+    pub fn kind(self) -> UnitKind {
+        match self {
+            Measure::Floor | Measure::Ceiling | Measure::Walls { .. } => UnitKind::Area,
+            Measure::WallLength => UnitKind::Length,
         }
     }
 }
@@ -231,13 +245,18 @@ impl Setup {
 
     /// Add `types` to this setup's. One with a name already here gives that
     /// type its finishes, so the rooms that have it keep it; the others are
-    /// added after the types here, which keep their colours.
-    pub fn take_types(&mut self, types: &[RoomType]) {
+    /// added after the types here, which keep their colours. Their item
+    /// `list` comes too when this setup has none; one here stays, and the
+    /// finishes bind to it.
+    pub fn take_types(&mut self, types: &[RoomType], list: Option<&Arc<ItemList>>) {
         for t in types {
             match self.types.iter_mut().find(|mine| mine.name == t.name) {
                 Some(mine) => mine.finishes = t.finishes.clone(),
                 None => self.types.push(t.clone()),
             }
+        }
+        if self.item_list.is_none() {
+            self.item_list = list.cloned();
         }
     }
 
@@ -305,7 +324,8 @@ impl Saved {
 /// The quantities of a set of rooms.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TakeOff {
-    /// One per item and unit, in the items' number order.
+    /// One per item and unit: in the item list's order, then the rest in
+    /// their numbers' order.
     pub lines: Vec<Line>,
     /// Rooms without a type: counted in no item, listed so none is missed.
     pub untyped: Vec<usize>,
@@ -333,16 +353,216 @@ impl TakeOff {
         }
         out
     }
+
+    /// What the engineer should look at before handing in the bill, line by
+    /// line. `list` is the one the lines were bound to.
+    pub fn checks(&self, list: Option<&ItemList>) -> Vec<Check> {
+        let mut out = Vec::new();
+        for (i, l) in self.lines.iter().enumerate() {
+            if l.texts.len() > 1 {
+                out.push(Check::WrittenTwoWays { line: i });
+            }
+            match (l.binding, list) {
+                (Binding::NotInList, _) => out.push(Check::NotInList { line: i }),
+                (Binding::NotAnItem { .. }, _) => out.push(Check::NotAnItem { line: i }),
+                (Binding::UnitDiffers { .. }, _) => out.push(Check::UnitDiffers { line: i }),
+                (Binding::Unnumbered, _) => out.push(Check::Unnumbered { line: i }),
+                (Binding::Bound { row }, Some(list)) => {
+                    let Some(item) = list.rows.get(row) else { continue };
+                    let section = list.section_title(row);
+                    if let Some(t) = l.texts.iter().position(|t| !label_agrees(item.text(), section, item_label(t))) {
+                        out.push(Check::LabelDiffers { line: i, text: t });
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 /// One BOQ item.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
+    /// The item as the first finish wrote it.
     pub item: String,
     pub unit: &'static str,
     pub quantity: f64,
     /// Each room's share, in room order.
     pub parts: Vec<Part>,
+    /// What the line is matched by: its number, else its words.
+    pub key: ItemKey,
+    /// Every way the finishes wrote it, the first first, spaces joined.
+    pub texts: Vec<String>,
+    /// How it stands against the item list.
+    pub binding: Binding,
+}
+
+/// How a line stands against the office's item list. Rows index
+/// [`ItemList::rows`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binding {
+    /// There is no list: the measure decides the unit.
+    NoList,
+    /// The list's item at `row`.
+    Bound { row: usize },
+    /// Numbered, but the list has no such number.
+    NotInList,
+    /// The number is the list's section, sub-heading or clause at `row`.
+    NotAnItem { row: usize },
+    /// The list's item at `row` is in a unit measured another way (an area
+    /// item measured along the walls), or one the app can't measure.
+    UnitDiffers { row: usize },
+    /// No number to bind by.
+    Unnumbered,
+}
+
+/// How an item `key`, measured in `kind`, stands against `list`. A number
+/// the list has twice binds to its first item.
+pub fn bind(list: Option<&ItemList>, key: &ItemKey, kind: UnitKind) -> Binding {
+    let Some(list) = list else { return Binding::NoList };
+    if !matches!(key, ItemKey::Number(_)) {
+        return Binding::Unnumbered;
+    }
+    let mut other = None;
+    for (row, r) in list.rows.iter().enumerate() {
+        if item_key(r.number()).as_ref() != Some(key) {
+            continue;
+        }
+        match r {
+            BillRow::Item { unit, .. } if unit_kind(unit) == kind => return Binding::Bound { row },
+            BillRow::Item { .. } => return Binding::UnitDiffers { row },
+            _ => {
+                other.get_or_insert(row);
+            }
+        }
+    }
+    other.map_or(Binding::NotInList, |row| Binding::NotAnItem { row })
+}
+
+/// Something about a line ([`TakeOff::lines`]) to look at before handing in
+/// the bill.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// Finishes write the item more than one way; they count as one.
+    WrittenTwoWays { line: usize },
+    /// The list has no such number.
+    NotInList { line: usize },
+    /// The number is a section, sub-heading or clause.
+    NotAnItem { line: usize },
+    /// The list's item is in a unit measured another way, or not measured.
+    UnitDiffers { line: usize },
+    /// The words of the line's `text`-th way of writing it match neither
+    /// the item nor its section: perhaps the list was renumbered.
+    LabelDiffers { line: usize, text: usize },
+    /// No number, with a list to bind to.
+    Unnumbered { line: usize },
+}
+
+impl Check {
+    /// What the engineer reads, for `take` bound to `list`.
+    pub fn text(&self, take: &TakeOff, list: Option<&ItemList>) -> String {
+        let Some(l) = take.lines.get(self.line()) else { return String::new() };
+        let list_row = |row: usize| list.and_then(|list| list.rows.get(row));
+        let quoted = |t: &str| format!("«{t}»");
+        let extras = "It goes under the extra items at the end of the bill.";
+        match *self {
+            Check::WrittenTwoWays { .. } => {
+                let ways: Vec<String> = l.texts.iter().map(|t| quoted(t)).collect();
+                let (rest, last) = match ways.split_last() {
+                    Some((last, rest)) => (rest.join(", "), last.as_str()),
+                    None => (String::new(), ""),
+                };
+                let n = if ways.len() == 2 { "two".to_string() } else { ways.len().to_string() };
+                format!("{} is written {n} ways, {rest} and {last}; they count as one item.", l.key.as_str())
+            }
+            Check::NotInList { .. } => {
+                let number = l.key.as_str();
+                match list.and_then(|list| list.section_for(number)) {
+                    Some(_) => format!(
+                        "{number} is not in the item list. It goes at the end of section {}.",
+                        number.split('-').next().unwrap_or(number)
+                    ),
+                    None => format!("{number} is not in the item list. {extras}"),
+                }
+            }
+            Check::NotAnItem { .. } => {
+                let row = match l.binding {
+                    Binding::NotAnItem { row: r } => list_row(r),
+                    _ => None,
+                };
+                match row {
+                    Some(BillRow::Section { .. }) => format!(
+                        "{} is a section in the item list, not an item. Choose one of its items. {extras}",
+                        l.key.as_str()
+                    ),
+                    Some(BillRow::Clause { .. }) => {
+                        format!(
+                            "{} is a clause in the item list, not an item. Check the number. {extras}",
+                            l.key.as_str()
+                        )
+                    }
+                    _ => format!(
+                        "{} is a sub-heading in the item list, not an item. Choose one of its items. {extras}",
+                        l.key.as_str()
+                    ),
+                }
+            }
+            Check::UnitDiffers { .. } => {
+                let unit = match l.binding {
+                    Binding::UnitDiffers { row: r } => match list_row(r) {
+                        Some(BillRow::Item { unit, .. }) => unit.trim().to_string(),
+                        _ => String::new(),
+                    },
+                    _ => String::new(),
+                };
+                let number = l.key.as_str();
+                let typed = "the app can't measure it. Type its quantity in the Excel bill and remove this finish.";
+                match unit_kind(&unit) {
+                    UnitKind::Area => format!(
+                        "Item {number} is in {unit}: measure it as Floor area, Ceiling area or Walls × height. {extras}"
+                    ),
+                    UnitKind::Length => format!("Item {number} is in {unit}: measure it as Wall length. {extras}"),
+                    UnitKind::Count => format!("Item {number} is counted ({unit}): {typed}"),
+                    UnitKind::Lump => format!("Item {number} is a lump sum ({unit}): {typed}"),
+                    UnitKind::Volume | UnitKind::Other => format!("Item {number} is in {}: {typed}", quoted(&unit)),
+                }
+            }
+            Check::LabelDiffers { text, .. } => {
+                let listed = match l.binding {
+                    Binding::Bound { row: r } => list_row(r).map_or("", |r| r.text()),
+                    _ => "",
+                };
+                let short = short_text(listed, 40);
+                let cut = if short.chars().count()
+                    < listed.split_whitespace().collect::<Vec<_>>().join(" ").chars().count()
+                {
+                    " …"
+                } else {
+                    ""
+                };
+                format!(
+                    "The item list calls {} {}, not {}. Check the number.",
+                    l.key.as_str(),
+                    quoted(&format!("{short}{cut}")),
+                    quoted(l.texts.get(text).map_or("", |t| item_label(t)))
+                )
+            }
+            Check::Unnumbered { .. } => format!("{} has no item number. {extras}", quoted(l.key.as_str())),
+        }
+    }
+
+    /// The line it is about.
+    pub fn line(&self) -> usize {
+        match *self {
+            Check::WrittenTwoWays { line }
+            | Check::NotInList { line }
+            | Check::NotAnItem { line }
+            | Check::UnitDiffers { line }
+            | Check::LabelDiffers { line, .. }
+            | Check::Unnumbered { line } => line,
+        }
+    }
 }
 
 /// A room's share of an item, and how it was measured.
@@ -354,8 +574,11 @@ pub struct Part {
     pub quantity: f64,
 }
 
-/// Measure every typed room's finishes.
+/// Measure every typed room's finishes. A finish counts towards the line of
+/// its item number ("4-1 بلاط" and "٤-١ بلاط تيرازو" are one line), or of its
+/// words when it has none, in its unit; lines bind to the setup's item list.
 pub fn take_off(found: &Found, setup: &Setup) -> TakeOff {
+    let list = setup.item_list.as_deref();
     let mut lines: Vec<Line> = Vec::new();
     let mut untyped = Vec::new();
     for (ri, room) in found.rooms.iter().enumerate() {
@@ -364,25 +587,50 @@ pub fn take_off(found: &Found, setup: &Setup) -> TakeOff {
             continue;
         };
         // A finish still being written (no item yet) counts towards nothing.
-        for f in t.finishes.iter().filter(|f| !f.item.trim().is_empty()) {
+        for f in &t.finishes {
+            let Some(key) = item_key(&f.item) else { continue };
             let quantity = match f.measure {
                 Measure::Floor | Measure::Ceiling => room.area_m2,
                 Measure::Walls { height_m } => room.wall_m * height_m,
                 Measure::WallLength => room.wall_m,
             };
             let unit = f.measure.unit();
-            let i = match lines.iter().position(|l| l.item == f.item && l.unit == unit) {
+            let text = f.item.split_whitespace().collect::<Vec<_>>().join(" ");
+            let i = match lines.iter().position(|l| l.key == key && l.unit == unit) {
                 Some(i) => i,
                 None => {
-                    lines.push(Line { item: f.item.clone(), unit, quantity: 0.0, parts: Vec::new() });
+                    let binding = bind(list, &key, f.measure.kind());
+                    lines.push(Line {
+                        item: f.item.clone(),
+                        unit,
+                        quantity: 0.0,
+                        parts: Vec::new(),
+                        key,
+                        texts: Vec::new(),
+                        binding,
+                    });
                     lines.len() - 1
                 }
             };
-            lines[i].quantity += quantity;
-            lines[i].parts.push(Part { room: ri, measure: f.measure, quantity });
+            let line = &mut lines[i];
+            line.quantity += quantity;
+            line.parts.push(Part { room: ri, measure: f.measure, quantity });
+            if !line.texts.contains(&text) {
+                line.texts.push(text);
+            }
         }
     }
-    lines.sort_by_key(|l| natural(&l.item));
+    // The list's items in its order, the rest by number after them.
+    let bound = |l: &Line| match l.binding {
+        Binding::Bound { row } => Some(row),
+        _ => None,
+    };
+    lines.sort_by(|a, b| match (bound(a), bound(b)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => natural(a.key.as_str()).cmp(&natural(b.key.as_str())),
+    });
     TakeOff { lines, untyped }
 }
 
@@ -863,7 +1111,7 @@ mod tests {
         let mut setup =
             Setup { types: vec![kind("Hall", "4-1 Carpet"), kind("Store", "4-2 Tiles")], ..Setup::default() };
         setup.assign.insert("G-1".into(), "Hall".into());
-        setup.take_types(&[kind("WC", "3-2 Wet ceilings"), kind("Hall", "4-1 Terrazzo")]);
+        setup.take_types(&[kind("WC", "3-2 Wet ceilings"), kind("Hall", "4-1 Terrazzo")], None);
         let names: Vec<_> = setup.types.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["Hall", "Store", "WC"], "types here keep their places, and so their colours");
         assert_eq!(setup.types[0].finishes, [finish("4-1 Terrazzo")]);
@@ -933,5 +1181,144 @@ mod tests {
         let mut items = vec!["10-1 a", "3-10 b", "3-2 c", "1-1 d"];
         items.sort_by_key(|s| natural(s));
         assert_eq!(items, ["1-1 d", "3-2 c", "3-10 b", "10-1 a"]);
+    }
+
+    fn item(number: &str, text: &str, unit: &str) -> BillRow {
+        BillRow::Item { number: number.into(), text: text.into(), unit: unit.into(), price: None }
+    }
+
+    fn section(number: &str, title: &str) -> BillRow {
+        BillRow::Section { number: number.into(), title: title.into() }
+    }
+
+    /// Sections 4, 7 and 10 of a list like the office's.
+    fn list() -> ItemList {
+        ItemList {
+            rows: vec![
+                section("4", "Floors"),
+                item("4-1", "Carpet, wool, laid on felt", "م2"),
+                item("4-2", "Porcelain tiles", "م2"),
+                section("7", "Doors"),
+                BillRow::Heading { number: "7-1".into(), title: "Steel doors".into() },
+                item("7-1-1", "Steel door 90 cm", "عدد"),
+                section("10", "Skirtings"),
+                item("10-1", "Marble skirting", "م2"),
+                item("10-2", "Tile skirting", "م.ط"),
+            ],
+            ..ItemList::default()
+        }
+    }
+
+    #[test]
+    fn one_number_written_two_ways_is_one_line() {
+        let found = find(&hall_and_wc(), &Settings::new(1.0));
+        let mut setup = Setup {
+            types: vec![
+                RoomType { name: "A".into(), finishes: vec![finish("4-1 Carpet", Measure::Floor)] },
+                RoomType { name: "B".into(), finishes: vec![finish("٤-١  Carpet tiles", Measure::Floor)] },
+            ],
+            ..Setup::default()
+        };
+        setup.assign.insert("G-1".into(), "A".into());
+        setup.assign.insert("G-2".into(), "B".into());
+        let t = take_off(&found, &setup);
+        assert_eq!(quantities(&t), [("4-1 Carpet", "m²", 240.0)]);
+        assert_eq!(t.lines[0].texts, ["4-1 Carpet", "٤-١ Carpet tiles"]);
+        assert_eq!(t.lines[0].binding, Binding::NoList);
+        let checks = t.checks(None);
+        assert_eq!(checks, [Check::WrittenTwoWays { line: 0 }]);
+        assert_eq!(
+            checks[0].text(&t, None),
+            "4-1 is written two ways, «4-1 Carpet» and «٤-١ Carpet tiles»; they count as one item."
+        );
+    }
+
+    #[test]
+    fn bindings_name_what_is_wrong() {
+        let found = find(&hall_and_wc(), &Settings::new(1.0));
+        let finishes = vec![
+            finish("10-2 Skirting", Measure::WallLength),
+            finish("4-1 Carpet", Measure::Floor),
+            finish("4-9 Rubber", Measure::Floor),
+            finish("7-1 Door", Measure::Floor),
+            finish("10-1 Skirting", Measure::WallLength),
+            finish("7-1-1 Door", Measure::Floor),
+            finish("Cornice", Measure::WallLength),
+            finish("4-2 Paint", Measure::Walls { height_m: 3.0 }),
+        ];
+        let mut setup = Setup { types: vec![RoomType { name: "A".into(), finishes }], ..Setup::default() };
+        setup.assign.insert("G-1".into(), "A".into());
+        setup.item_list = Some(Arc::new(list()));
+        let t = take_off(&found, &setup);
+        let got: Vec<(&str, Binding)> = t.lines.iter().map(|l| (l.key.as_str(), l.binding)).collect();
+        assert_eq!(
+            got,
+            [
+                // The list's items in its order, then the rest by number.
+                ("4-1", Binding::Bound { row: 1 }),
+                ("4-2", Binding::Bound { row: 2 }),
+                ("10-2", Binding::Bound { row: 8 }),
+                ("Cornice", Binding::Unnumbered),
+                ("4-9", Binding::NotInList),
+                ("7-1", Binding::NotAnItem { row: 4 }),
+                ("7-1-1", Binding::UnitDiffers { row: 5 }),
+                ("10-1", Binding::UnitDiffers { row: 7 }),
+            ]
+        );
+        let list = setup.item_list.as_deref();
+        let texts: Vec<String> = t.checks(list).iter().map(|c| c.text(&t, list)).collect();
+        assert_eq!(
+            texts,
+            [
+                "The item list calls 4-2 «Porcelain tiles», not «Paint». Check the number.",
+                "«Cornice» has no item number. It goes under the extra items at the end of the bill.",
+                "4-9 is not in the item list. It goes at the end of section 4.",
+                "7-1 is a sub-heading in the item list, not an item. Choose one of its items. It goes under the extra items at the end of the bill.",
+                "Item 7-1-1 is counted (عدد): the app can't measure it. Type its quantity in the Excel bill and remove this finish.",
+                "Item 10-1 is in م2: measure it as Floor area, Ceiling area or Walls × height. It goes under the extra items at the end of the bill.",
+            ]
+        );
+        // Without a list, nothing is bound, and nothing is wrong.
+        setup.item_list = None;
+        let t = take_off(&found, &setup);
+        assert!(t.lines.iter().all(|l| l.binding == Binding::NoList));
+        assert!(t.checks(None).is_empty());
+    }
+
+    #[test]
+    fn a_number_the_list_has_twice_binds_to_its_first_item() {
+        let mut twice = list();
+        twice.rows.push(item("4-1", "Carpet again", "م2"));
+        let key = item_key("4-1 Carpet").unwrap();
+        assert_eq!(bind(Some(&twice), &key, UnitKind::Area), Binding::Bound { row: 1 });
+        assert_eq!(bind(Some(&twice), &key, UnitKind::Length), Binding::UnitDiffers { row: 1 });
+        assert_eq!(bind(None, &key, UnitKind::Area), Binding::NoList);
+    }
+
+    #[test]
+    fn item_lists_save_and_load_with_the_setup() {
+        let mut setup = Setup { types: types(), ..Setup::default() };
+        setup.item_list = Some(Arc::new(list()));
+        let json = serde_json::to_string(&setup).unwrap();
+        assert!(
+            json.contains(r#"{"kind":"item","number":"4-1","text":"Carpet, wool, laid on felt","unit":"م2"}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<Setup>(&json).unwrap(), setup);
+        // Undo keeps a whole setup a step: the list is shared, not copied.
+        let step = setup.clone();
+        assert!(Arc::ptr_eq(step.item_list.as_ref().unwrap(), setup.item_list.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn room_types_only_take_the_list_when_there_is_none() {
+        let theirs = Arc::new(list());
+        let mut setup = Setup::default();
+        setup.take_types(&types(), Some(&theirs));
+        assert!(Arc::ptr_eq(setup.item_list.as_ref().unwrap(), &theirs));
+        let mine = Arc::new(ItemList { source: "mine.xlsx".into(), ..list() });
+        let mut setup = Setup { item_list: Some(mine.clone()), ..Setup::default() };
+        setup.take_types(&types(), Some(&theirs));
+        assert!(Arc::ptr_eq(setup.item_list.as_ref().unwrap(), &mine));
     }
 }

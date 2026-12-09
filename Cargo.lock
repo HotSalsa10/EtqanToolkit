@@ -1883,7 +1883,7 @@ dependencies = [
 
 [[package]]
 name = "etk-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "etk-viewer",
@@ -1894,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "etk-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "etk-drawing",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "etk-drawing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "acadrust",
  "anyhow",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "etk-rooms"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "acadrust",
  "anyhow",
@@ -1933,7 +1933,7 @@ dependencies = [
 
 [[package]]
 name = "etk-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "acadrust",
  "anyhow",
@@ -1955,7 +1955,7 @@ dependencies = [
 
 [[package]]
 name = "etk-viewport"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "etk-drawing",
  "geo-index",
