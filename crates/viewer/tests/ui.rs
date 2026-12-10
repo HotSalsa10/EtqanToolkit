@@ -1565,6 +1565,12 @@ fn rooms_get_types_boundaries_and_tags_and_count_towards_items(cx: &mut TestAppC
         assert_eq!(memory.setup.tags.len(), 1);
     });
 
+    // The tag left behind names the whole room now, so the type given to
+    // G-2 has no room. Undo brings the boundary back, and G-2 with it.
+    assert_eq!(cx.update(|cx| ws.read(cx).quantities(cx)), []);
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-z", cx)).unwrap();
+    wait_for(cx, handle, "the boundary back", |window| label_of(window, "rooms-summary") == "3 rooms  30.00 m²");
+
     // With a room typed, the export is the bill of quantities.
     let out = std::env::temp_dir().join(format!("etk-ui-boq-{}.xlsx", std::process::id()));
     cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
@@ -1577,9 +1583,27 @@ fn rooms_get_types_boundaries_and_tags_and_count_towards_items(cx: &mut TestAppC
         assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the export");
         std::thread::sleep(Duration::from_millis(10));
     }
-    std::thread::sleep(Duration::from_millis(100));
+    // The bill reads back: each quantity the Issues tab shows is on its
+    // item's row, as a formula with its result.
+    let quantities = cx.update(|cx| ws.read(cx).quantities(cx));
+    assert_eq!(quantities.len(), 2);
     let bytes = std::fs::read(&out).unwrap();
-    assert_eq!(&bytes[..2], b"PK", "an xlsx is a zip file");
+    let mut book = etk_rooms::xlsx_read::open(&bytes).unwrap();
+    assert_eq!(book.custom_property("Etqan Toolkit bill"), Some("1"));
+    let names: Vec<&str> = book.sheets().iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["جدول الكميات", "حصر الكميات", "الغرف"]);
+    let cells = book.cells(0).unwrap();
+    let at = |row: u32, col: u16| cells.iter().find(|c| (c.row, c.col) == (row, col));
+    for (item, quantity) in quantities {
+        let (number, words) = item.split_once(' ').unwrap();
+        let row = cells.iter().find(|c| c.col == 1 && c.value.text() == words).map(|c| c.row);
+        let row = row.unwrap_or_else(|| panic!("{item} isn't in the bill"));
+        assert_eq!(at(row, 0).map(|c| c.value.text()).as_deref(), Some(number));
+        let cell = at(row, 2).unwrap_or_else(|| panic!("{item} has no quantity"));
+        let etk_rooms::xlsx_read::Value::Number(written) = cell.value else { panic!("{item}: {:?}", cell.value) };
+        assert!((written - quantity).abs() < 0.005, "{item}: {written} for {quantity}");
+        assert!(cell.formula.as_deref().is_some_and(|f| f.contains("حصر الكميات")), "{item}: {:?}", cell.formula);
+    }
     std::fs::remove_file(&out).unwrap();
 }
 

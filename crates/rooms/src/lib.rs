@@ -25,6 +25,7 @@ mod plan;
 pub mod repeats;
 mod rtl;
 pub mod xlsx;
+pub mod xlsx_read;
 
 use grid::Grid;
 use i_overlay::core::fill_rule::FillRule;

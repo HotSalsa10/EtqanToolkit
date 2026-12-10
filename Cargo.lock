@@ -1925,6 +1925,7 @@ dependencies = [
  "anyhow",
  "etk-drawing",
  "i_overlay",
+ "roxmltree",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
