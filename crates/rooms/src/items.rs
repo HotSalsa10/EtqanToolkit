@@ -183,8 +183,8 @@ const CLOSERS: [char; 6] = [')', ']', ':', ';', ',', '،'];
 ///
 /// The number is the item's first word. A word typed straight after it
 /// still leaves a number when the number has a dash ("4-1بلاط"); a size
-/// does not ("60x60 بلاط", "1.20م وزرة"), or two tiles of one width would
-/// be one item.
+/// does not, with or without a space ("60x60 بلاط", "60 × 60 بلاط",
+/// "1.20 م وزرة"), or two tiles of one width would be one item.
 pub fn item_key(item: &str) -> Option<ItemKey> {
     let text = item.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
@@ -206,10 +206,22 @@ pub fn item_key(item: &str) -> Option<ItemKey> {
     let read = lead.chars().count();
     let dashed = word.chars().take(read).any(|c| matches!(c, '-' | '–' | '—'));
     let alone = match word.chars().nth(read) {
-        None => true,
+        // A bare number before "x 60" or "سم" is a size.
+        None => dashed || !text.split(' ').nth(1).is_some_and(sizes),
         Some(next) => dashed && next.is_alphabetic() || CLOSERS.contains(&next),
     };
     Some(if well_formed && alone { ItemKey::Number(number.to_string()) } else { ItemKey::Text(text) })
+}
+
+/// Whether `word`, after a number, makes the number a size: a sign of
+/// multiplying ("×", "*", "x", "x60") or a unit of length ("سم", "m").
+fn sizes(word: &str) -> bool {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some('×' | '*') => true,
+        Some('x' | 'X') => chars.next().is_none_or(|c| c.is_ascii_digit() || ascii_digit(c).is_some()),
+        _ => matches!(word.to_lowercase().as_str(), "سم" | "مم" | "ملم" | "م" | "متر" | "cm" | "mm" | "m"),
+    }
 }
 
 /// The words after an item's number: "بلاط تيرازو" for "4-1 بلاط تيرازو";
@@ -221,8 +233,10 @@ pub fn item_label(item: &str) -> &str {
             .trim_start_matches(|c: char| {
                 c.is_ascii_digit() || ascii_digit(c).is_some() || matches!(c, '-' | '.' | '/' | '–' | '—')
             })
-            .trim_start_matches(CLOSERS)
-            .trim(),
+            // What closes the number or joins it to its words: "4-1) بلاط",
+            // "4-1 - بلاط".
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—') || CLOSERS.contains(&c))
+            .trim_end(),
         _ => item,
     }
 }
@@ -380,6 +394,27 @@ mod tests {
             assert_eq!(item_key(text), Some(ItemKey::Text(text.into())), "{text}");
         }
         assert_eq!(item_label("60x60 بلاط"), "60x60 بلاط");
+        // Nor is it one with spaces in it, or with its unit a word apart.
+        for text in [
+            "60 x 60 بلاط",
+            "60 × 60 بلاط",
+            "60 ×60 بلاط",
+            "60 X60 Tiles",
+            "60 x٦٠ بلاط",
+            "60 * 60 بلاط",
+            "٦٠ × ٦٠ بلاط",
+            "30 سم بلاط",
+            "1.20 م وزرة",
+            "10 CM Skirting",
+        ] {
+            assert_eq!(item_key(text), Some(ItemKey::Text(text.into())), "{text}");
+            assert_eq!(item_label(text), text);
+        }
+        // A number typed with a dash is an item's, whatever follows, and a
+        // word that only starts like a sign is a word.
+        for (item, key) in [("4-1 م وزرة", "4-1"), ("4-1 x 2 بلاط", "4-1"), ("11 XPS عزل", "11")] {
+            assert_eq!(item_key(item), number(key), "{item}");
+        }
         assert_eq!(item_key("4-1×2 بلاط"), Some(ItemKey::Text("4-1×2 بلاط".into())));
         // A number closed before its words, or with them typed straight on.
         for (item, key) in [("4–1Carpet", "4-1"), ("4-1) بلاط", "4-1"), ("4-1: بلاط", "4-1"), ("11، سجاد", "11")]
@@ -396,6 +431,11 @@ mod tests {
         assert_eq!(item_label("4-1بلاط"), "بلاط");
         assert_eq!(item_label("4-1"), "");
         assert_eq!(item_label(" وزرة رخام "), "وزرة رخام");
+        // A dash or a colon between the number and its words is neither's.
+        for item in ["4-1 - بلاط تيرازو", "4-1 – بلاط تيرازو", "4-1 : بلاط تيرازو", "4-1- بلاط تيرازو", "4-1)  بلاط تيرازو"]
+        {
+            assert_eq!(item_label(item), "بلاط تيرازو", "{item}");
+        }
     }
 
     #[test]

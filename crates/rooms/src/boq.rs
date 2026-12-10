@@ -1237,6 +1237,12 @@ mod tests {
         let t = take_off(&found, &setup);
         assert_eq!(t.lines.iter().map(|l| l.item.as_str()).collect::<Vec<_>>(), ["60x60 Tiles", "60x120 Tiles"]);
         assert!(t.checks(None).is_empty());
+        // Typed with spaces too.
+        setup.types[0].finishes = vec![finish("60 x 60 Tiles", Measure::Floor)];
+        setup.types[1].finishes = vec![finish("60 x 120 Tiles", Measure::Floor)];
+        let t = take_off(&found, &setup);
+        assert_eq!(t.lines.len(), 2);
+        assert!(t.checks(None).is_empty());
     }
 
     #[test]
