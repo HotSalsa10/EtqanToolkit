@@ -1341,6 +1341,8 @@ fn room_numbers_found_twice_are_flagged_and_asked_about_before_export(cx: &mut T
     cx.simulate_new_path_selection(|_| Some(out.clone()));
     let book = exported_xml(cx, &out);
     std::fs::remove_file(&out).unwrap();
+    // The numbers sit between direction marks, so they read in order.
+    let book = book.replace(['\u{200E}', '\u{200F}'], "");
     assert!(book.contains("تنبيه: ظهرت أرقام الغرف G-1، G-2 مرتين"), "the workbook says it first");
 
     // Zoomed to one copy (a double-click frames a room), the rooms are

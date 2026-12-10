@@ -3,7 +3,7 @@
 //! ```text
 //! etk info <file.dwg>              (fonts: ETK_FONT_DIRS, separated like PATH)
 //! etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size 1920x1080] [--light] [--wide-lines] [--repeat N]
-//! etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--xlsx <out.xlsx>]
+//! etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--floor <name>] [--xlsx <out.xlsx>]
 //! ```
 
 use std::time::Instant;
@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
         Some("rooms") => rooms(&args[1..]),
         _ => {
             eprintln!(
-                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--xlsx <out.xlsx>]"
+                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--floor <name>] [--xlsx <out.xlsx>]"
             );
             std::process::exit(2);
         }
@@ -155,7 +155,7 @@ fn view_rect(d: &Drawing, view: &str) -> anyhow::Result<Rect> {
 /// Rooms in a view of the drawing, as a table, and optionally as an Excel sheet.
 fn rooms(args: &[String]) -> anyhow::Result<()> {
     let Some(input) = args.first() else { bail!("usage: etk rooms <file.dwg> [options]") };
-    let (mut view, mut unit, mut xlsx, mut setup) = ("saved".to_string(), None, None, None);
+    let (mut view, mut unit, mut xlsx, mut setup, mut floor) = ("saved".to_string(), None, None, None, String::new());
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -169,6 +169,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
                 })
             }
             "--xlsx" => xlsx = Some(it.next().context("--xlsx needs a file")?.clone()),
+            "--floor" => floor = it.next().context("--floor needs a name")?.clone(),
             "--setup" => {
                 let file = it.next().context("--setup needs a file")?;
                 setup = Some(etk_rooms::boq::Setup::read(std::path::Path::new(file)).context(file.clone())?);
@@ -261,7 +262,19 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         let name = d.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let path = std::path::Path::new(&out);
         match &setup {
-            Some(setup) => etk_rooms::xlsx::write_boq(&found, &plan.labels, &repeats, setup, &name, path)?,
+            // The bill, with nothing typed kept and no date, so the same
+            // drawing always gives the same file.
+            Some(setup) => {
+                let options = etk_rooms::bill::Options {
+                    source: &name,
+                    floor: &floor,
+                    repeats: &repeats,
+                    area: Some([area.min[0], area.min[1], area.max[0], area.max[1]]),
+                    ..Default::default()
+                };
+                let previous = etk_rooms::bill::Previous::default();
+                etk_rooms::xlsx::write_bill(&found, &plan.labels, setup, &previous, &options, path)?
+            }
             None => etk_rooms::xlsx::write(&found, &plan.labels, &repeats, &name, path)?,
         }
         println!("wrote {out}");

@@ -23,6 +23,7 @@ pub mod items;
 mod openings;
 mod plan;
 pub mod repeats;
+mod rtl;
 pub mod xlsx;
 
 use grid::Grid;

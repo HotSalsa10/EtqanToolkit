@@ -945,6 +945,9 @@ impl Workspace {
         // With room types in use, the bill of quantities; else the rooms.
         let setup = rooms.has_types_in_use().then(|| rooms.setup().clone());
         let source = file_name(&open.path).to_string();
+        // On the bill's source line and footer, so printed copies can be
+        // told apart.
+        let date = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
         let write = cx.background_spawn({
             let path = path.clone();
             async move {
@@ -954,7 +957,15 @@ impl Workspace {
                         Err(anyhow::anyhow!("no rooms were measured"))
                     }
                     (Outcome::Measured(m), Some(setup)) => {
-                        etk_rooms::xlsx::write_boq(&m.found, &m.labels, &m.repeated, &setup, &source, &path)
+                        let options = etk_rooms::bill::Options {
+                            source: &source,
+                            date: Some(&date),
+                            repeats: &m.repeated,
+                            area: Some([m.area.min[0], m.area.min[1], m.area.max[0], m.area.max[1]]),
+                            ..Default::default()
+                        };
+                        let previous = etk_rooms::bill::Previous::default();
+                        etk_rooms::xlsx::write_bill(&m.found, &m.labels, &setup, &previous, &options, &path)
                     }
                     (Outcome::Measured(m), None) => {
                         etk_rooms::xlsx::write(&m.found, &m.labels, &m.repeated, &source, &path)
@@ -979,6 +990,11 @@ impl Workspace {
                                 .on_click(move |_, _, cx| cx.reveal_path(&path))
                         },
                     ),
+                    // A file someone marked read-only is never replaced.
+                    Err(e) if e.downcast_ref::<etk_rooms::xlsx::ReadOnly>().is_some() => Notification::error(format!(
+                        "Couldn't save {name}: the file is marked read-only. Export under another name, or clear Read-only in the file's properties."
+                    ))
+                    .id::<ExportNote>(),
                     Err(e) => Notification::error(format!(
                         "Couldn't save {name}: {}. If it is open in Excel, close it and export again.",
                         e.root_cause()

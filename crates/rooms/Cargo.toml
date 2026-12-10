@@ -15,4 +15,5 @@ anyhow.workspace = true
 
 [dev-dependencies]
 acadrust.workspace = true
+unicode-bidi.workspace = true
 zip.workspace = true

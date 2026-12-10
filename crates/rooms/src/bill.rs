@@ -44,7 +44,9 @@ const HEADER_LABELS: [&str; 3] = ["المشروع /", "الموقع /", "الم�
 const FLOOR_LABEL: &str = "الدور /";
 const TOTAL_LABEL: &str = "إجمالي تكلفة الأعمال المعمارية:";
 const BAND: &str = "الأعمال المعمارية";
-const BASIS: &str = "أساس الحساب: الكميات المقاسة مقرّبة إلى منزلتين عشريتين، وإجمالي كل بند هو الكمية × سعر الوحدة مقرّبًا إلى منزلتين، والمبالغ بالريال السعودي. المساحة داخل الجدران حتى خطوطها ولا تُخصم الأعمدة داخل الغرفة، والجدران محيط الغرفة ما عدا الحدود المرسومة يدويًا، دون خصم الأبواب. تفصيل كل كمية مقاسة في ورقة «حصر الكميات».";
+/// What the two highlights of the writer mean ([`crate::xlsx`]).
+const RED_CELLS: &str = "الخلية الحمراء في عمود «الإجمالي» معادلتها ناقصة أو كُتب فوقها. والخلية الحمراء في «الكمية» أو «سعر الوحدة» رقم مخزّن كنص فلا يدخل في الإجمالي؛ اكتبه من جديد.";
+const BASIS: &str = "أساس الحساب: الكميات المقاسة مقرّبة إلى منزلتين عشريتين، وإجمالي كل بند هو الكمية × سعر الوحدة مقرّبًا إلى منزلتين، والمبالغ بالريال السعودي. المساحة داخل الجدران حتى خطوطها ولا تُخصم الأعمدة داخل الغرفة، والجدران محيط الغرفة ما عدا الحدود المرسومة يدويًا، دون خصم الفتحات (الأبواب والشبابيك). تفصيل كل كمية مقاسة في ورقة «حصر الكميات».";
 
 /// What a cell holds.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -158,6 +160,16 @@ pub struct Options<'a> {
     /// ([`crate::repeats::repeated_numbers`]), warned of above the header.
     pub repeats: &'a [Repeat],
     pub general: GeneralBlock,
+    /// Where the rooms were measured, in drawing units: x0, y0, x1, y1. The
+    /// workbook records it, so what is typed for one floor is never taken
+    /// for another's.
+    pub area: Option<[f64; 4]>,
+}
+
+/// A header value as the workbook records it: without the spaces around
+/// it, and no longer than Excel shows of a document property.
+fn recorded(value: &str) -> String {
+    value.trim().chars().take(255).collect()
 }
 
 /// A bill row as what was typed on it is kept: by its number and the kind
@@ -188,6 +200,10 @@ pub struct Previous {
     pub quantities: HashMap<RowKey, Cell>,
     /// B3 to B6 as they were. A new bill takes the list's values.
     pub header: Option<[Cell; 4]>,
+    /// What the item list gave for B3 to B5 when that bill was written
+    /// ([`Bill::listed`]): tells a cell the engineer changed or cleared
+    /// from one the list filled.
+    pub listed: [String; 3],
     /// The general items, A to E as typed.
     pub general: Vec<[Cell; 5]>,
     /// The VAT rate as typed; `None` when the VAT rows were deleted.
@@ -200,6 +216,7 @@ impl Default for Previous {
             prices: HashMap::new(),
             quantities: HashMap::new(),
             header: None,
+            listed: Default::default(),
             general: Vec::new(),
             vat: Some(Cell::Number(VAT_RATE)),
         }
@@ -213,6 +230,9 @@ pub struct Bill {
     pub warning: Option<String>,
     /// A3:B6, labels and values: the project's three, then the floor.
     pub header: Vec<(String, Cell)>,
+    /// What the item list gives for B3 to B5, empty for what it doesn't:
+    /// recorded in the workbook for the next export ([`Previous::listed`]).
+    pub listed: [String; 3],
     /// B7, beside the total before VAT.
     pub total_label: String,
     /// C7: the total before VAT.
@@ -308,25 +328,35 @@ pub fn lay_out(found: &Found, labels: &[Label], setup: &Setup, previous: &Previo
         .enumerate()
         .map(|(i, default)| {
             let (name, value) = listed.get(i).map_or(("", ""), |(n, v)| (n.as_str(), v.as_str()));
-            let value = previous.header.as_ref().map_or_else(|| Cell::text(value), |old| old[i].clone());
+            // A cell follows the list until the engineer changes it: what
+            // they typed stays, and so does a cell they cleared. One still
+            // as the list gave it, or empty when it gave nothing, takes
+            // what the list gives now, so a list imported later shows.
+            let value = match previous.header.as_ref().map(|old| &old[i]) {
+                Some(old) if recorded(&old.typed()) != previous.listed[i] => old.clone(),
+                _ => Cell::text(value),
+            };
             (label(name, default), value)
         })
         .collect();
+    let given = std::array::from_fn(|i| listed.get(i).map_or_else(String::new, |(_, value)| recorded(value)));
     let floor = match (options.floor.trim(), &previous.header) {
         ("", Some(old)) => old[3].clone(),
         (floor, _) => Cell::text(floor),
     };
+    let source = source_line(options, &floor.typed(), list);
     header.push((FLOOR_LABEL.to_string(), floor));
 
     let notes = notes(found, labels, setup, &take, &l.retyped);
     Bill {
         warning: repeats_note(options.repeats),
         header,
+        listed: given,
         total_label,
         total: formula(format!("=F{g}"), total),
         band: label(list.map_or("", |l| l.band.as_str()), BAND),
         rows: l.rows,
-        printed: vec![BASIS.to_string(), source_line(options, list)],
+        printed: vec![BASIS.to_string(), source],
         notes,
         take_off: l.take_off,
     }
@@ -620,16 +650,17 @@ fn room_order(room: &Room) -> (bool, Vec<(u64, String)>, String) {
 }
 
 /// The printed line naming what the bill was made from: the drawing, the
-/// floor, the item list, the app and when.
-fn source_line(options: &Options, list: Option<&ItemList>) -> String {
+/// `floor` in its header, the item list, the app and when.
+fn source_line(options: &Options, floor: &str, list: Option<&ItemList>) -> String {
     let mut parts = Vec::new();
     if !options.source.trim().is_empty() {
         parts.push(options.source.trim().to_string());
     }
-    match joined(options.floor) {
+    match joined(floor) {
         f if f.is_empty() => {}
         f if f.starts_with("الدور") || f.starts_with("دور") => parts.push(f),
-        f => parts.push(format!("الدور {f}")),
+        // Right for any name: "الدور: الأرضي", "الدور: السطح".
+        f => parts.push(format!("الدور: {f}")),
     }
     if let Some(list) = list {
         parts.push(match list.source.trim() {
@@ -767,12 +798,14 @@ fn notes(found: &Found, labels: &[Label], setup: &Setup, take: &TakeOff, retyped
         }
     }
     for (number, typed) in retyped {
+        let typed = crate::rtl::formula(typed);
         notes.push(format!("أُعيدت معادلة الكمية في البند {number}، وكانت مكتوبة يدويًا: {typed}."));
     }
-    notes.push(
-        "لإضافة بند: انسخ صفًا كاملًا من القسم نفسه ثم اختر «إدراج الخلايا المنسوخة»، فتُنسخ معادلة الإجمالي معه. الخلية الملوّنة في عمود «الإجمالي» معادلتها ناقصة أو كُتب فوقها."
-            .to_string(),
-    );
+    let from = if list.is_some() { " من القسم نفسه" } else { "" };
+    notes.push(format!(
+        "لإضافة بند: انسخ صفًا كاملًا{from} ثم اختر «إدراج الخلايا المنسوخة»، فتُنسخ معادلة الإجمالي معه، ثم اكتب فوق المنسوخ رقم البند ووصفه وكميته وسعره."
+    ));
+    notes.push(RED_CELLS.to_string());
     if list.is_none() {
         notes.push("لا توجد قائمة بنود: الأوصاف كما كُتبت في أنواع الغرف ولا تظهر الأقسام.".to_string());
     }
@@ -1173,6 +1206,16 @@ mod tests {
         assert_eq!(at(&bill, 18).cells[2], Cell::Number(7.0));
         assert!(texts(at(&bill, 23))[2].starts_with("=ROUND('حصر الكميات'!"));
         assert!(bill.notes.contains(&"أُعيدت معادلة الكمية في البند 4-1، وكانت مكتوبة يدويًا: 416.".to_string()));
+        // A typed formula that names a sheet is closed in, to be drawn whole.
+        let typed = "=ROUND('حصر الكميات'!$I$5,2)*1.05";
+        let previous = Previous {
+            quantities: HashMap::from([price("4-1", "م2", Cell::Formula(typed.into(), Value::Number(31.5)))]),
+            ..Previous::default()
+        };
+        let closed = crate::rtl::formula(typed);
+        assert!(closed.starts_with('\u{202A}'));
+        let note = format!("أُعيدت معادلة الكمية في البند 4-1، وكانت مكتوبة يدويًا: {closed}.");
+        assert!(self::bill(&found, &setup, &previous).notes.contains(&note));
         // No old bill: the list's prices.
         let fresh = super::lay_out(&found, &[], &setup, &Previous::default(), &Options::default());
         assert_eq!(at(&fresh, 23).cells[4], Cell::Number(30.0));
@@ -1192,20 +1235,59 @@ mod tests {
         assert_eq!(bill.header, header);
         assert_eq!(bill.total_label, "إجمالي تكلفة الاعمال المعمارية:");
         assert_eq!(bill.band, "الأعمال المعمارية");
-        // What was typed wins over the list; the floor asked for wins over
-        // the old one, which stays when none is given.
+        // The list's own values are recorded, whatever ends up in the cells.
+        assert_eq!(bill.listed, ["مبنى تجريبي", "", "الأولى"]);
+        // What was typed wins over the list, and a cell left empty takes
+        // the list's value when the list gave nothing for it before; the
+        // floor asked for wins over the old one, which stays when none is
+        // given.
         let old = [Cell::text("مشروع آخر"), Cell::text("الرياض"), Cell::Empty, Cell::text("الأول")];
         let previous = Previous { header: Some(old.clone()), ..Previous::default() };
-        let bill = lay_out(&found, &[], &setup, &previous, &options);
-        let values: Vec<Cell> = bill.header.iter().map(|(_, v)| v.clone()).collect();
-        assert_eq!(values, [old[0].clone(), old[1].clone(), Cell::Empty, Cell::text("الأرضي")]);
-        let bill = lay_out(&found, &[], &setup, &previous, &Options::default());
-        assert_eq!(bill.header[3].1, Cell::text("الأول"));
+        let values = |previous: &Previous, options: &Options| -> Vec<Cell> {
+            lay_out(&found, &[], &setup, previous, options).header.into_iter().map(|(_, v)| v).collect()
+        };
+        assert_eq!(
+            values(&previous, &options),
+            [old[0].clone(), old[1].clone(), Cell::text("الأولى"), Cell::text("الأرضي")]
+        );
+        assert_eq!(values(&previous, &Options::default())[3], Cell::text("الأول"));
+        // A cell the engineer cleared stays cleared: the old bill records
+        // that the list had filled it.
+        let listed = ["مبنى تجريبي".to_string(), String::new(), "الأولى".to_string()];
+        let cleared = Previous { listed: listed.clone(), ..previous.clone() };
+        let bill = lay_out(&found, &[], &setup, &cleared, &options);
+        assert_eq!(bill.header[2].1, Cell::Empty);
+        assert_eq!(bill.listed, listed, "and the next export knows it too");
+        // A cell still as an older list gave it follows the list; the
+        // engineer's own words beside it stay.
+        let old = [Cell::text(" مبنى قديم"), Cell::text("الرياض"), Cell::text("الثانية"), Cell::Empty];
+        let listed = ["مبنى قديم".to_string(), String::new(), "الأولى".to_string()];
+        let previous = Previous { header: Some(old.clone()), listed, ..Previous::default() };
+        assert_eq!(
+            values(&previous, &options),
+            [Cell::text("مبنى تجريبي"), old[1].clone(), old[2].clone(), Cell::text("الأرضي")]
+        );
+        // A long value is compared as it was recorded.
+        let long = "م".repeat(300);
+        let mut renamed = setup.clone();
+        Arc::make_mut(renamed.item_list.as_mut().unwrap()).header[0].1 = long.clone();
+        let first = lay_out(&found, &[], &renamed, &Previous::default(), &options);
+        assert_eq!(first.listed[0].chars().count(), 255);
+        let previous = Previous {
+            header: Some([Cell::Empty, Cell::Empty, Cell::text("الأولى"), Cell::Empty]),
+            listed: first.listed.clone(),
+            ..Previous::default()
+        };
+        assert_eq!(lay_out(&found, &[], &renamed, &previous, &options).header[0].1, Cell::Empty);
+        let previous =
+            Previous { header: Some([Cell::text(&long), Cell::Empty, Cell::Empty, Cell::Empty]), ..previous };
+        assert_eq!(lay_out(&found, &[], &setup, &previous, &options).header[0].1, Cell::text("مبنى تجريبي"));
         // Without a list, the office's labels.
         let (found, setup) = self::setup(&PLASTER_AND_TILES, None);
         let bill = lay_out(&found, &[], &setup, &Previous::default(), &Options::default());
         let labels: Vec<&str> = bill.header.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, ["المشروع /", "الموقع /", "المرحلة /", "الدور /"]);
+        assert_eq!(bill.listed, ["", "", ""]);
         assert_eq!(
             (bill.total_label.as_str(), bill.band.as_str()),
             ("إجمالي تكلفة الأعمال المعمارية:", "الأعمال المعمارية")
@@ -1285,6 +1367,9 @@ mod tests {
         assert_eq!(bill.rows[9].kind, Kind::Total);
         assert_eq!(bill.rows[9].cells[1], Cell::text("إجمالي تكلفة الأعمال المعمارية"));
         assert!(bill.notes.last().unwrap().starts_with("لا توجد قائمة بنود"));
+        // Without sections, a row is copied from anywhere.
+        let add = &bill.notes[bill.notes.len() - 3];
+        assert!(add.starts_with("لإضافة بند: انسخ صفًا كاملًا ثم اختر «إدراج الخلايا المنسوخة»"), "{add}");
         assert_eq!(bill.header[0].1, Cell::Empty);
     }
 
@@ -1337,20 +1422,22 @@ mod tests {
             floor: "الأرضي",
             date: Some("2026-12-09 14:30"),
             repeats: &repeats,
-            general: GeneralBlock::Top,
+            ..Options::default()
         };
         let bill = lay_out(&found, &labels, &setup, &Previous::default(), &options);
         assert_eq!(
             bill.warning.as_deref(),
             Some("تنبيه: ظهر رقم الغرفة G-2 مرتين عند القياس، فقد تكون الغرفة محسوبة مرتين.")
         );
+        // Walls are measured through doors and windows alike.
+        assert!(BASIS.contains("دون خصم الفتحات (الأبواب والشبابيك)."));
         let version = env!("CARGO_PKG_VERSION");
         assert_eq!(
             bill.printed,
             [
                 BASIS.to_string(),
                 format!(
-                    "المصدر: D01.dwg، الدور الأرضي، قائمة البنود «list.xlsx»، Etqan Toolkit {version}، 2026-12-09 14:30."
+                    "المصدر: D01.dwg، الدور: الأرضي، قائمة البنود «list.xlsx»، Etqan Toolkit {version}، 2026-12-09 14:30."
                 )
             ]
         );
@@ -1365,12 +1452,24 @@ mod tests {
                 "لم تُقَس هذه الغرف لأن حدودها غير مغلقة: مستودع",
             ]
         );
-        assert!(bill.notes.last().unwrap().starts_with("لإضافة بند:"));
+        assert_eq!(
+            bill.notes[bill.notes.len() - 2..],
+            [
+                "لإضافة بند: انسخ صفًا كاملًا من القسم نفسه ثم اختر «إدراج الخلايا المنسوخة»، فتُنسخ معادلة الإجمالي معه، ثم اكتب فوق المنسوخ رقم البند ووصفه وكميته وسعره.",
+                RED_CELLS
+            ]
+        );
         // A floor named in full, no date and no list.
         let (found, setup) = self::setup(&PLASTER_AND_TILES, None);
         let options = Options { source: "D01.dwg", floor: "الدور الأول", ..Options::default() };
         let bill = lay_out(&found, &[], &setup, &Previous::default(), &options);
         assert_eq!(bill.printed[1], format!("المصدر: D01.dwg، الدور الأول، Etqan Toolkit {version}."));
+        // The floor is the header's: the old bill's when none is asked for.
+        let old = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::text("السطح")];
+        let previous = Previous { header: Some(old), ..Previous::default() };
+        let bill = lay_out(&found, &[], &setup, &previous, &Options { source: "D01.dwg", ..Options::default() });
+        assert_eq!(bill.printed[1], format!("المصدر: D01.dwg، الدور: السطح، Etqan Toolkit {version}."));
+        assert_eq!(bill.notes[bill.notes.len() - 2], RED_CELLS);
         assert_eq!(bill.warning, None);
     }
 
