@@ -13,7 +13,7 @@
 //! add up to the halala. Each formula carries the result Excel gives it, for
 //! viewers that show results without working them out.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::boq::{Binding, Check, Line, Measure, Part, Setup, TakeOff, natural, take_off};
 use crate::items::{BillRow, ItemKey, ItemList, UnitKind, item_key, item_label, short_text, unit_kind};
@@ -36,14 +36,16 @@ pub const NOTES_HEADING: &str = "ملاحظات للمهندس (لا تُطبع)
 /// The VAT rate a new bill starts with, typed in its rate cell.
 pub const VAT_RATE: f64 = 0.15;
 
-const GENERAL: &str = "بنود عامة";
+pub(crate) const GENERAL: &str = "بنود عامة";
 const EXTRAS: &str = "بنود مقاسة خارج قائمة البنود";
-const VAT: &str = "ضريبة القيمة المضافة";
+pub(crate) const VAT: &str = "ضريبة القيمة المضافة";
 const WITH_VAT: &str = "الإجمالي شامل ضريبة القيمة المضافة";
 const HEADER_LABELS: [&str; 3] = ["المشروع /", "الموقع /", "المرحلة /"];
 const FLOOR_LABEL: &str = "الدور /";
 const TOTAL_LABEL: &str = "إجمالي تكلفة الأعمال المعمارية:";
 const BAND: &str = "الأعمال المعمارية";
+/// What an export over this file keeps.
+const KEPT: &str = "عند التصدير من جديد إلى هذا الملف يبقى ما كُتب يدويًا في «جدول الكميات»: الأسعار، وكميات البنود التي لا يقيسها البرنامج، والبنود العامة، ونسبة الضريبة، وبيانات المشروع أعلى الجدول. أما ورقة «حصر الكميات» فتُكتب من جديد، فلا يبقى ما يُعدَّل فيها.";
 /// What the two highlights of the writer mean ([`crate::xlsx`]).
 const RED_CELLS: &str = "الخلية الحمراء في عمود «الإجمالي» معادلتها ناقصة أو كُتب فوقها. والخلية الحمراء في «الكمية» أو «سعر الوحدة» رقم مخزّن كنص فلا يدخل في الإجمالي؛ اكتبه من جديد.";
 const BASIS: &str = "أساس الحساب: الكميات المقاسة مقرّبة إلى منزلتين عشريتين، وإجمالي كل بند هو الكمية × سعر الوحدة مقرّبًا إلى منزلتين، والمبالغ بالريال السعودي. المساحة داخل الجدران حتى خطوطها ولا تُخصم الأعمدة داخل الغرفة، والجدران محيط الغرفة ما عدا الحدود المرسومة يدويًا، دون خصم الفتحات (الأبواب والشبابيك). تفصيل كل كمية مقاسة في ورقة «حصر الكميات».";
@@ -223,6 +225,22 @@ impl Default for Previous {
     }
 }
 
+/// What a bill took from the one it replaces ([`Previous`]), for the app to
+/// say after an export.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Carried {
+    /// Rows that kept a typed price.
+    pub prices: usize,
+    /// Rows the app doesn't measure that kept a typed quantity.
+    pub quantities: usize,
+    /// Items measured now whose quantity had been typed: the item, and
+    /// what was typed. The formula replaced it.
+    pub replaced: Vec<(String, String)>,
+    /// Rows with a typed price or quantity that are no row of this bill,
+    /// by number or words: not kept.
+    pub unmatched: Vec<String>,
+}
+
 /// The bill and its take-off sheet, cell by cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bill {
@@ -250,6 +268,8 @@ pub struct Bill {
     /// The take-off sheet under its headings: a block per measured row of
     /// the bill, in the bill's order.
     pub take_off: Vec<Row>,
+    /// What was kept of the bill this one replaces.
+    pub carried: Carried,
 }
 
 impl Bill {
@@ -291,7 +311,15 @@ impl Bill {
 pub fn lay_out(found: &Found, labels: &[Label], setup: &Setup, previous: &Previous, options: &Options) -> Bill {
     let take = take_off(found, setup);
     let list = setup.item_list.as_deref();
-    let mut l = Layout { found, previous, rows: Vec::new(), take_off: Vec::new(), retyped: Vec::new() };
+    let mut l = Layout {
+        found,
+        previous,
+        rows: Vec::new(),
+        take_off: Vec::new(),
+        retyped: Vec::new(),
+        used: HashSet::new(),
+        carried: Carried::default(),
+    };
     if options.general == GeneralBlock::Top {
         l.general();
     }
@@ -347,7 +375,17 @@ pub fn lay_out(found: &Found, labels: &[Label], setup: &Setup, previous: &Previo
     let source = source_line(options, &floor.typed(), list);
     header.push((FLOOR_LABEL.to_string(), floor));
 
-    let notes = notes(found, labels, setup, &take, &l.retyped);
+    // What was typed on rows this bill doesn't have is said, never
+    // dropped in silence.
+    let mut unmatched: Vec<&RowKey> =
+        previous.prices.keys().chain(previous.quantities.keys()).filter(|key| !l.used.contains(*key)).collect();
+    unmatched.sort_by_cached_key(|key| (matches!(key.key, ItemKey::Text(_)), natural(key.key.as_str())));
+    unmatched.dedup();
+    let mut carried = l.carried;
+    carried.unmatched = unmatched.iter().map(|key| key.key.as_str().to_string()).collect();
+    carried.unmatched.dedup();
+    carried.replaced = l.retyped.clone();
+    let notes = notes(found, labels, setup, &take, &l.retyped, &carried.unmatched);
     Bill {
         warning: repeats_note(options.repeats),
         header,
@@ -359,6 +397,7 @@ pub fn lay_out(found: &Found, labels: &[Label], setup: &Setup, previous: &Previo
         printed: vec![BASIS.to_string(), source],
         notes,
         take_off: l.take_off,
+        carried,
     }
 }
 
@@ -380,6 +419,9 @@ struct Layout<'a> {
     take_off: Vec<Row>,
     /// Items measured now whose quantity had been typed: number, and what.
     retyped: Vec<(String, String)>,
+    /// The rows of the old bill that are rows of this one.
+    used: HashSet<RowKey>,
+    carried: Carried,
 }
 
 impl Layout<'_> {
@@ -508,6 +550,7 @@ impl Layout<'_> {
     fn item(&mut self, line: Option<&Line>, number: &str, text: &str, unit: &str, price: Option<f64>) {
         let key = RowKey::of(number, text, unit);
         let typed = self.previous.quantities.get(&key).cloned();
+        self.used.insert(key.clone());
         let quantity = match line {
             Some(line) => {
                 if let Some(typed) = typed {
@@ -515,9 +558,12 @@ impl Layout<'_> {
                 }
                 self.measured(line, number, text, unit)
             }
-            None => typed.unwrap_or_default(),
+            None => {
+                self.carried.quantities += usize::from(typed.is_some());
+                typed.unwrap_or_default()
+            }
         };
-        let price = self.previous.prices.get(&key).cloned().or(price.map(Cell::Number)).unwrap_or_default();
+        let price = self.price(key).or(price.map(Cell::Number)).unwrap_or_default();
         let kind = Kind::Item { measured: line.is_some() };
         self.priced(kind, [Cell::text(number), Cell::text(text), quantity, Cell::text(unit), price]);
     }
@@ -541,12 +587,22 @@ impl Layout<'_> {
         if let Some(typed) = self.previous.quantities.get(&key) {
             self.retyped.push((if number.is_empty() { text.clone() } else { number.to_string() }, typed.typed()));
         }
+        self.used.insert(key.clone());
         let quantity = self.measured(line, number, &text, unit);
-        let price = self.previous.prices.get(&key).cloned().unwrap_or_default();
+        let price = self.price(key).unwrap_or_default();
         self.priced(
             Kind::Item { measured: true },
             [Cell::text(number), Cell::text(&text), quantity, Cell::text(unit), price],
         );
+    }
+
+    /// The price typed on the old bill's row `key`, which is a row of this
+    /// bill.
+    fn price(&mut self, key: RowKey) -> Option<Cell> {
+        let price = self.previous.prices.get(&key).cloned();
+        self.carried.prices += usize::from(price.is_some());
+        self.used.insert(key);
+        price
     }
 
     /// `line`'s block on the take-off sheet, headed by the item's `number`,
@@ -677,7 +733,14 @@ fn source_line(options: &Options, floor: &str, list: Option<&ItemList>) -> Strin
 
 /// The engineer's notes: what counts towards no item, what the list
 /// doesn't match, and how to work the bill.
-fn notes(found: &Found, labels: &[Label], setup: &Setup, take: &TakeOff, retyped: &[(String, String)]) -> Vec<String> {
+fn notes(
+    found: &Found,
+    labels: &[Label],
+    setup: &Setup,
+    take: &TakeOff,
+    retyped: &[(String, String)],
+    unmatched: &[String],
+) -> Vec<String> {
     let list = setup.item_list.as_deref();
     let outside = format!("«{EXTRAS}»");
     let quoted = |t: &str| format!("«{t}»");
@@ -797,10 +860,17 @@ fn notes(found: &Found, labels: &[Label], setup: &Setup, take: &TakeOff, retyped
             notes.push(format!("عدد البنود التي لم يقسها البرنامج: {}، وتُكتب كمياتها يدويًا.{lumps}", unmeasured.len()));
         }
     }
+    if !unmatched.is_empty() {
+        notes.push(format!(
+            "صفوف كُتب فيها سعر أو كمية في الملف السابق ولا تطابق أي صف هنا، فلم تُنقل: {}.",
+            unmatched.join("، ")
+        ));
+    }
     for (number, typed) in retyped {
         let typed = crate::rtl::formula(typed);
         notes.push(format!("أُعيدت معادلة الكمية في البند {number}، وكانت مكتوبة يدويًا: {typed}."));
     }
+    notes.push(KEPT.to_string());
     let from = if list.is_some() { " من القسم نفسه" } else { "" };
     notes.push(format!(
         "لإضافة بند: انسخ صفًا كاملًا{from} ثم اختر «إدراج الخلايا المنسوخة»، فتُنسخ معادلة الإجمالي معه، ثم اكتب فوق المنسوخ رقم البند ووصفه وكميته وسعره."

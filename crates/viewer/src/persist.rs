@@ -207,6 +207,9 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 pub struct Persist {
     state: State,
     file: Option<PathBuf>,
+    /// Where a file an export replaces is copied first: "backups" beside
+    /// the state file.
+    backups: Option<PathBuf>,
     /// A write is scheduled. (A flag, not a task handle: the write task
     /// clearing its own handle would cancel itself before writing.)
     pending: bool,
@@ -222,7 +225,22 @@ pub fn init(cx: &mut App) {
 
 fn init_at(file: Option<PathBuf>, cx: &mut App) {
     let state = file.as_deref().map(load).unwrap_or_default();
-    cx.set_global(Persist { state, file, pending: false });
+    let backups = file.as_deref().and_then(Path::parent).map(|folder| folder.join("backups"));
+    cx.set_global(Persist { state, file, backups, pending: false });
+}
+
+/// Where a file an export replaces is copied first: in the app's own data
+/// folder, not the office's shared project folder, which the copies would
+/// clutter. `None` when nothing is kept on disk (tests).
+pub fn backups_dir(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Persist>().and_then(|p| p.backups.clone())
+}
+
+/// Keep those copies in `dir` instead (tests).
+pub fn keep_backups_in(cx: &mut App, dir: PathBuf) {
+    if cx.try_global::<Persist>().is_some() {
+        cx.global_mut::<Persist>().backups = Some(dir);
+    }
 }
 
 /// Remember things for this run only (tests).

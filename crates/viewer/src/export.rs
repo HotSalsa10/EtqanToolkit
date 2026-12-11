@@ -4,8 +4,12 @@
 //! room numbers found twice make Cancel the default, since a total counted
 //! twice leaves the app unnoticed.
 
+use std::path::{Path, PathBuf};
+
 use etk_rooms::Found;
+use etk_rooms::bill::Carried;
 use etk_rooms::boq::{Binding, Setup, TakeOff};
+use etk_rooms::previous::Kept;
 use etk_rooms::repeats::{Repeat, repeats_text};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -27,6 +31,11 @@ use crate::format::{count, ltr, number, plural};
 const MOST_LINES: usize = 8;
 /// The most rooms a line names.
 const MOST_NAMES: usize = 5;
+
+/// The most copies of replaced files kept.
+const MOST_BACKUPS: usize = 50;
+/// The most replaced quantities and unmatched rows a notification names.
+const MOST_NAMED: usize = 3;
 
 /// How a line of the checklist reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +134,125 @@ pub(crate) fn shown(lines: &[Line]) -> (&[Line], Option<String>) {
     let more = lines.len().saturating_sub(MOST_LINES);
     let rest = (more > 0).then(|| format!("and {} more (listed in the bill's notes)", count(more)));
     (&lines[..lines.len() - more], rest)
+}
+
+/// What an export did about the file it replaced.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Replaced {
+    /// What the new bill kept of what was typed in the old one.
+    pub carried: Carried,
+    /// How much of the old bill could be kept; `None` when there was no
+    /// file, or it wasn't one of the app's bills.
+    pub kept: Option<Kept>,
+    /// The copy made of the old file.
+    pub backup: Option<PathBuf>,
+}
+
+/// Why an export wrote nothing: the file it would replace couldn't be
+/// copied first.
+#[derive(Debug)]
+pub(crate) struct NoBackup(pub String);
+
+impl std::fmt::Display for NoBackup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the old file couldn't be backed up ({})", self.0)
+    }
+}
+
+impl std::error::Error for NoBackup {}
+
+/// Copy `file`, which an export is about to replace, into `dir` as "<name>
+/// <stamp>.xlsx" (`stamp` is the local time, "2026-12-11 143005"), and keep
+/// the newest copies only.
+pub(crate) fn back_up(file: &Path, dir: &Path, stamp: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let part = |part: Option<&std::ffi::OsStr>| part.map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let (stem, extension) = (part(file.file_stem()), part(file.extension()));
+    let mut copy = dir.join(format!("{stem} {stamp}.{extension}"));
+    // Two exports within one second: both old files are kept.
+    let mut n = 2;
+    while copy.exists() {
+        copy = dir.join(format!("{stem} {stamp} ({n}).{extension}"));
+        n += 1;
+    }
+    std::fs::copy(file, &copy)?;
+    prune(dir);
+    Ok(copy)
+}
+
+/// The time in a copy's name. Copies are told apart by it, not by the
+/// file's own time, which Windows copies from the original.
+fn stamp_of(name: &str) -> Option<&str> {
+    let shape = b"dddd-dd-dd dddddd";
+    let fits =
+        |window: &[u8]| window.iter().zip(shape).all(|(c, s)| if *s == b'd' { c.is_ascii_digit() } else { c == s });
+    let bytes = name.as_bytes();
+    let at = (0..=bytes.len().checked_sub(shape.len())?).rev().find(|&i| fits(&bytes[i..i + shape.len()]))?;
+    name.get(at..at + shape.len())
+}
+
+/// Remove all but the newest copies in `dir`. Files that are no copies of
+/// the app's are left alone.
+fn prune(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut copies: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            Some((format!("{} {name}", stamp_of(&name)?), entry.path()))
+        })
+        .collect();
+    copies.sort();
+    let extra = copies.len().saturating_sub(MOST_BACKUPS);
+    for (_, old) in copies.into_iter().take(extra) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// What the notification says under "Exported to …": what the new bill
+/// kept of the old file, and what it didn't.
+pub(crate) fn kept_lines(replaced: &Replaced) -> Vec<String> {
+    let carried = &replaced.carried;
+    let copy = if replaced.backup.is_some() { " A copy is in backups." } else { "" };
+    let mut lines = Vec::new();
+    match &replaced.kept {
+        Some(Kept::Nothing { drawing }) => lines.push(format!(
+            "The old file was exported from another drawing ({drawing}); nothing was kept from it.{copy}"
+        )),
+        Some(Kept::NotQuantities) => lines.push(format!(
+            "The old file was for another part of the drawing, so its typed quantities weren't kept.{copy}"
+        )),
+        Some(Kept::All) | None => {}
+    }
+    let prices = plural(carried.prices, "price", "prices");
+    let quantities = plural(carried.quantities, "typed quantity", "typed quantities");
+    match (carried.prices, carried.quantities) {
+        (0, 0) => {}
+        (_, 0) => lines.push(format!("Kept {prices} from the old file.")),
+        (0, _) => lines.push(format!("Kept {quantities} from the old file.")),
+        _ => lines.push(format!("Kept {prices} and {quantities} from the old file.")),
+    }
+    for (item, typed) in carried.replaced.iter().take(MOST_NAMED) {
+        lines.push(format!("{item} is measured now; its typed quantity ({typed}) was replaced."));
+    }
+    let more = carried.replaced.len().saturating_sub(MOST_NAMED);
+    if more > 0 {
+        let quantities = plural(more, "typed quantity was", "typed quantities were");
+        lines.push(format!("{quantities} replaced the same way (listed in the bill's notes)."));
+    }
+    if !carried.unmatched.is_empty() {
+        let n = carried.unmatched.len();
+        let mut named = carried.unmatched.iter().take(MOST_NAMED).cloned().collect::<Vec<_>>().join(", ");
+        if n > MOST_NAMED {
+            named.push_str(&format!(" and {} more", count(n - MOST_NAMED)));
+        }
+        let (rows, verb, kept) = if n == 1 { ("row", "matches", "wasn't") } else { ("rows", "match", "weren't") };
+        lines.push(format!(
+            "{} {rows} with a typed price or quantity {verb} no row of the new bill and {kept} kept: {named}.{copy}",
+            count(n)
+        ));
+    }
+    lines
 }
 
 /// What the dialog asks and offers.
@@ -359,6 +487,100 @@ mod tests {
         found.rooms.truncate(2);
         let take = take_off(&found, &setup);
         assert_eq!(checklist(&found, &[], &setup, &take)[0].text, "1 room without a type counts towards no item: G-2.");
+    }
+
+    #[test]
+    fn replaced_files_are_copied_first_and_old_copies_go() {
+        let dir = std::env::temp_dir().join(format!("etk-export-backups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, backups) = (dir.join("D01 quantities.xlsx"), dir.join("backups"));
+        std::fs::write(&file, "priced").unwrap();
+        let copy = back_up(&file, &backups, "2026-12-11 143005").unwrap();
+        assert_eq!(copy, backups.join("D01 quantities 2026-12-11 143005.xlsx"));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "priced");
+        // The same second again: another copy, not the first written over.
+        std::fs::write(&file, "priced again").unwrap();
+        let second = back_up(&file, &backups, "2026-12-11 143005").unwrap();
+        assert_eq!(second, backups.join("D01 quantities 2026-12-11 143005 (2).xlsx"));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "priced");
+        // The 50 newest stay, whatever drawing they are of; other files in
+        // the folder are not the app's to remove.
+        std::fs::write(backups.join("notes.txt"), "mine").unwrap();
+        for minute in 10..70 {
+            back_up(&file, &backups, &format!("2026-12-12 09{minute}00")).unwrap();
+        }
+        let mut names: Vec<String> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 51);
+        assert_eq!(names[0], "D01 quantities 2026-12-12 092000.xlsx", "the oldest ten and the day before went");
+        assert_eq!(names[50], "notes.txt");
+        // A folder that can't be made says so.
+        assert!(back_up(&file, &file.join("backups"), "2026-12-12 100000").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(stamp_of("D01 2026-12-11 143005 (2).xlsx"), Some("2026-12-11 143005"));
+        assert_eq!(stamp_of("الأرضي 2026-12-11 143005.xlsx"), Some("2026-12-11 143005"));
+        assert_eq!(stamp_of("D01 quantities.xlsx"), None);
+        assert_eq!(stamp_of("x"), None);
+    }
+
+    #[test]
+    fn an_export_says_what_it_kept_of_the_old_file() {
+        let none = Replaced::default();
+        assert_eq!(kept_lines(&none), [""; 0]);
+        let carried = Carried { prices: 61, quantities: 22, ..Carried::default() };
+        let all = Replaced { carried, kept: Some(Kept::All), backup: Some("copy.xlsx".into()) };
+        assert_eq!(kept_lines(&all), ["Kept 61 prices and 22 typed quantities from the old file."]);
+        let one = Replaced { carried: Carried { prices: 1, ..Carried::default() }, ..all.clone() };
+        assert_eq!(kept_lines(&one), ["Kept 1 price from the old file."]);
+        let one = Replaced { carried: Carried { quantities: 1, ..Carried::default() }, ..all.clone() };
+        assert_eq!(kept_lines(&one), ["Kept 1 typed quantity from the old file."]);
+        // What wasn't kept is said, with where the old file is.
+        let other = Replaced { kept: Some(Kept::Nothing { drawing: "D02.dwg".into() }), ..all.clone() };
+        assert_eq!(
+            kept_lines(&Replaced { carried: Carried::default(), ..other })[0],
+            "The old file was exported from another drawing (D02.dwg); nothing was kept from it. A copy is in backups."
+        );
+        let part = Replaced {
+            carried: Carried { prices: 3, ..Carried::default() },
+            kept: Some(Kept::NotQuantities),
+            backup: None,
+        };
+        assert_eq!(
+            kept_lines(&part),
+            [
+                "The old file was for another part of the drawing, so its typed quantities weren't kept.",
+                "Kept 3 prices from the old file."
+            ]
+        );
+        let replaced: Vec<(String, String)> = (1..=5).map(|i| (format!("4-{i}"), "416".to_string())).collect();
+        let unmatched = ["9-6", "4-11", "وزرة", "8-1"].map(String::from).to_vec();
+        let mixed = Replaced { carried: Carried { prices: 2, quantities: 0, replaced, unmatched }, ..all.clone() };
+        assert_eq!(
+            kept_lines(&mixed),
+            [
+                "Kept 2 prices from the old file.",
+                "4-1 is measured now; its typed quantity (416) was replaced.",
+                "4-2 is measured now; its typed quantity (416) was replaced.",
+                "4-3 is measured now; its typed quantity (416) was replaced.",
+                "2 typed quantities were replaced the same way (listed in the bill's notes).",
+                "4 rows with a typed price or quantity match no row of the new bill and weren't kept: 9-6, 4-11, وزرة and 1 more. A copy is in backups.",
+            ]
+        );
+        let single = Carried {
+            unmatched: vec!["9-6".into()],
+            replaced: mixed.carried.replaced[..4].to_vec(),
+            ..Carried::default()
+        };
+        let lines = kept_lines(&Replaced { carried: single, kept: Some(Kept::All), backup: None });
+        assert_eq!(lines[3], "1 typed quantity was replaced the same way (listed in the bill's notes).");
+        assert_eq!(
+            lines[4],
+            "1 row with a typed price or quantity matches no row of the new bill and wasn't kept: 9-6."
+        );
     }
 
     #[test]

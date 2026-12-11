@@ -23,6 +23,7 @@ pub mod import;
 pub mod items;
 mod openings;
 mod plan;
+pub mod previous;
 pub mod repeats;
 mod rtl;
 pub mod xlsx;

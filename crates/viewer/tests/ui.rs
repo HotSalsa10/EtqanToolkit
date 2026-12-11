@@ -1429,6 +1429,97 @@ fn a_bill_with_room_numbers_found_twice_asks_once(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[gpui_kit::test]
+fn exporting_over_a_priced_bill_keeps_what_was_typed(cx: &mut TestAppContext) {
+    use etk_rooms::bill::{Cell, Options, Previous, RowKey};
+    use etk_rooms::boq::{Finish, Measure, RoomType, Saved, Setup};
+    use etk_rooms::previous::OldBill;
+    let dir = scratch("export-over");
+    let (setup_file, out, backups) = (dir.join("room setup.json"), dir.join("bill.xlsx"), dir.join("backups"));
+    let finishes = vec![Finish { item: "1-1 Plaster".into(), measure: Measure::Floor }];
+    let mut setup = Setup { types: vec![RoomType { name: "Office".into(), finishes }], ..Setup::default() };
+    setup.assign.insert("G-2".into(), "Office".into());
+    Saved { setup: setup.clone(), drawing: None }.write(&setup_file).unwrap();
+    let (handle, ws) = open_rooms(cx);
+    cx.update(|cx| persist::keep_backups_in(cx, backups.clone()));
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_room_setup_from(setup_file.clone(), window, cx));
+    })
+    .unwrap();
+    wait_until(cx, handle, "the setup", |_, cx| ws.read(cx).quantities(cx).len() == 1);
+
+    // The bill as the engineer left it in Excel: 1-1 priced at 25. It was
+    // exported from this drawing, with these rooms in view.
+    let drawing = rooms_plan().path.file_name().unwrap().to_string_lossy().to_string();
+    let area = cx.update(|cx| ws.read(cx).measured_area(cx)).unwrap();
+    let area = Some([area.min[0], area.min[1], area.max[0], area.max[1]]);
+    let room = etk_rooms::Room { number: "G-2".into(), area_m2: 18.0, wall_m: 18.0, ..Default::default() };
+    let found = etk_rooms::Found { rooms: vec![room], ..Default::default() };
+    let priced = |source: &str| {
+        let mut typed = Previous::default();
+        typed.prices.insert(RowKey::of("1-1", "", "م2"), Cell::Number(25.0));
+        let options = Options { source, area, ..Options::default() };
+        etk_rooms::xlsx::bill_to_bytes(&found, &[], &setup, &typed, &options).unwrap()
+    };
+    let export = |cx: &mut TestAppContext, old: &[u8]| {
+        std::fs::write(&out, old).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.clear_notifications(cx);
+            ws.update(cx, |ws, cx| ws.export_rooms_to(out.clone(), window, cx));
+        })
+        .unwrap();
+        // The file is replaced, then the note about it shows.
+        wait_until(cx, handle, "the export", |window, _| {
+            std::fs::read(&out).is_ok_and(|bytes| bytes != old) && window.try_find("show-in-folder").is_some()
+        });
+        let bytes = std::fs::read(&out).unwrap();
+        let bill = OldBill::read(&mut etk_rooms::xlsx_read::open(&bytes).unwrap()).unwrap().unwrap();
+        let said = cx.update_window(handle, |_, window, _| label_of(window, "export-kept")).unwrap();
+        (bill.typed.prices.get(&RowKey::of("1-1", "", "م2")).cloned(), said)
+    };
+    let copies = || {
+        let mut copies: Vec<PathBuf> = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().path()).collect();
+        copies.sort();
+        copies
+    };
+
+    // Exported again over it, the price is still there, the old file was
+    // copied first, and the note says what was kept.
+    let old = priced(&drawing);
+    let (price, said) = export(cx, &old);
+    assert_eq!(price, Some(Cell::Number(25.0)));
+    assert_eq!(said, "Kept 1 price from the old file.");
+    assert_eq!(copies().len(), 1);
+    assert_eq!(std::fs::read(&copies()[0]).unwrap(), old, "the copy is the old file");
+    cx.update_window(handle, |_, window, _| assert!(window.try_find("show-old-copy").is_none())).unwrap();
+
+    // A bill of another drawing under that name gives nothing, and says so
+    // with the way to its copy.
+    let other = priced("D02.dwg");
+    let (price, said) = export(cx, &other);
+    assert_eq!(price, None);
+    assert_eq!(
+        said,
+        "The old file was exported from another drawing (D02.dwg); nothing was kept from it. A copy is in backups."
+    );
+    assert!(copies().iter().any(|copy| std::fs::read(copy).unwrap() == other));
+    cx.update_window(handle, |_, window, _| assert!(window.try_find("show-old-copy").is_some())).unwrap();
+
+    // When the copy can't be made, nothing is written.
+    std::fs::remove_dir_all(&backups).unwrap();
+    std::fs::write(&backups, "a file where the folder should be").unwrap();
+    std::fs::write(&out, &old).unwrap();
+    // The note about it takes the place of the last export's.
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("show-in-folder").is_some());
+        ws.update(cx, |ws, cx| ws.export_rooms_to(out.clone(), window, cx));
+    })
+    .unwrap();
+    wait_until(cx, handle, "the refusal", |window, _| window.try_find("show-in-folder").is_none());
+    assert_eq!(std::fs::read(&out).unwrap(), old, "the priced bill is as it was");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Click the element labelled `label` (a tab, a menu item) at its centre.
 fn click_label(window: &mut Window, label: &str, cx: &mut App) {
     use gpui_kit::test::TestEventExt as _;

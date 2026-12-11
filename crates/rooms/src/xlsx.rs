@@ -11,7 +11,7 @@ use rust_xlsxwriter::{
     XlsxError,
 };
 
-use crate::bill::{self, Bill, Cell, HEADINGS_ROW, Kind, Options, Previous, Value, open_note, repeats_note};
+use crate::bill::{self, Bill, Carried, Cell, HEADINGS_ROW, Kind, Options, Previous, Value, open_note, repeats_note};
 use crate::boq::Setup;
 use crate::repeats::Repeat;
 use crate::rtl::rtl;
@@ -36,7 +36,7 @@ pub fn to_bytes(found: &Found, labels: &[Label], repeats: &[Repeat], source: &st
 /// `previous` is what was typed in the bill it replaces. The file is written
 /// beside `path` and then moved over it, so a failed export never damages
 /// the bill already there; one marked read-only is not replaced
-/// ([`ReadOnly`]).
+/// ([`ReadOnly`]). Says what was kept of `previous`.
 pub fn write_bill(
     found: &Found,
     labels: &[Label],
@@ -44,8 +44,10 @@ pub fn write_bill(
     previous: &Previous,
     options: &Options,
     path: &Path,
-) -> anyhow::Result<()> {
-    save(&mut bill_book(found, labels, setup, previous, options)?, path)
+) -> anyhow::Result<Carried> {
+    let (mut book, carried) = bill_book(found, labels, setup, previous, options)?;
+    save(&mut book, path)?;
+    Ok(carried)
 }
 
 /// The same workbook in memory.
@@ -56,7 +58,7 @@ pub fn bill_to_bytes(
     previous: &Previous,
     options: &Options,
 ) -> anyhow::Result<Vec<u8>> {
-    Ok(bill_book(found, labels, setup, previous, options)?.save_to_buffer()?)
+    Ok(bill_book(found, labels, setup, previous, options)?.0.save_to_buffer()?)
 }
 
 /// The custom document property a bill written here carries: how the app
@@ -106,14 +108,14 @@ fn bill_book(
     setup: &Setup,
     previous: &Previous,
     options: &Options,
-) -> Result<Workbook, XlsxError> {
+) -> Result<(Workbook, Carried), XlsxError> {
     let bill = bill::lay_out(found, labels, setup, previous, options);
     let mut book = Workbook::new();
     book.set_properties(&properties(options, &bill.listed));
     bill_sheet(&mut book, &bill, options)?;
     take_off_sheet(&mut book, &bill)?;
     rooms_sheets(&mut book, found, labels, options.repeats, options.source, Some(setup))?;
-    Ok(book)
+    Ok((book, bill.carried))
 }
 
 /// What marks a workbook as one of the app's bills, and for what: carry-over

@@ -34,7 +34,7 @@ use gpui_kit::{
 use crate::actions::*;
 use crate::canvas::{DrawingCanvas, focus_ring};
 use crate::document::{DrawingDoc, LoadEvent, STAGES, file_name, font_dirs, overall_progress, start_load};
-use crate::export::{Ask, checklist, open_export_dialog, repeats_line};
+use crate::export::{Ask, NoBackup, Replaced, back_up, checklist, kept_lines, open_export_dialog, repeats_line};
 use crate::format::{count, number, plural, units};
 use crate::issues::{Effect, Issue, fonts_missing, issues, summary};
 use crate::layers::LayerList;
@@ -970,32 +970,55 @@ impl Workspace {
         let source = file_name(&open.path).to_string();
         // On the bill's source line and footer, so printed copies can be
         // told apart.
-        let date = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        let now = chrono::Local::now();
+        let date = now.format("%Y-%m-%d %H:%M").to_string();
+        // In the name of the copy made of a file this export replaces.
+        let stamp = now.format("%Y-%m-%d %H%M%S").to_string();
+        let backups = persist::backups_dir(cx);
         let write = cx.background_spawn({
             let path = path.clone();
             async move {
-                match (&*outcome, setup) {
-                    // Rooms detected again while the save dialog was open can be none.
-                    (Outcome::Measured(m), _) if m.found.rooms.is_empty() => {
-                        Err(anyhow::anyhow!("no rooms were measured"))
-                    }
-                    (Outcome::Measured(m), Some(setup)) => {
+                // Rooms detected again while the save dialog was open can be none.
+                let m = match &*outcome {
+                    Outcome::Measured(m) if !m.found.rooms.is_empty() => m,
+                    _ => return Err(anyhow::anyhow!("no rooms were measured")),
+                };
+                let area = [m.area.min[0], m.area.min[1], m.area.max[0], m.area.max[1]];
+                let mut replaced = Replaced::default();
+                // What the engineer typed in the bill being replaced stays
+                // in the new one (ADR-0007).
+                let old = std::fs::read(&path).ok();
+                let mut previous = etk_rooms::bill::Previous::default();
+                if setup.is_some()
+                    && let Some(mut book) = old.as_deref().and_then(|bytes| etk_rooms::xlsx_read::open(bytes).ok())
+                    && let Ok(Some(bill)) = etk_rooms::previous::OldBill::read(&mut book)
+                {
+                    let (typed, kept) = bill.kept_for(&source, Some(area));
+                    (previous, replaced.kept) = (typed, Some(kept));
+                }
+                // Whatever is there is copied first, and without the copy
+                // nothing is written. A read-only file is refused below.
+                let read_only = std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly());
+                if let (Some(_), Some(dir), false) = (&old, &backups, read_only) {
+                    let copy = back_up(&path, dir, &stamp).map_err(|e| NoBackup(e.to_string()))?;
+                    replaced.backup = Some(copy);
+                }
+                match setup {
+                    Some(setup) => {
                         let options = etk_rooms::bill::Options {
                             source: &source,
                             floor: &floor,
                             date: Some(&date),
                             repeats: &m.repeated,
-                            area: Some([m.area.min[0], m.area.min[1], m.area.max[0], m.area.max[1]]),
+                            area: Some(area),
                             ..Default::default()
                         };
-                        let previous = etk_rooms::bill::Previous::default();
-                        etk_rooms::xlsx::write_bill(&m.found, &m.labels, &setup, &previous, &options, &path)
+                        replaced.carried =
+                            etk_rooms::xlsx::write_bill(&m.found, &m.labels, &setup, &previous, &options, &path)?;
                     }
-                    (Outcome::Measured(m), None) => {
-                        etk_rooms::xlsx::write(&m.found, &m.labels, &m.repeated, &source, &path)
-                    }
-                    _ => Err(anyhow::anyhow!("no rooms were measured")),
+                    None => etk_rooms::xlsx::write(&m.found, &m.labels, &m.repeated, &source, &path)?,
                 }
+                Ok(replaced)
             }
         });
         cx.spawn_in(window, async move |_, cx| {
@@ -1005,10 +1028,15 @@ impl Workspace {
                 struct ExportNote;
                 let name = file_name(&path);
                 let note = match result {
-                    Ok(()) => {
+                    Ok(replaced) => {
                         // The workbook opens in Excel from here; its folder
-                        // is one more click away.
+                        // is one more click away. Under it, what was kept
+                        // of the file it replaced, and what wasn't.
                         let folder = path.clone();
+                        let lines = kept_lines(&replaced);
+                        let lost = !matches!(replaced.kept, None | Some(etk_rooms::previous::Kept::All))
+                            || !replaced.carried.unmatched.is_empty();
+                        let old_copy = replaced.backup.filter(|_| lost);
                         Notification::success(format!("Exported to {name}"))
                             .id::<ExportNote>()
                             .action(move |_, _, _| {
@@ -1020,16 +1048,46 @@ impl Workspace {
                             })
                             .content(move |_, _, _| {
                                 let path = folder.clone();
-                                h_flex()
+                                let said: SharedString = lines.join(" ").into();
+                                v_flex()
+                                    .gap_1()
+                                    .when(!lines.is_empty(), |this| {
+                                        this.child(
+                                            v_flex()
+                                                .id("export-kept")
+                                                .test_support()
+                                                .aria_label(said)
+                                                .gap_1()
+                                                .text_sm()
+                                                .children(lines.iter().map(|line| div().child(crate::format::ltr(line)))),
+                                        )
+                                    })
                                     .child(
-                                        Button::new("show-in-folder")
-                                            .small()
-                                            .link()
-                                            .label("Show in folder")
-                                            .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                                        h_flex()
+                                            .gap_3()
+                                            .child(
+                                                Button::new("show-in-folder")
+                                                    .small()
+                                                    .link()
+                                                    .label("Show in folder")
+                                                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                                            )
+                                            .when_some(old_copy.clone(), |this, copy| {
+                                                this.child(
+                                                    Button::new("show-old-copy")
+                                                        .small()
+                                                        .link()
+                                                        .label("Show old copy")
+                                                        .on_click(move |_, _, cx| cx.reveal_path(&copy)),
+                                                )
+                                            }),
                                     )
                                     .into_any_element()
                             })
+                    }
+                    Err(e) if e.downcast_ref::<NoBackup>().is_some() => {
+                        Notification::error(format!("Couldn't replace {name}: {e}. Nothing was changed."))
+                            .id::<ExportNote>()
                     }
                     // A file someone marked read-only is never replaced.
                     Err(e) if e.downcast_ref::<etk_rooms::xlsx::ReadOnly>().is_some() => Notification::error(format!(

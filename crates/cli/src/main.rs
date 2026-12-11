@@ -321,18 +321,49 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         let name = d.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let path = std::path::Path::new(&out);
         match &setup {
-            // The bill, with nothing typed kept and no date, so the same
-            // drawing always gives the same file.
+            // The bill, without a date, so the same drawing always gives
+            // the same file. What was typed in a bill of the app's already
+            // there is kept, as the app keeps it; no copy is made of it.
             Some(setup) => {
+                use etk_rooms::previous::{Kept, OldBill};
+                let area = [area.min[0], area.min[1], area.max[0], area.max[1]];
                 let options = etk_rooms::bill::Options {
                     source: &name,
                     floor: &floor,
                     repeats: &repeats,
-                    area: Some([area.min[0], area.min[1], area.max[0], area.max[1]]),
+                    area: Some(area),
                     ..Default::default()
                 };
-                let previous = etk_rooms::bill::Previous::default();
-                etk_rooms::xlsx::write_bill(&found, &plan.labels, setup, &previous, &options, path)?
+                let mut previous = etk_rooms::bill::Previous::default();
+                if let Ok(bytes) = std::fs::read(path)
+                    && let Ok(mut book) = etk_rooms::xlsx_read::open(&bytes)
+                    && let Ok(Some(old)) = OldBill::read(&mut book)
+                {
+                    let (typed, kept) = old.kept_for(&name, Some(area));
+                    previous = typed;
+                    match kept {
+                        Kept::All => {}
+                        Kept::NotQuantities => {
+                            eprintln!("old file: for another part of the drawing; its typed quantities were not kept")
+                        }
+                        Kept::Nothing { drawing } => {
+                            eprintln!("old file: exported from another drawing ({drawing}); nothing was kept")
+                        }
+                    }
+                }
+                let carried = etk_rooms::xlsx::write_bill(&found, &plan.labels, setup, &previous, &options, path)?;
+                if carried.prices + carried.quantities > 0 {
+                    println!(
+                        "kept from the old file: {} prices, {} typed quantities",
+                        carried.prices, carried.quantities
+                    );
+                }
+                for (item, typed) in &carried.replaced {
+                    eprintln!("old file: {item} is measured now; its typed quantity ({typed}) was replaced");
+                }
+                if !carried.unmatched.is_empty() {
+                    eprintln!("old file: typed rows that match no row now, not kept: {}", carried.unmatched.join(", "));
+                }
             }
             None => etk_rooms::xlsx::write(&found, &plan.labels, &repeats, &name, path)?,
         }
