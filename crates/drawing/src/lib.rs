@@ -367,6 +367,17 @@ impl Drawing {
     pub fn stroke_item(&self, i: usize) -> usize {
         self.fills.len() + i
     }
+    /// The strokes whose bounds reach into `area`, in no order.
+    pub fn strokes_in(&self, area: Rect) -> Vec<usize> {
+        use geo_index::rtree::RTreeIndex;
+        let Some(index) = &self.index else { return Vec::new() };
+        let (fills, strokes) = (self.fills.len(), self.strokes.len());
+        index
+            .search(area.min[0], area.min[1], area.max[0], area.max[1])
+            .into_iter()
+            .filter_map(|id| (id as usize).checked_sub(fills).filter(|&i| i < strokes))
+            .collect()
+    }
     /// Item id of text `i`.
     pub fn text_item(&self, i: usize) -> usize {
         self.fills.len() + self.strokes.len() + i

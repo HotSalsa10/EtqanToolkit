@@ -800,12 +800,7 @@ mod tests {
     fn hall_and_wc() -> Plan {
         let mut lines = rect(0.0, 0.0, 24.0, 10.0);
         lines.push([[20.0, 0.0], [20.0, 10.0]]);
-        Plan {
-            lines,
-            labels: vec![label("G-1", 10.0, 5.0), label("G-2", 22.0, 5.0)],
-            splits: Vec::new(),
-            zones: Vec::new(),
-        }
+        Plan { lines, labels: vec![label("G-1", 10.0, 5.0), label("G-2", 22.0, 5.0)], ..Plan::default() }
     }
 
     fn types() -> Vec<RoomType> {

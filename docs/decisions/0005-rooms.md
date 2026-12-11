@@ -199,3 +199,27 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - **Doorways belong to no room.** The engineer's tracings take in the doorway through the wall (G-10 +0.78 m², G-11 +0.36, G-28 +0.13); rooms stop at the wall's face.
   - **The floor under a partition that divides two rooms is in neither** (7.31 m² under D01's hall partition, which the engineer's walkway hatch covers).
   - The second opinion checks how the lines are read and added up, not where openings are closed: CADCraft is given our closing lines, because alone it closes none (3 of 26 rooms). A false closing line shows in the picture, not in the numbers.
+
+## Update, 11 Dec 2026 (later): the doors drawn say where the openings are
+
+- **What was wrong.** The first two gaps above have one cause: openings were read from the wall lines alone, and wall lines only suggest where a door is.
+  - Two doors facing each other across a corridor have their jambs in line, a door's width apart: by the lines, a wall up to 1 m thick with the corridor as its opening. The false lines cut D01's corridor G-26 short and boxed a 1.8 m² cell beside it, crossed the aisle between its washroom cubicles eight times, and on other sheets boxed in the lobby between two rooms' doors.
+  - A door between a wall's end and the face of another wall has no second piece of line facing the first, so nothing was closed. D01's kitchen G-27 was kept apart from the corridor only by one of the false lines.
+  - A first rule on the lines alone was tried and withdrawn the same day: it took away one false line of the two, and opened a real double door and a niche. What tells a jamb from a wall's face is not in the wall lines.
+- **Decision.** The room finder reads the door swings drawn.
+  - `Plan::swings` lists every arc of a circle that turns 25° to 100°, on any layer, shown or hidden: the samples keep doors on layers named for doors, for fittings, and on layer 0. Each comes with the end its leaf is drawn at: a line from beside the hinge to beside that end, on a layer that doesn't bound rooms (a wall's outline can run on across its door). With no such line, or one to both ends (a sill), the swing is not read: nothing says where it shuts.
+  - `openings::at_doors` runs after the wall-line rule. A leaf 0.5 to 1.6 m wide whose hinge and shutting end both stand within 0.15 m of the walls is a door; two leaves that shut on each other are one door, hinge to hinge.
+  - Where a closing line already runs along a door, nothing is added. Otherwise its opening is closed: where a wall ends at the door, by a line from each corner of that end along the wall's own face to what stands across the opening; where none does, by one line where the door shuts. Nothing is added where the wall's outline is drawn on across the door.
+  - A closing line that runs from a corner of one door's opening to a corner of another's, across both doors, is taken away: the pieces it joined are two jambs, not a wall's face. One door is not enough: the line may be a wall's, with a door at its end.
+  - A wall's end counts only when both its faces reach the far side of the opening equally far. A pier 0.6 m deep beside a closet's door passed the first version as a wall's end, and a line was drawn across the closet behind it: seen in the picture of the changed spots, not in any number.
+- **Evidence.**
+  - D01's ground floor: corridor G-26 21.66 → 23.73 m², whole to the kitchen's partition. Kitchen G-27 5.50 → 4.87: the engineer traced 5.04, the full 2.8 × 1.8 m, with the 0.35 × 0.5 m column in its corner; listed as a known difference. The washroom aisle is one space. No other room changed: 10 closing lines taken away, 4 added. 83 of its 93 door-sized swings have a leaf; the other 10 are glass doors drawn shut in the glazed partition.
+  - All of D01's sheets: 114 closing lines taken away (78 across washroom aisles, 24 across corridors, 12 across lobbies) and 20 added, the same two doors on each sheet that draws them. Three more corridors gain the cell cut from them (28.21 → 30.28, 29.72 → 31.88, 28.55 → 30.71). 352 rooms, 16,286 → 16,338 m².
+  - D09, whose doors are a different block: 43 closing lines added at doors between a wall's end and a wall's face, and 6 false lines taken away that ran along a lobby's wall between the jambs of two doors.
+  - All 13 drawings and 20 more, each whole sheet: results change on D01, D02, D03, D09 and the 10 others that find rooms, all of them in the ways above; every kind of changed spot was looked at in a picture of our rooms over the drawing.
+  - D01's quantities against the engineer's sheet: 3-1 +0.04% (was -0.15%), 3-2 -0.52% (was -0.01%: the kitchen's column), 4-1 -0.04%, 4-3 -0.74%.
+  - 184 unit tests in `etk-rooms`, 9 new: the two cases above, a pier beside a door, a double door, cubicles with their outline drawn across the doors, swings that are not doors, and how swings and their leaves are read.
+- **Known gaps.**
+  - A door drawn with no swing, or a swing with no leaf, is no evidence: two such doors facing each other still cut a corridor.
+  - An archway between the jambs of two doors that face each other (a lobby as wide as its doors, open on one side) would lose its closing line. None in the samples.
+  - The other gaps of 11 Dec stand: glazed partitions as wall, doorways, and the floor under a partition.

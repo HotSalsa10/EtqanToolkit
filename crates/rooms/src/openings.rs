@@ -15,8 +15,13 @@
 //!
 //! Breaks of a few centimetres in a straight line (drafting gaps, glazing
 //! broken at its mullions) are joined whatever is around them.
+//!
+//! Then the doors drawn are read ([`at_doors`]): a door's swing says where an
+//! opening is, which the lines of the walls alone can only suggest.
 
 use std::collections::HashMap;
+
+use crate::plan::Swing;
 
 /// Lines across the openings in `lines`. `tol` is how far apart two lines
 /// can be and still be one, `join` the widest break joined unconditionally,
@@ -59,6 +64,214 @@ pub(crate) fn close(lines: &[[[f64; 2]; 2]], tol: f64, join: f64, max: f64, wall
 
 /// Lines whose directions differ by less than this (radians) are parallel.
 const SAME_ANGLE: f64 = 1e-4;
+
+/// A door's leaf is this wide, in metres.
+const LEAF_M: [f64; 2] = [0.5, 1.6];
+
+/// A swing's ends stand no further than this from the walls its door hangs
+/// in, in metres: the depth of a frame.
+const FRAME_M: f64 = 0.15;
+
+/// `gaps`, the closing lines [`close`] found, set right by the doors drawn.
+/// `metre` is a metre in drawing units; the rest as for [`close`].
+///
+/// A swing whose hinge and whose shutting end both stand at the walls hangs
+/// in an opening. Only swings with their leaf drawn are read: the leaf says
+/// which end of the arc the door shuts at. Two leaves that shut on each
+/// other are one door, from hinge to hinge.
+///
+/// Where no closing line runs along the door yet, its opening is closed.
+/// Where a wall ends at the door (a line no longer than the thickest wall,
+/// the wall's faces running back from both its ends), a line is added from
+/// each end of it, across the opening, to what stands on the far side. A
+/// door between a wall's end and the face of another wall has no second piece
+/// of line facing the first, so [`close`] never sees it. Where no wall ends
+/// at the door, one line is added where it shuts, from wall to wall.
+///
+/// And a closing line that runs from a corner of one door's opening to a
+/// corner of another's, across both doors, is taken away: the pieces it
+/// joined are the two doors' jambs, in line with each other across the
+/// corridor between them, not a wall's face.
+pub(crate) fn at_doors(
+    lines: &[[[f64; 2]; 2]],
+    swings: &[Swing],
+    mut gaps: Vec<[[f64; 2]; 2]>,
+    [tol, join, max, wall, metre]: [f64; 5],
+) -> Vec<[[f64; 2]; 2]> {
+    // Each leaf: its hinge, where it shuts, and how wide it is.
+    let leaves: Vec<([f64; 2], [f64; 2], f64)> = swings
+        .iter()
+        .filter_map(|s| {
+            let shut = s.ends[1 - s.leaf?];
+            let r = super::dist(s.hinge, shut);
+            (LEAF_M[0] * metre..=LEAF_M[1] * metre).contains(&r).then_some((s.hinge, shut, r))
+        })
+        .collect();
+    if leaves.is_empty() || lines.is_empty() {
+        return gaps;
+    }
+    let mut paired = vec![false; leaves.len()];
+    let mut doors: Vec<[[f64; 2]; 2]> = Vec::new();
+    for i in 0..leaves.len() {
+        for j in i + 1..leaves.len() {
+            let ((h, s, r), (h2, s2, r2)) = (leaves[i], leaves[j]);
+            if super::dist(s, s2) > 0.1 * (r + r2) {
+                continue;
+            }
+            let in_line = ((s[0] - h[0]) * (h2[0] - s2[0]) + (s[1] - h[1]) * (h2[1] - s2[1])) / (r * r2);
+            if in_line >= 0.95 {
+                (paired[i], paired[j]) = (true, true);
+                doors.push([h, h2]);
+            }
+        }
+    }
+    doors.extend(leaves.iter().zip(&paired).filter(|(_, p)| !**p).map(|(l, _)| [l.0, l.1]));
+
+    let grid = Grid::new(lines, max.max(tol * 10.0));
+    let frame = FRAME_M * metre;
+    // The lines closing each door, with the way the door runs; and the ones to add.
+    let mut closing: Vec<([[f64; 2]; 2], [f64; 2])> = Vec::new();
+    let mut new: Vec<[[f64; 2]; 2]> = Vec::new();
+    for [p, q] in doors {
+        let w = super::dist(p, q);
+        let d = [(q[0] - p[0]) / w, (q[1] - p[1]) / w];
+        // Closed already, where closing lines run along the door from side to side of it.
+        let along_door = |g: &[[f64; 2]; 2]| {
+            let len = super::dist(g[0], g[1]);
+            len >= 0.5 * w
+                && ((g[1][0] - g[0][0]) * d[0] + (g[1][1] - g[0][1]) * d[1]).abs() >= 0.95 * len
+                && g.iter().all(|e| {
+                    let v = [e[0] - p[0], e[1] - p[1]];
+                    let (t, off) = (v[0] * d[0] + v[1] * d[1], (v[0] * d[1] - v[1] * d[0]).abs());
+                    t >= -frame && t <= w + frame && off <= wall
+                })
+        };
+        let mut found: Vec<[[f64; 2]; 2]> = gaps.iter().copied().filter(along_door).collect();
+        if found.is_empty() {
+            found = opening(lines, &grid, p, d, w, [tol, wall, frame]).unwrap_or_default();
+            // Not where the wall's own outline runs on across the door.
+            new.extend(found.iter().filter(|c| !grid.covers(lines, **c, tol)));
+        }
+        closing.extend(found.into_iter().map(|c| (c, d)));
+    }
+    gaps.retain(|g| {
+        let len = super::dist(g[0], g[1]);
+        if len <= join {
+            return true;
+        }
+        let u = [(g[1][0] - g[0][0]) / len, (g[1][1] - g[0][1]) / len];
+        // At a corner of a door's opening, and across that door.
+        let at_jamb = |x: [f64; 2]| {
+            closing.iter().any(|(c, d)| {
+                (u[0] * d[1] - u[1] * d[0]).abs() > 0.5 && c.iter().any(|e| super::dist(*e, x) <= 2.0 * tol)
+            })
+        };
+        !(at_jamb(g[0]) && at_jamb(g[1]))
+    });
+    for c in new {
+        if !gaps.iter().any(|g| same(*g, c, tol)) {
+            gaps.push(c);
+        }
+    }
+    gaps
+}
+
+/// The same line, either way round.
+fn same(a: [[f64; 2]; 2], b: [[f64; 2]; 2], tol: f64) -> bool {
+    let near = |x: [f64; 2], y: [f64; 2]| super::dist(x, y) <= 2.0 * tol;
+    (near(a[0], b[0]) && near(a[1], b[1])) || (near(a[0], b[1]) && near(a[1], b[0]))
+}
+
+/// A wall's end at a door: how far it stands from the door's end, and its two
+/// corners, each with the way the wall's face runs back from it.
+type WallEnd = (f64, [([f64; 2], [f64; 2]); 2]);
+
+/// The lines that close the opening of a door hung at `p`, `w` wide along
+/// `d`. `None` where it hangs in no opening: an end of it stands away from
+/// the walls, or something stands in its way.
+fn opening(
+    lines: &[[[f64; 2]; 2]],
+    grid: &Grid,
+    p: [f64; 2],
+    d: [f64; 2],
+    w: f64,
+    [tol, wall, frame]: [f64; 3],
+) -> Option<Vec<[[f64; 2]; 2]>> {
+    let q = [p[0] + d[0] * w, p[1] + d[1] * w];
+    let mut out: Vec<[[f64; 2]; 2]> = Vec::new();
+    // At each end, `away` is the way the wall runs back from the opening.
+    for (x, away) in [(p, [-d[0], -d[1]]), (q, d)] {
+        let mut jamb = false;
+        // The wall's end nearest the door's end.
+        let mut end: Option<WallEnd> = None;
+        for i in grid.around(x, frame) {
+            let [a, b] = lines[i];
+            let len = super::dist(a, b);
+            let off = seg_dist(x, a, b);
+            if len <= tol || ((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0]).abs() / len <= 0.5 || off > frame {
+                continue;
+            }
+            jamb = true;
+            // The way each face runs back from the opening, as drawn: the
+            // door's own line may be a hair off the wall's.
+            let faces = [a, b].map(|e| grid.face(lines, e, away, tol));
+            if let (true, [Some(fa), Some(fb)]) = (len <= wall && end.is_none_or(|(o, _)| off < o), faces) {
+                end = Some((off, [(a, fa), (b, fb)]));
+            }
+        }
+        if !jamb {
+            return None;
+        }
+        let Some((_, corners)) = end else { continue };
+        let reach = corners.map(|(e, back)| grid.ray(lines, e, [-back[0], -back[1]], w + 2.0 * frame, tol));
+        if reach.iter().flatten().any(|t| *t < 0.5 * w) {
+            return None;
+        }
+        // Across the opening stands one jamb or one face, as far from both
+        // of the wall's faces. Not so from the side of a pier beside the
+        // door, which is no wall's end: its far corner looks into the room.
+        if let [Some(t0), Some(t1)] = reach
+            && (t0 - t1).abs() > 4.0 * tol
+        {
+            continue;
+        }
+        for ((e, back), t) in corners.into_iter().zip(reach) {
+            let Some(t) = t else { continue };
+            let c = [e, [e[0] - back[0] * t, e[1] - back[1] * t]];
+            if !out.iter().any(|o| same(*o, c, tol)) {
+                out.push(c);
+            }
+        }
+    }
+    if !out.is_empty() {
+        return Some(out);
+    }
+    // A line drawn from side to side of the door closes it already: a wall's
+    // outline can run on across its door.
+    let drawn_across = |i: usize| {
+        let [a, b] = lines[i];
+        let at = |e: [f64; 2]| {
+            let v = [e[0] - p[0], e[1] - p[1]];
+            (v[0] * d[0] + v[1] * d[1], (v[0] * d[1] - v[1] * d[0]).abs())
+        };
+        let ((ta, off_a), (tb, off_b)) = (at(a), at(b));
+        off_a <= wall && off_b <= wall && ta.min(tb) <= frame && ta.max(tb) >= w - frame
+    };
+    if grid
+        .near([p[0].min(q[0]) - wall, p[1].min(q[1]) - wall], [p[0].max(q[0]) + wall, p[1].max(q[1]) + wall])
+        .any(drawn_across)
+    {
+        return Some(Vec::new());
+    }
+    // No wall ends here: the door shuts from one wall's face to another's.
+    let m = [p[0] + d[0] * w / 2.0, p[1] + d[1] * w / 2.0];
+    let reach = w / 2.0 + frame;
+    let back = grid.ray(lines, m, [-d[0], -d[1]], reach, tol)?;
+    let on = grid.ray(lines, m, d, reach, tol)?;
+    let least = w / 2.0 - frame;
+    (back >= least && on >= least)
+        .then(|| vec![[[m[0] - d[0] * back, m[1] - d[1] * back], [m[0] + d[0] * on, m[1] + d[1] * on]]])
+}
 
 /// A line in a parallel group: its offset across, where it starts and ends
 /// along, and its drawn ends at the start and at the end.
@@ -249,6 +462,60 @@ impl Grid {
             }
         }
         (back, on)
+    }
+
+    /// The way the longest line through `p` runs on from it, among the lines
+    /// that run about along `n`: a wall's face running back from its end.
+    /// `None` where no line runs on from `p` that way.
+    fn face(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], n: [f64; 2], tol: f64) -> Option<[f64; 2]> {
+        let mut best: Option<(f64, [f64; 2])> = None;
+        for i in self.around(p, tol) {
+            let [a, b] = lines[i];
+            let len = super::dist(a, b);
+            if len <= tol || seg_dist(p, a, b) > tol {
+                continue;
+            }
+            let mut u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+            if u[0] * n[0] + u[1] * n[1] < 0.0 {
+                u = [-u[0], -u[1]];
+            }
+            // How far the line runs on from `p` that way.
+            let on = [a, b].iter().map(|e| (e[0] - p[0]) * u[0] + (e[1] - p[1]) * u[1]).fold(0.0, f64::max);
+            if u[0] * n[0] + u[1] * n[1] >= 0.9 && on > 4.0 * tol && best.is_none_or(|(o, _)| on > o) {
+                best = Some((on, u));
+            }
+        }
+        best.map(|(_, u)| u)
+    }
+
+    /// A line is drawn all the way along `c`.
+    fn covers(&self, lines: &[[[f64; 2]; 2]], c: [[f64; 2]; 2], tol: f64) -> bool {
+        self.near(c[0], c[1]).any(|i| {
+            let [a, b] = lines[i];
+            seg_dist(c[0], a, b) <= tol && seg_dist(c[1], a, b) <= tol
+        })
+    }
+
+    /// How far from `p`, going along `e`, the first line across that way
+    /// lies, when one lies within `max`. Lines through `p` don't count.
+    fn ray(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], e: [f64; 2], max: f64, tol: f64) -> Option<f64> {
+        let q = [p[0] + e[0] * max, p[1] + e[1] * max];
+        let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+        self.near([p[0].min(q[0]) - tol, p[1].min(q[1]) - tol], [p[0].max(q[0]) + tol, p[1].max(q[1]) + tol])
+            .filter_map(|i| {
+                let [a, b] = lines[i];
+                let ab = [b[0] - a[0], b[1] - a[1]];
+                let len = ab[0].hypot(ab[1]);
+                let den = cross(e, ab);
+                // A line along the ray is not across it.
+                if len <= tol || den.abs() <= 0.2 * len {
+                    return None;
+                }
+                let ap = [a[0] - p[0], a[1] - p[1]];
+                let (t, s) = (cross(ap, ab) / den, cross(ap, e) / den * len);
+                (t > tol && t <= max && s >= -tol && s <= len + tol).then_some(t)
+            })
+            .min_by(f64::total_cmp)
     }
 
     /// A line crosses the gap from `p` to `q` away from its ends. One that
@@ -525,6 +792,158 @@ mod tests {
         let out = close(&short, 0.002, 0.1, 6.0, 1.0);
         assert!(out.iter().any(|&l| near(l, [[6.0, 0.0], [6.9, 0.0]])), "{out:?}");
         assert!(out.iter().any(|&l| near(l, [[6.0, 0.2], [6.9, 0.2]])), "{out:?}");
+    }
+
+    /// A door hinged at `hinge` that shuts at `shut`, its leaf drawn open at `open`.
+    fn swing(hinge: [f64; 2], shut: [f64; 2], open: [f64; 2]) -> Swing {
+        Swing { hinge, ends: [shut, open], leaf: Some(1) }
+    }
+
+    /// The closing lines with the doors read, in metres.
+    fn closed(lines: &[[[f64; 2]; 2]], swings: &[Swing]) -> Vec<[[f64; 2]; 2]> {
+        at_doors(lines, swings, close(lines, 0.005, 0.1, 6.0, 1.0), [0.005, 0.1, 6.0, 1.0, 1.0])
+    }
+
+    fn has(found: &[[[f64; 2]; 2]], line: [[f64; 2]; 2]) -> bool {
+        found.iter().any(|f| near(*f, line))
+    }
+
+    #[test]
+    fn a_door_between_a_walls_end_and_a_walls_face_is_closed() {
+        // A corridor 2 m wide; a partition comes 1 m into it from the south
+        // wall, and a door hangs between its end and the north wall's face.
+        let lines = vec![
+            [[0.0, 2.0], [10.0, 2.0]],
+            [[0.0, 0.0], [10.0, 0.0]],
+            [[5.0, 0.0], [5.0, 1.0]],
+            [[5.2, 0.0], [5.2, 1.0]],
+            [[5.0, 1.0], [5.2, 1.0]],
+        ];
+        // No second piece of line faces the partition's faces: nothing to pair.
+        assert!(close(&lines, 0.005, 0.1, 6.0, 1.0).is_empty());
+        let found = closed(&lines, &[swing([5.2, 2.0], [5.2, 1.0], [6.2, 2.0])]);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(has(&found, [[5.0, 1.0], [5.0, 2.0]]) && has(&found, [[5.2, 1.0], [5.2, 2.0]]), "{found:?}");
+        // Hinged on the partition instead, shutting against the wall's face.
+        let found = closed(&lines, &[swing([5.0, 1.0], [5.0, 2.0], [4.0, 1.0])]);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(has(&found, [[5.0, 1.0], [5.0, 2.0]]) && has(&found, [[5.2, 1.0], [5.2, 2.0]]), "{found:?}");
+    }
+
+    /// A corridor 2 m wide between two walls 0.2 m thick, a door 1 m wide in
+    /// each, facing each other.
+    fn corridor_with_facing_doors() -> Vec<[[f64; 2]; 2]> {
+        let mut lines = Vec::new();
+        for y in [-0.2, 0.0, 2.0, 2.2] {
+            lines.push([[0.0, y], [4.0, y]]);
+            lines.push([[5.0, y], [10.0, y]]);
+        }
+        for x in [4.0, 5.0] {
+            lines.push([[x, -0.2], [x, 0.0]]);
+            lines.push([[x, 2.0], [x, 2.2]]);
+        }
+        lines
+    }
+
+    #[test]
+    fn doors_facing_each_other_across_a_corridor_do_not_cut_it() {
+        let lines = corridor_with_facing_doors();
+        // By the lines alone, the two doors' jambs read as a wall 1 m thick
+        // with an opening 2 m wide: the corridor is cut on both sides of them.
+        let bare = close(&lines, 0.005, 0.1, 6.0, 1.0);
+        assert!(has(&bare, [[4.0, 0.0], [4.0, 2.0]]) && has(&bare, [[5.0, 0.0], [5.0, 2.0]]), "{bare:?}");
+        let doors = [swing([4.0, 2.2], [5.0, 2.2], [4.0, 3.2]), swing([4.0, -0.2], [5.0, -0.2], [4.0, -1.2])];
+        let found = closed(&lines, &doors);
+        assert_eq!(found.len(), 4, "{found:?}");
+        for y in [-0.2, 0.0, 2.0, 2.2] {
+            assert!(has(&found, [[4.0, y], [5.0, y]]), "{found:?}");
+        }
+        // One door drawn is not enough: the line may be a wall's with a door at its end.
+        assert_eq!(closed(&lines, &doors[..1]).len(), 6);
+    }
+
+    #[test]
+    fn a_door_with_the_walls_outline_drawn_across_it_adds_nothing() {
+        // Two rows of cubicles face each other across an aisle 2 m wide. Each
+        // front is 0.15 m thick with a door 0.8 m wide, and its outline is
+        // drawn on across the door.
+        let mut lines = Vec::new();
+        for x in [0.0, 0.15, 2.15, 2.3] {
+            lines.push([[x, -2.0], [x, 1.0]]);
+            lines.push([[x, 1.0], [x, 1.8]]);
+            lines.push([[x, 1.8], [x, 4.0]]);
+        }
+        for y in [1.0, 1.8] {
+            lines.push([[0.0, y], [0.15, y]]);
+            lines.push([[2.15, y], [2.3, y]]);
+        }
+        let bare = close(&lines, 0.005, 0.1, 6.0, 1.0);
+        assert!(has(&bare, [[0.15, 1.0], [2.15, 1.0]]) && has(&bare, [[0.15, 1.8], [2.15, 1.8]]), "{bare:?}");
+        let doors = [swing([0.0, 1.0], [0.0, 1.8], [-0.8, 1.0]), swing([2.3, 1.0], [2.3, 1.8], [3.1, 1.0])];
+        assert_eq!(closed(&lines, &doors), Vec::<[[f64; 2]; 2]>::new());
+    }
+
+    #[test]
+    fn a_pier_beside_a_door_is_not_the_walls_end() {
+        // A closet 0.75 m wide behind a door 0.7 m wide. On the hinge side a
+        // pier 0.6 m deep stands in line with the door; the wall on the other
+        // side is 0.3 m thick, and the closet's side is 0.05 m further out.
+        let lines = vec![
+            [[-0.2, 0.0], [0.0, 0.0]],
+            [[0.0, 0.0], [0.0, -0.6]],
+            [[-0.2, -0.6], [0.0, -0.6]],
+            [[0.7, 0.0], [2.0, 0.0]],
+            [[0.7, 0.0], [0.7, -0.3]],
+            [[0.7, -0.3], [0.75, -0.3]],
+            [[0.75, -0.3], [0.75, -1.5]],
+            [[0.0, -0.6], [0.0, -1.5]],
+        ];
+        let found = closed(&lines, &[swing([0.0, 0.0], [0.7, 0.0], [0.0, 0.7])]);
+        // The door is closed at the wall's two faces, and nothing is drawn across the closet.
+        assert!(has(&found, [[0.0, 0.0], [0.7, 0.0]]) && has(&found, [[0.0, -0.3], [0.7, -0.3]]), "{found:?}");
+        assert_eq!(found.len(), 2, "{found:?}");
+    }
+
+    #[test]
+    fn two_leaves_that_shut_on_each_other_are_one_door() {
+        // A double door across a corridor, from one wall's face to the other's.
+        let lines = vec![[[0.0, 0.0], [10.0, 0.0]], [[0.0, 2.0], [10.0, 2.0]]];
+        let leaves = [swing([5.0, 0.0], [5.0, 1.0], [6.0, 0.0]), swing([5.0, 2.0], [5.0, 1.0], [6.0, 2.0])];
+        let found = closed(&lines, &leaves);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(has(&found, [[5.0, 0.0], [5.0, 2.0]]), "{found:?}");
+        // One leaf alone shuts in the middle of the corridor, on nothing.
+        assert!(closed(&lines, &leaves[..1]).is_empty());
+    }
+
+    #[test]
+    fn a_swing_away_from_the_walls_is_not_a_door() {
+        let mut lines = wall_with_door();
+        let before = close(&lines, 0.005, 0.1, 6.0, 1.0);
+        // A quarter circle in the middle of a room, and one the size of a
+        // cupboard's door at the wall.
+        let found = closed(&lines, &[swing([5.0, 20.0], [6.0, 20.0], [5.0, 21.0])]);
+        assert_eq!(found, before);
+        lines.push([[0.0, 30.0], [10.0, 30.0]]);
+        lines.push([[0.0, 30.4], [10.0, 30.4]]);
+        assert_eq!(closed(&lines, &[swing([5.0, 30.0], [5.0, 30.4], [5.4, 30.0])]), before);
+        // A leaf that is not known shuts nowhere.
+        let unknown = Swing { hinge: [5.0, 30.0], ends: [[5.0, 30.4], [5.4, 30.0]], leaf: None };
+        assert_eq!(closed(&wall_with_door(), &[unknown]), before);
+    }
+
+    #[test]
+    fn something_standing_in_a_doors_way_means_it_is_not_one() {
+        let mut lines = vec![
+            [[0.0, 2.0], [10.0, 2.0]],
+            [[0.0, 0.0], [10.0, 0.0]],
+            [[5.0, 0.0], [5.0, 1.0]],
+            [[5.2, 0.0], [5.2, 1.0]],
+            [[5.0, 1.0], [5.2, 1.0]],
+        ];
+        // A line across the opening, 0.3 m from the partition's end.
+        lines.push([[4.0, 1.3], [6.0, 1.3]]);
+        assert!(closed(&lines, &[swing([5.2, 2.0], [5.2, 1.0], [6.2, 2.0])]).is_empty());
     }
 
     fn near_tol(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {

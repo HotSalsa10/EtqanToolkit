@@ -35,8 +35,8 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use std::collections::HashMap;
 
 pub use plan::{
-    Label, Names, Plan, could_be_tag, guess_name_layer, is_boundary_layer, is_room_word, is_tag_layer, name_layers,
-    open_to_list, own_layer_name, plan, plan_named,
+    Label, Names, Plan, Swing, could_be_tag, guess_name_layer, is_boundary_layer, is_room_word, is_tag_layer,
+    name_layers, open_to_list, own_layer_name, plan, plan_named,
 };
 
 /// How rooms are found.
@@ -180,8 +180,9 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         return Found { open_tags: (0..plan.labels.len()).collect(), crowded: true, ..Found::default() };
     }
     let width = s.gap_m / s.unit_m;
-    let closures =
-        openings::close(&plan.lines, width, s.join_m / s.unit_m, s.max_opening_m / s.unit_m, s.max_wall_m / s.unit_m);
+    let (join, max, wall) = (s.join_m / s.unit_m, s.max_opening_m / s.unit_m, s.max_wall_m / s.unit_m);
+    let closures = openings::close(&plan.lines, width, join, max, wall);
+    let closures = openings::at_doors(&plan.lines, &plan.swings, closures, [width, join, max, wall, 1.0 / s.unit_m]);
 
     // One grid for every step, whatever else is in view; work near the
     // plan, as drawings can sit a million units from their origin.
