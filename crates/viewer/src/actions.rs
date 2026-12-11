@@ -69,6 +69,8 @@ actions!(
         FocusDrawing,
         /// List every keyboard shortcut and mouse gesture.
         ShowKeyboardShortcuts,
+        /// What changed in this version.
+        ShowWhatsNew,
         /// The app's name and version.
         ShowAbout,
         /// Find the rooms of the floor in view and measure them.

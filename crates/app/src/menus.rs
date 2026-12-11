@@ -109,6 +109,7 @@ fn menus(recent: &[RecentDrawing], names: &RoomNamesMenu) -> Vec<Menu> {
         ]),
         Menu::new("Help").items([
             MenuItem::action("Keyboard shortcuts", ShowKeyboardShortcuts),
+            MenuItem::action("What's new", ShowWhatsNew),
             MenuItem::separator(),
             MenuItem::action("About Etqan Toolkit", ShowAbout),
         ]),

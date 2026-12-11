@@ -19,8 +19,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, ClipboardItem, Context, IntoElement, KeyContext, Keystroke, OwnedMenuItem,
-    ParentElement as _, Pixels, SharedString, Styled as _, Task, Window, div, px,
+    Action, App, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement, KeyContext, Keystroke,
+    OwnedMenuItem, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::actions::*;
@@ -288,10 +289,11 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
             .title(APP_NAME)
             .on_ok(ok)
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
-                    .child(div().text_color(theme.muted_foreground).child("Views AutoCAD drawings (DWG).")),
+                v_flex().gap_1().child(format!("Version {}", env!("CARGO_PKG_VERSION"))).child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("Views AutoCAD drawings (DWG), measures their rooms and writes the bill of quantities."),
+                ),
             )
             .footer(
                 h_flex()
@@ -315,9 +317,91 @@ pub(crate) fn open_about(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// What changed in each version, the newest first, in the user's words:
+/// what they can do now, not how it was built. Each change is a few words
+/// to find it by and a sentence or two on what to do.
+const NEWS: &[(&str, &[(&str, &str)])] = &[(
+    "0.2.0",
+    &[
+        (
+            "A bill you can price",
+            "Import the office's item list (Rooms > Import item list…). The export is then the office's bill, \
+             with the measured quantities filled in and the totals adding up as prices are typed.",
+        ),
+        (
+            "Items picked from the list",
+            "Type in a finish's item field to pick an item. Its unit and how it is measured follow the item.",
+        ),
+        (
+            "A check before exporting",
+            "Export asks for the floor and lists what to look at first, such as rooms without a type and items \
+             that are not in the list.",
+        ),
+        (
+            "Typed prices stay",
+            "Export again over a priced bill and what was typed in it stays: prices, typed quantities and \
+             general items. The old file is copied to the backups folder first.",
+        ),
+        (
+            "Floors are remembered",
+            "Exporting a floor again starts from its name and its file. A new floor's bill starts with the \
+             prices already typed for the drawing.",
+        ),
+    ],
+)];
+
+/// Help > What's new. Close has focus, so Enter or Esc closes it.
+pub(crate) fn open_whats_new(window: &mut Window, cx: &mut App) {
+    let close = cx.focus_handle();
+    let first_frame = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        // On the first frame, as for the shortcut sheet.
+        if first_frame.replace(false) {
+            close.focus(window, cx);
+        }
+        let theme = cx.theme();
+        let versions = NEWS.iter().enumerate().map(|(v, (version, changes))| {
+            let said: Vec<String> = changes.iter().map(|(what, how)| format!("{what}. {how}")).collect();
+            v_flex()
+                .id(("whats-new", v))
+                .test_support()
+                .aria_label(format!("Version {version}. {}", said.join(" ")))
+                .gap_3()
+                .child(div().text_color(theme.muted_foreground).child(format!("Version {version}")))
+                .children(changes.iter().map(|(what, how)| {
+                    v_flex()
+                        .gap_1()
+                        .child(div().font_semibold().child(*what))
+                        .child(div().text_color(theme.muted_foreground).child(*how))
+                }))
+        });
+        dialog.w(px(480.)).close_button(false).title("What's new").child(v_flex().gap_4().children(versions)).footer(
+            h_flex().w_full().justify_end().child(
+                Button::new("close-whats-new")
+                    .primary()
+                    .label("Close")
+                    .track_focus(&close)
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            ),
+        )
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whats_new_starts_with_this_version() {
+        // A new version says what it changed before it ships.
+        assert_eq!(NEWS[0].0, env!("CARGO_PKG_VERSION"));
+        for (_, changes) in NEWS {
+            assert!(!changes.is_empty());
+            for (what, how) in *changes {
+                assert!(!what.ends_with('.') && how.ends_with('.'), "{what}: {how}");
+            }
+        }
+    }
 
     #[test]
     fn search_matches_every_word_in_name_section_or_keys() {

@@ -38,6 +38,7 @@ fn synonyms(action: &str) -> &'static [&'static str] {
         "viewer::ToggleIssuesPanel" => &["problems", "missing fonts", "warnings"],
         "viewer::ToggleAllPanels" => &["full screen", "clean screen", "docks"],
         "viewer::ShowKeyboardShortcuts" => &["keys", "hotkeys", "keyboard", "help"],
+        "viewer::ShowWhatsNew" => &["changes", "release notes", "version", "help"],
         "viewer::ShowAbout" => &["version", "help"],
         "viewer::ChooseFontsFolder" => &["shx", "missing fonts", "arabic", "settings"],
         "app::Exit" => &["QUIT", "close window"],

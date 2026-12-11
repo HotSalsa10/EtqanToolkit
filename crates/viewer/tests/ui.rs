@@ -722,6 +722,40 @@ fn about_shows_the_version_and_enter_closes_it(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn whats_new_opens_from_the_help_menu_and_enter_closes_it(cx: &mut TestAppContext) {
+    let help = Menu::new("Help").items([MenuItem::action("What's new", etk_viewer::ShowWhatsNew)]);
+    let (handle, ws) = open_with_menus(cx, vec![help.owned()]);
+    // Keyboard into the menu bar, open Help, pick the item.
+    for _ in 0..4 {
+        if cx.update_window(handle, |_, window, cx| region(&ws, window, cx)).unwrap() == Some(Region::MenuBar) {
+            break;
+        }
+        cx.update_window(handle, |_, window, cx| window.press("f6", cx)).unwrap();
+        settle(cx, handle);
+    }
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+        // The newest version is the one running, and says what it changed.
+        let said = label_of(window, ("whats-new", 0usize));
+        assert!(said.starts_with(&format!("Version {}. ", env!("CARGO_PKG_VERSION"))), "{said}");
+        assert!(said.contains("Typed prices stay."), "{said}");
+        assert_eq!(window.try_find("close-whats-new").and_then(|e| e.focused()), Some(true), "Close has focus");
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+}
+
 /// Help menu items open their dialogs with focus inside, though the menu
 /// puts focus back where it was as it closes.
 #[gpui_kit::test]
