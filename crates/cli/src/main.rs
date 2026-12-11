@@ -13,17 +13,23 @@ use anyhow::{Context, bail};
 use etk_drawing::{Drawing, LoadOptions, Rect, load};
 use etk_viewport::{Camera, CanvasStyle, file_visibility, render_view};
 
+/// What the tool takes, shown for `--help` and for a command it doesn't know.
+const USAGE: &str = "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--items <bill.xlsx>] [--floor <name>] [--xlsx <out.xlsx>]\n  etk items <bill.xlsx> [--json]";
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Asked for anywhere, help is help: never a file named "--help".
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     match args.first().map(String::as_str) {
         Some("info") => info(args.get(1).context("usage: etk info <file.dwg>")?),
         Some("render") => render(&args[1..]),
         Some("rooms") => rooms(&args[1..]),
         Some("items") => items(&args[1..]),
         _ => {
-            eprintln!(
-                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--items <bill.xlsx>] [--floor <name>] [--xlsx <out.xlsx>]\n  etk items <bill.xlsx> [--json]"
-            );
+            eprintln!("{USAGE}");
             std::process::exit(2);
         }
     }
