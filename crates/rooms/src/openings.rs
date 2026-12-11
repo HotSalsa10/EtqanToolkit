@@ -547,7 +547,14 @@ fn close_parallel(
 /// than the thickest wall. A jamb stops at its wall's faces, so those lines
 /// are the room's two sides again, with nothing standing out of them: the
 /// short pieces lie inside the walls, as the edges of two columns set flush
-/// in opposite walls do (D01's bedrooms).
+/// in opposite walls do (D01's bedrooms). "On past that face" is measured
+/// from the face too, where nothing is drawn between the two.
+///
+/// And where the faces are no further apart than `join`, long lines beside
+/// the gap are no wall's faces but an expansion joint's: two lines a few
+/// centimetres apart through the building, which the room's walls stop at
+/// and run on past. With lines running through at both ends, the gap is a
+/// room crossing the joint (D02's corridor).
 fn across_a_room(
     grid: &Grid,
     lines: &[[[f64; 2]; 2]],
@@ -555,12 +562,25 @@ fn across_a_room(
     toward: [f64; 2],
     [piece, apart, wall, join, tol]: [f64; 5],
 ) -> bool {
-    if piece > wall {
+    // Faces no further apart than `join` are no wall: an expansion joint,
+    // two lines a few centimetres apart through the building's depth.
+    if piece > wall && apart > join {
         return false;
     }
-    let [(back0, on0), (back1, on1)] = ends.map(|e| grid.reach(lines, e, toward, tol));
-    let (on0, on1) = (on0 - apart, on1 - apart);
+    // How far a line runs on past the paired face, measured from that face
+    // too: at an expansion joint the room's side walls stop at both of the
+    // joint's faces, with nothing drawn between them.
+    let reach = |e: [f64; 2]| {
+        let (back, on) = grid.reach(lines, e, toward, tol);
+        let past = [e[0] + toward[0] * apart, e[1] + toward[1] * apart];
+        (back, (on - apart).max(grid.reach(lines, past, toward, tol).1))
+    };
+    let [(back0, on0), (back1, on1)] = ends.map(reach);
     let through = |back: f64, on: f64| back.min(on) > join && back.max(on) > wall;
+    // A joint: the room's walls run on past it on both sides.
+    if piece > wall {
+        return through(back0, on0) && through(back1, on1);
+    }
     (back0 > wall && on1 > wall) || (back1 > wall && on0 > wall) || (through(back0, on0) && through(back1, on1))
 }
 
@@ -999,6 +1019,34 @@ mod tests {
         }
     }
 
+    /// A corridor 2.4 m wide, y = 0 to 2.4, crossing an expansion joint: two
+    /// lines 0.05 apart, x = 5 and 5.05, through the building below and above
+    /// it. The corridor's faces stop at the joint's lines; the top one is
+    /// drawn across the joint, the bottom one is not. With `wall`, the joint
+    /// is instead a cross wall 0.2 thick with a corridor-wide opening.
+    fn corridor_across_a_joint(wide: f64) -> Vec<[[f64; 2]; 2]> {
+        let (a, b) = (5.0, 5.0 + wide);
+        vec![
+            [[0.0, 0.0], [a, 0.0]],
+            [[b, 0.0], [10.0, 0.0]],
+            [[0.0, 2.4], [10.0, 2.4]],
+            [[a, -10.0], [a, 0.0]],
+            [[b, -10.0], [b, 0.0]],
+            [[a, 2.4], [a, 2.6]],
+            [[b, 2.4], [b, 2.6]],
+        ]
+    }
+
+    #[test]
+    fn a_room_crossing_an_expansion_joint_is_not_cut() {
+        let out = close(&corridor_across_a_joint(0.05), 0.005, 0.1, 6.0, 1.0);
+        assert!(!out.iter().any(|l| super::super::dist(l[0], l[1]) > 2.0), "{out:?}");
+        // A wall's two faces 0.2 apart with an opening as wide as the
+        // corridor: closed, as before.
+        let out = close(&corridor_across_a_joint(0.2), 0.005, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[5.0, 0.0], [5.0, 2.4]])), "{out:?}");
+    }
+
     #[test]
     fn a_gate_between_short_piers_is_closed() {
         // A 0.25 wall with a 3.8 gate; a 0.5 pier sticks out behind the
@@ -1229,18 +1277,22 @@ mod tests {
     #[test]
     fn doors_facing_each_other_across_a_corridor_do_not_cut_it() {
         let lines = corridor_with_facing_doors();
-        // By the lines alone, the two doors' jambs read as a wall 1 m thick
-        // with an opening 2 m wide: the corridor is cut on both sides of them.
+        // By the lines alone, the two doors' jambs could read as a wall 1 m
+        // thick with an opening 2 m wide. They don't: the corridor's walls
+        // run on past both jambs, measured from each (`across_a_room`), so
+        // the corridor stays whole and each door is closed on both faces.
         let bare = close(&lines, 0.005, 0.1, 6.0, 1.0);
-        assert!(has(&bare, [[4.0, 0.0], [4.0, 2.0]]) && has(&bare, [[5.0, 0.0], [5.0, 2.0]]), "{bare:?}");
+        assert_eq!(bare.len(), 4, "{bare:?}");
+        for y in [-0.2, 0.0, 2.0, 2.2] {
+            assert!(has(&bare, [[4.0, y], [5.0, y]]), "{bare:?}");
+        }
         let doors = [swing([4.0, 2.2], [5.0, 2.2], [4.0, 3.2]), swing([4.0, -0.2], [5.0, -0.2], [4.0, -1.2])];
         let found = closed(&lines, &doors);
         assert_eq!(found.len(), 4, "{found:?}");
         for y in [-0.2, 0.0, 2.0, 2.2] {
             assert!(has(&found, [[4.0, y], [5.0, y]]), "{found:?}");
         }
-        // One door drawn is not enough: the line may be a wall's with a door at its end.
-        assert_eq!(closed(&lines, &doors[..1]).len(), 6);
+        assert_eq!(closed(&lines, &doors[..1]).len(), 4);
     }
 
     #[test]

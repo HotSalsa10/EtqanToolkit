@@ -274,3 +274,14 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - A second rule was tried with it, that a gap pairs only with a gap in the other face about as wide. It merged three rooms on D02 and was dropped.
   - 191 unit tests in `etk-rooms`, 1 new.
 - **Known gap.** A wall face cut under a fill with a jamb drawn at one end is not mended.
+
+## Update, 12 Dec 2026: an expansion joint is no wall
+
+- **Why.** A picture check of every room on the samples found D02's north corridor cut in two by a 2.4 m line, with 83 m² of it left as a space with no tag. The line sits on an expansion joint: two lines 5 cm apart through the building's depth, which the corridor's walls stop at. Read as a wall 5 cm thick, the corridor crossing it is an opening. It was flagged, but the tool should not have closed it.
+- **Decision.** Faces no further apart than lines are joined across (`join`, 0.1 m) are no wall when the room's walls run on past them at both ends of the gap. "Run on past" is now measured from the paired face too, since a joint leaves nothing drawn between its two lines.
+- **Evidence.**
+  - D02, D03 (both sheets) and D29/D31/D33/D35: the corridor rejoins its lobby (+83.3 m²) and one false flag goes. D01: the same on its three copies of that floor (+249.9 m²).
+  - No other room on the 33 drawings changes.
+  - The unit test of two doors facing each other across a corridor now finds the corridor whole from the lines alone. It had recorded the old cut as a known limit.
+  - 192 unit tests in `etk-rooms`, 1 new.
+- **Known gap.** A real partition thinner than 0.1 m whose opening is as wide as the room, with the room's walls running straight past it, now stays open.
