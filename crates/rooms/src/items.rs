@@ -79,6 +79,21 @@ impl BillRow {
 }
 
 impl ItemList {
+    /// How many sections, sub-headings, clauses and items it has, in that
+    /// order: what an import reports.
+    pub fn counts(&self) -> [usize; 4] {
+        let mut counts = [0; 4];
+        for row in &self.rows {
+            counts[match row {
+                BillRow::Section { .. } => 0,
+                BillRow::Heading { .. } => 1,
+                BillRow::Clause { .. } => 2,
+                BillRow::Item { .. } => 3,
+            }] += 1;
+        }
+        counts
+    }
+
     /// The title of the section row `row` is in; empty before the first.
     pub fn section_title(&self, row: usize) -> &str {
         self.rows[..=row.min(self.rows.len().saturating_sub(1))]
@@ -105,13 +120,67 @@ impl ItemList {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "issue", rename_all = "snake_case")]
 pub enum ListIssue {
-    SectionTwice { number: String, rows: [u32; 2] },
-    ItemTwice { number: String, rows: [u32; 2] },
-    HeadingsWithoutItems { numbers: Vec<String> },
-    ItemWithoutNumber { row: u32 },
-    NumberReadAsDate { row: u32, value: String },
-    UnknownUnit { row: u32, unit: String },
-    OtherSheet { name: String },
+    SectionTwice {
+        number: String,
+        rows: [u32; 2],
+    },
+    ItemTwice {
+        number: String,
+        rows: [u32; 2],
+    },
+    /// Two items whose numbers differ only in what isn't read, a letter:
+    /// "4-1-أ" and "4-1-ب".
+    ItemsReadAlike {
+        numbers: [String; 2],
+        rows: [u32; 2],
+    },
+    HeadingsWithoutItems {
+        numbers: Vec<String>,
+    },
+    /// Rows under the total the list ends at (`row`), without a unit, whose
+    /// numbers carry the list's on.
+    LeftOutAfterTotal {
+        row: u32,
+        numbers: Vec<String>,
+    },
+    /// Rows under the total the list ends at (`row`) that have a unit, but
+    /// nothing else an item is known by: no number the app reads, no
+    /// price, and a unit the app doesn't know.
+    UnitRowsLeftOut {
+        row: u32,
+        rows: Vec<u32>,
+    },
+    ItemWithoutNumber {
+        row: u32,
+    },
+    /// An item whose number's cell holds what isn't read as a number: "ع-1".
+    NumberNotRead {
+        row: u32,
+        number: String,
+    },
+    NumberReadAsDate {
+        row: u32,
+        value: String,
+    },
+    /// A unit as written, and the rows of the items that have it.
+    UnknownUnit {
+        unit: String,
+        rows: Vec<u32>,
+    },
+    /// A date above the headings, where the project's lines are: it reads as
+    /// a number, and was left out.
+    HeaderDate {
+        row: u32,
+        value: String,
+    },
+    OtherSheet {
+        name: String,
+    },
+    /// A sheet that couldn't be read, and why.
+    SheetNotRead {
+        name: String,
+        why: String,
+    },
 }
 
 impl ListIssue {
@@ -124,6 +193,10 @@ impl ListIssue {
             ListIssue::ItemTwice { number, rows } => {
                 format!("Item {number} appears twice (rows {} and {}); finishes use the first.", rows[0], rows[1])
             }
+            ListIssue::ItemsReadAlike { numbers, rows } => format!(
+                "Items {} and {} (rows {} and {}) read as one number: a letter in a number isn't read. Finishes use the first.",
+                numbers[0], numbers[1], rows[0], rows[1]
+            ),
             ListIssue::HeadingsWithoutItems { numbers } => {
                 let (verb, they) =
                     if numbers.len() == 1 { ("has", "it is a heading") } else { ("have", "they are headings") };
@@ -133,17 +206,63 @@ impl ListIssue {
                     if numbers.len() == 1 { "it" } else { "them" }
                 )
             }
+            ListIssue::LeftOutAfterTotal { row, numbers } => {
+                let (comes, was, it_is, its_unit) = if numbers.len() == 1 {
+                    ("comes", "was", "it is an item", "its unit")
+                } else {
+                    ("come", "were", "they are items", "their units")
+                };
+                format!(
+                    "The list ends at the total in row {row}. {} {comes} after it without a unit and {was} left out: if {it_is}, type {its_unit} in the office's file and import again.",
+                    and_list(numbers)
+                )
+            }
+            ListIssue::UnitRowsLeftOut { row, rows } => {
+                let (first, last) =
+                    (rows.first().copied().unwrap_or_default(), rows.last().copied().unwrap_or_default());
+                let which = match rows.len() {
+                    1 => format!(
+                        "Row {first} comes after it with a unit, but no price and no number the app reads, and was left out: if it is an item, number it like 4-1"
+                    ),
+                    n => format!(
+                        "{n} rows after it (rows {first} to {last}) have a unit, but no price and no number the app reads, and were left out: if they are items, number them like 4-1"
+                    ),
+                };
+                format!("The list ends at the total in row {row}. {which} in the office's file and import again.")
+            }
             ListIssue::ItemWithoutNumber { row } => {
                 format!("Row {row}: an item without a number; finishes can't use it.")
             }
-            ListIssue::NumberReadAsDate { row, value } => format!(
-                "Row {row}: the item number reads {value}, so Excel took it for a date. Format the column as Text in the office's file, type the number again and import again."
+            ListIssue::NumberNotRead { row, number } => format!(
+                "Row {row}: the item's number «{number}» isn't read as a number, so finishes can't use it. A number is digits joined by dashes or dots, like 4-1."
             ),
-            ListIssue::UnknownUnit { row, unit } => {
-                format!("Row {row}: unit «{unit}» isn't one the app knows; the item keeps it as written.")
+            ListIssue::NumberReadAsDate { row, value } => format!(
+                "Row {row}: the item number reads {value}. If it was typed like 4-1, Excel took it for a date: format the column as Text in the office's file, type the number again and import again."
+            ),
+            ListIssue::UnknownUnit { unit, rows } => {
+                let keeps = if rows.len() == 1 { "the item keeps" } else { "the items keep" };
+                format!(
+                    "{}: unit «{unit}» isn't one the app knows; {keeps} it as written. If it is an area or a length, type م2 or م.ط in the office's file and import again.",
+                    rows_text(rows)
+                )
             }
+            ListIssue::HeaderDate { row, value } => format!(
+                "Row {row}: the value beside the label reads {value}, which is how Excel stores a date, so it was left empty. Type it in the bill's header."
+            ),
             ListIssue::OtherSheet { name } => format!("Sheet {name} also has bill columns; only the first was read."),
+            ListIssue::SheetNotRead { name, why } => format!("Sheet {name} couldn't be read ({why}) and was left out."),
         }
+    }
+}
+
+/// "Row 5", "Rows 5, 8 and 12", "Rows 5, 8, 12, 14 and 9 more".
+fn rows_text(rows: &[u32]) -> String {
+    const SHOWN: usize = 4;
+    let shown: Vec<String> = rows.iter().take(SHOWN).map(u32::to_string).collect();
+    match rows.len() {
+        1 => format!("Row {}", shown[0]),
+        n if n <= SHOWN => format!("Rows {}", and_list(&shown)),
+        n => format!("Rows {} and {} more", shown.join(", "), n - SHOWN),
     }
 }
 
@@ -295,34 +414,37 @@ impl UnitKind {
     }
 }
 
-/// What `unit` measures, however it is written: "م2", "م²" and "متر مربع"
-/// are areas; "م.ط", "متر طولي" and "م" lengths; "عدد" and "بالعدد" counts;
-/// "مقطوعية" and "مقطوعه" lump sums.
+/// What `unit` measures, however it is written: "م2", "م²", "متر مربع" and
+/// "بالمتر المربع" are areas; "م.ط", "م/ط", "متر طولي" and "م" lengths;
+/// "عدد" and "بالعدد" counts; "مقطوعية" and "مقطوعه" lump sums.
 pub fn unit_kind(unit: &str) -> UnitKind {
-    let mut u: String = unit
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '\u{640}'))
-        .map(|c| match c {
-            'أ' | 'إ' | 'آ' => 'ا',
-            'ة' => 'ه',
-            '²' => '2',
-            '³' => '3',
-            c => ascii_digit(c).unwrap_or(c),
-        })
-        .flat_map(char::to_lowercase)
-        .collect();
-    for lead in ["بال", "ال"] {
-        if u.len() > lead.len() && u.starts_with(lead) {
-            u = u[lead.len()..].to_string();
-            break;
-        }
-    }
+    // A word as it is compared, without its article: "بالمتر" is "متر".
+    let word = |word: &str| -> String {
+        let folded: String = word
+            .chars()
+            .filter(|c| !matches!(c, '.' | '/' | '\u{640}'))
+            .map(|c| match c {
+                'أ' | 'إ' | 'آ' => 'ا',
+                'ة' => 'ه',
+                'ى' => 'ي',
+                '²' => '2',
+                '³' => '3',
+                c => ascii_digit(c).unwrap_or(c),
+            })
+            .flat_map(char::to_lowercase)
+            .collect();
+        let bare = ["بال", "ال"].iter().find_map(|lead| folded.strip_prefix(lead).filter(|rest| !rest.is_empty()));
+        bare.map(str::to_string).unwrap_or(folded)
+    };
+    let u: String = unit.split_whitespace().map(word).collect();
     match u.as_str() {
-        "م2" | "مترمربع" | "ممربع" | "مترمسطح" | "m2" | "sqm" => UnitKind::Area,
-        "مط" | "مترطولي" | "مطولي" | "متر" | "م" | "lm" | "m" | "rm" => UnitKind::Length,
-        "عدد" | "نمره" | "قطعه" | "no" | "nr" | "pcs" => UnitKind::Count,
-        "مقطوعه" | "مقطوعيه" | "مقطوع" | "ls" => UnitKind::Lump,
-        "م3" | "مترمكعب" | "m3" => UnitKind::Volume,
+        "م2" | "مترمربع" | "ممربع" | "مترمسطح" | "متر2" | "m2" | "sqm" => UnitKind::Area,
+        "مط" | "طم" | "مترطولي" | "مطولي" | "متر" | "م" | "lm" | "ml" | "m" | "rm" => {
+            UnitKind::Length
+        }
+        "عدد" | "نمره" | "قطعه" | "حبه" | "no" | "nr" | "pcs" => UnitKind::Count,
+        "مقطوعه" | "مقطوعيه" | "مقطوع" | "مبلغمقطوع" | "ls" | "lumpsum" => UnitKind::Lump,
+        "م3" | "مترمكعب" | "متر3" | "m3" => UnitKind::Volume,
         _ => UnitKind::Other,
     }
 }
@@ -485,6 +607,27 @@ mod tests {
             ("م3", UnitKind::Volume),
             ("طن", UnitKind::Other),
             ("", UnitKind::Other),
+            // Spelled out, each word with its article or without.
+            ("بالمتر المربع", UnitKind::Area),
+            ("المتر المربع", UnitKind::Area),
+            ("متر2", UnitKind::Area),
+            ("م/ط", UnitKind::Length),
+            ("ط.م", UnitKind::Length),
+            ("متر طولى", UnitKind::Length),
+            ("بالمتر الطولي", UnitKind::Length),
+            ("ML", UnitKind::Length),
+            ("حبة", UnitKind::Count),
+            ("مبلغ مقطوع", UnitKind::Lump),
+            ("Lump Sum", UnitKind::Lump),
+            ("المتر المكعب", UnitKind::Volume),
+            ("م³", UnitKind::Volume),
+            ("متر3", UnitKind::Volume),
+            // A tatweel stretches a word and changes nothing.
+            ("عـــدد", UnitKind::Count),
+            ("مـ2", UnitKind::Area),
+            // An article alone is no unit.
+            ("ال", UnitKind::Other),
+            ("بال", UnitKind::Other),
         ] {
             assert_eq!(unit_kind(unit), kind, "{unit:?}");
         }

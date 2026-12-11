@@ -3,7 +3,8 @@
 //! ```text
 //! etk info <file.dwg>              (fonts: ETK_FONT_DIRS, separated like PATH)
 //! etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size 1920x1080] [--light] [--wide-lines] [--repeat N]
-//! etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--floor <name>] [--xlsx <out.xlsx>]
+//! etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--items <bill.xlsx>] [--floor <name>] [--xlsx <out.xlsx>]
+//! etk items <bill.xlsx> [--json]   (the office's item list, as the app imports it)
 //! ```
 
 use std::time::Instant;
@@ -18,9 +19,10 @@ fn main() -> anyhow::Result<()> {
         Some("info") => info(args.get(1).context("usage: etk info <file.dwg>")?),
         Some("render") => render(&args[1..]),
         Some("rooms") => rooms(&args[1..]),
+        Some("items") => items(&args[1..]),
         _ => {
             eprintln!(
-                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--floor <name>] [--xlsx <out.xlsx>]"
+                "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--items <bill.xlsx>] [--floor <name>] [--xlsx <out.xlsx>]\n  etk items <bill.xlsx> [--json]"
             );
             std::process::exit(2);
         }
@@ -153,9 +155,59 @@ fn view_rect(d: &Drawing, view: &str) -> anyhow::Result<Rect> {
 }
 
 /// Rooms in a view of the drawing, as a table, and optionally as an Excel sheet.
+/// The office's item list in the workbook `file`, or why it can't be one.
+fn item_list(file: &str) -> anyhow::Result<etk_rooms::items::ItemList> {
+    let path = std::path::Path::new(file);
+    let name = path.file_name().map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned());
+    etk_rooms::import::import_file(path).map_err(|e| anyhow::anyhow!(e.message(&name)))
+}
+
+/// What an import found, and what it couldn't read cleanly.
+fn print_list(list: &etk_rooms::items::ItemList) {
+    let [sections, headings, clauses, items] = list.counts();
+    eprintln!(
+        "item list from {}, sheet {}: {sections} sections, {headings} sub-headings, {clauses} clauses, {items} items",
+        list.source, list.sheet
+    );
+    for issue in &list.issues {
+        eprintln!("issue: {}", issue.text());
+    }
+}
+
+fn items(args: &[String]) -> anyhow::Result<()> {
+    let Some(file) = args.first() else { bail!("usage: etk items <bill.xlsx> [--json]") };
+    let json = match args.get(1).map(String::as_str) {
+        None => false,
+        Some("--json") => true,
+        Some(other) => bail!("unknown option {other}"),
+    };
+    let list = item_list(file)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+    print_list(&list);
+    for row in &list.rows {
+        use etk_rooms::items::BillRow;
+        // A row to a line: its first line of text is enough to know it by.
+        let line = |text: &str| text.lines().next().unwrap_or_default().to_string();
+        match row {
+            BillRow::Section { number, title } => println!("section  {number:<8} {}", line(title)),
+            BillRow::Heading { number, title } => println!("heading  {number:<8} {}", line(title)),
+            BillRow::Clause { number, text } => println!("clause   {number:<8} {}", line(text)),
+            BillRow::Item { number, text, unit, price } => {
+                let price = price.map_or(String::new(), |p| format!(" @ {p}"));
+                println!("item     {number:<8} {} [{unit}]{price}", line(text))
+            }
+        }
+    }
+    Ok(())
+}
+
 fn rooms(args: &[String]) -> anyhow::Result<()> {
     let Some(input) = args.first() else { bail!("usage: etk rooms <file.dwg> [options]") };
     let (mut view, mut unit, mut xlsx, mut setup, mut floor) = ("saved".to_string(), None, None, None, String::new());
+    let mut list = None;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -170,12 +222,19 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
             }
             "--xlsx" => xlsx = Some(it.next().context("--xlsx needs a file")?.clone()),
             "--floor" => floor = it.next().context("--floor needs a name")?.clone(),
+            "--items" => list = Some(item_list(it.next().context("--items needs a workbook")?)?),
             "--setup" => {
                 let file = it.next().context("--setup needs a file")?;
                 setup = Some(etk_rooms::boq::Setup::read(std::path::Path::new(file)).context(file.clone())?);
             }
             other => bail!("unknown option {other}"),
         }
+    }
+    // That workbook's list instead of the setup's; alone, it is a bill with
+    // nothing measured.
+    if let Some(list) = list {
+        print_list(&list);
+        setup.get_or_insert_with(etk_rooms::boq::Setup::default).item_list = Some(std::sync::Arc::new(list));
     }
     let d = open(input)?;
     let chosen = setup.as_ref().and_then(|s| s.names_layer.as_deref());
@@ -252,7 +311,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         }
         let list = setup.item_list.as_deref();
         for check in take.checks(list) {
-            println!("check: {}", check.text(&take, list));
+            eprintln!("check: {}", check.text(&take, list));
         }
         if !take.untyped.is_empty() {
             println!("rooms without a type: {}", take.untyped_rooms(&found).join(", "));

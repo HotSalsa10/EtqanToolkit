@@ -59,6 +59,11 @@ pub fn bill_to_bytes(
     Ok(bill_book(found, labels, setup, previous, options)?.save_to_buffer()?)
 }
 
+/// The custom document property a bill written here carries: how the app
+/// knows its own bills, to keep what was typed in one and to refuse it as an
+/// item list.
+pub const OWN_BILL: &str = "Etqan Toolkit bill";
+
 /// Why an export was refused: the file already at its path is marked
 /// read-only. Someone protected it, so it is left as it is.
 #[derive(Debug)]
@@ -115,9 +120,8 @@ fn bill_book(
 /// reads them back, and the import refuses such a file as an item list.
 /// `listed` is what the item list gave for the header ([`Bill::listed`]).
 fn properties(options: &Options, listed: &[String; 3]) -> DocProperties {
-    let mut p = DocProperties::new()
-        .set_custom_property("Etqan Toolkit bill", "1")
-        .set_custom_property("Etqan drawing", options.source);
+    let mut p =
+        DocProperties::new().set_custom_property(OWN_BILL, "1").set_custom_property("Etqan drawing", options.source);
     if let Some([x0, y0, x1, y1]) = options.area {
         p = p.set_custom_property("Etqan area", format!("{x0},{y0},{x1},{y1}"));
     }

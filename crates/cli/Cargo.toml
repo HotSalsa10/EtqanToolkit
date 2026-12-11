@@ -14,4 +14,5 @@ etk-drawing.workspace = true
 etk-viewport.workspace = true
 etk-rooms.workspace = true
 anyhow.workspace = true
+serde_json.workspace = true
 png.workspace = true

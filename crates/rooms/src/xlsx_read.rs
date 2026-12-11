@@ -303,10 +303,11 @@ impl Book<'_> {
     /// The text of the sheet part `name` without its empty rows, `None` when
     /// the workbook has no such part. Rows hidden or formatted down to the
     /// sheet's last are written one by one, a million `<row …/>` that hold
-    /// nothing and unzip to more than a part may be: they are dropped as
-    /// they are read, and only what is kept counts against the part's
-    /// limit. (A row without its number after a dropped one would take a
-    /// wrong number; no program writes rows both ways in one sheet.)
+    /// nothing, or rows of `<c …/>` with a border and no value, and unzip
+    /// to more than a part may be: they are dropped as they are read, and
+    /// only what is kept counts against the part's limit. (A row or a cell
+    /// without its number after a dropped one would take a wrong number;
+    /// no program writes them both ways in one sheet.)
     fn sheet_part(&mut self, name: &str) -> Result<Option<String>, ReadError> {
         let Some(&index) = self.parts.get(&name.to_lowercase()) else { return Ok(None) };
         let damaged = |what: &dyn fmt::Display| ReadError::Damaged(format!("{name}: {what}"));
@@ -314,23 +315,50 @@ impl Book<'_> {
         if file.size() > self.limits.sheet {
             return Err(ReadError::TooLarge);
         }
-        let mut reader = BufReader::new(file.take(self.limits.sheet + 1));
-        let (mut kept, mut piece, mut read) = (Vec::new(), Vec::new(), 0u64);
+        // The size is only what the zip says: no more than the limit is
+        // read whatever comes out, and a part cut short isn't XML.
+        let mut reader = BufReader::new(file.take(self.limits.sheet));
+        let (mut kept, mut piece) = (Vec::new(), Vec::new());
+        // Where the row being read starts in what is kept, and where its
+        // start tag ends: nothing kept after that is a row that holds
+        // nothing.
+        let mut row: Option<(usize, usize)> = None;
         // A tag at a time: ">" is one byte in UTF-8 and part of no other
-        // character.
+        // character. No piece is read past what a part may be, and a longer
+        // one that is kept is more than a part may be.
         loop {
             piece.clear();
-            let n = reader.read_until(b'>', &mut piece).map_err(|e| damaged(&e))?;
-            if n == 0 {
+            let mut bounded = (&mut reader).take(self.limits.part + 1);
+            if bounded.read_until(b'>', &mut piece).map_err(|e| damaged(&e))? == 0 {
                 break;
             }
-            read += n as u64;
-            let tag = piece.iter().rposition(|b| *b == b'<').unwrap_or(piece.len());
-            let empty_row = piece[tag..].starts_with(b"<row ")
-                && piece.ends_with(b"/>")
-                && piece[tag..].windows(4).any(|w| w == b" r=\"");
-            kept.extend_from_slice(if empty_row { &piece[..tag] } else { &piece });
-            if read > self.limits.sheet || kept.len() as u64 > self.limits.part {
+            let at = piece.iter().rposition(|b| *b == b'<').unwrap_or(piece.len());
+            let (between, tag) = piece.split_at(at);
+            let blank = between.iter().all(u8::is_ascii_whitespace);
+            let numbered = tag.windows(4).any(|w| w == b" r=\"");
+            let closed = tag.ends_with(b"/>");
+            // A row or a cell that holds nothing.
+            if numbered && closed && (tag.starts_with(b"<row ") || tag.starts_with(b"<c ")) {
+                if !blank {
+                    kept.extend_from_slice(between);
+                }
+                continue;
+            }
+            // And a row left with nothing in it.
+            if tag == b"</row>"
+                && blank
+                && let Some((start, end)) = row.take()
+                && kept.len() == end
+            {
+                kept.truncate(start);
+                continue;
+            }
+            // What is before its tag is no part of the row: a comment's
+            // opener stays when the row goes.
+            row =
+                (tag.starts_with(b"<row ") && numbered && !closed).then(|| (kept.len() + at, kept.len() + piece.len()));
+            kept.extend_from_slice(&piece);
+            if kept.len() as u64 > self.limits.part {
                 return Err(ReadError::TooLarge);
             }
         }
@@ -444,25 +472,40 @@ fn part_name(target: &str) -> String {
 
 /// The date "2026-01-04" or date and time "2026-01-04T06:00:00Z" as Excel
 /// counts it: days since 30 December 1899, the time as a part of a day.
+///
+/// Excel counts a 29 February 1900 that never was, so the days before
+/// 1 March 1900 are one less than the calendar's: 1 January 1900 is 1.
 fn serial(date: &str) -> Option<f64> {
     let (day, time) = date.split_once('T').unwrap_or((date, ""));
     let mut parts = day.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
-    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) || !(1900..=9999).contains(&y) {
+    let (year, month, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    // Excel's own 29 February 1900.
+    let february = if leap || year == 1900 { 29 } else { 28 };
+    let month_days = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let last = *month_days.get(usize::try_from(month - 1).ok()?)?;
+    if parts.next().is_some() || !(1..=last).contains(&d) || !(1900..=9999).contains(&year) {
         return None;
     }
     // Days from the civil date, counting years from March.
-    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let (y, m) = if month <= 2 { (year - 1, month + 9) } else { (year, month - 3) };
     let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + d;
     // 30 December 1899 by the same count.
     const EPOCH: i64 = 365 * 1899 + 474 - 18 + 4 + (153 * 9 + 2) / 5 + 30;
+    let days = days - EPOCH - i64::from(year == 1900 && month <= 2);
     let mut clock = time.trim_end_matches('Z').split(':').map(|p| p.parse::<f64>().ok());
     let seconds = match (clock.next(), clock.next(), clock.next()) {
-        (Some(Some(h)), Some(Some(min)), s) => h * 3600.0 + min * 60.0 + s.flatten().unwrap_or(0.0),
+        (Some(Some(h)), Some(Some(min)), s) => {
+            let s = s.flatten().unwrap_or(0.0);
+            if !((0.0..24.0).contains(&h) && (0.0..60.0).contains(&min) && (0.0..60.0).contains(&s)) {
+                return None;
+            }
+            h * 3600.0 + min * 60.0 + s
+        }
         (Some(None), None, None) if time.is_empty() => 0.0,
         _ => return None,
     };
-    Some((days - EPOCH) as f64 + seconds / 86_400.0)
+    Some(days as f64 + seconds / 86_400.0)
 }
 
 /// The column (from 0) of a cell reference: 2 for "C7".
@@ -712,9 +755,41 @@ mod tests {
         assert_eq!(serial("2026-01-04"), Some(46026.0));
         assert_eq!(serial("2026-01-04T00:00:00Z"), Some(46026.0));
         assert_eq!(serial("2026-12-09T06:00:00"), Some(46365.25));
+        assert_eq!(serial("2026-12-09T06:00:30"), Some(46365.25 + 30.0 / 86_400.0));
         assert_eq!(serial("1900-03-01"), Some(61.0));
         assert_eq!(serial("2024-02-29"), Some(45351.0));
-        for not_a_date in ["", "2026", "2026-13-01", "2026-01-04-05", "4-1", "2026-01-04Tnoon", "abcd-ef-gh"] {
+        // A year that ends a century leaps only every fourth of them.
+        assert_eq!(serial("2000-02-29"), Some(36585.0));
+        assert_eq!(serial("2100-03-01"), Some(73110.0));
+        assert_eq!(serial("9999-12-31"), Some(2958465.0));
+        // Before March 1900 Excel is a day behind the calendar: it counts a
+        // 29 February that year.
+        assert_eq!(serial("1900-01-01"), Some(1.0));
+        assert_eq!(serial("1900-02-28"), Some(59.0));
+        assert_eq!(serial("1900-02-29"), Some(60.0));
+        // Excel has no dates before 1900.
+        let not_dates = [
+            "",
+            "2026",
+            "2026-13-01",
+            "2026-12-32",
+            "2026-02-29",
+            "2100-02-29",
+            "2026-04-31",
+            "2026-01-00",
+            "10000-01-01",
+            "1899-12-31",
+            "2026-01-04T24:00",
+            "2026-01-04T06:60",
+            "2026-01-04T06:00:60",
+            "2026-01-04Tinf:0",
+            "2026-01-04Tnan:0",
+            "2026-01-04-05",
+            "4-1",
+            "2026-01-04Tnoon",
+            "abcd-ef-gh",
+        ];
+        for not_a_date in not_dates {
             assert_eq!(serial(not_a_date), None, "{not_a_date}");
         }
         let rows = r#"<row r="1"><c r="A1" t="d"><v>2026-01-04T00:00:00Z</v></c><c r="B1" t="d"><v>soon</v></c></row>"#;
@@ -873,6 +948,52 @@ mod tests {
         // a row without its number: the rows after it are counted from it.
         let numbered = r#"<row hidden="1"/><row><c><v>2</v></c></row>"#;
         assert_eq!(read(&workbook(numbered, "")), [(1, 0, Value::Number(2.0), None)]);
+    }
+
+    #[test]
+    fn cells_that_hold_nothing_are_not_counted() {
+        // A border drawn down to the sheet's last row: each row is written
+        // with its cells, and none of them has a value. So is a row opened
+        // and closed around nothing.
+        let bordered: String = (3..=400)
+            .map(|r| {
+                let cells: String = "ABCDEF".chars().map(|c| format!(r#"<c r="{c}{r}" s="3"/>"#)).collect();
+                format!("<row r=\"{r}\" spans=\"1:6\">\n  {cells}\n</row>\n")
+            })
+            .collect();
+        let rows = format!(
+            r#"<row r="1"><c r="A1" s="3"/><c r="B1"><v>1</v></c><c r="C1" s="3"/></row><row r="2" hidden="1"></row>{bordered}<row r="401"><c r="A401"><v>3</v></c></row>"#
+        );
+        assert!(rows.len() > 30_000);
+        let within = |rows: &str, limits: Limits| {
+            open_within(&workbook(rows, ""), limits)
+                .and_then(|mut book| book.cells(0))
+                .map(|cells| cells.iter().map(|c| (c.row, c.col)).collect::<Vec<_>>())
+        };
+        // What is kept fits a part of 1,000 bytes.
+        assert_eq!(within(&rows, Limits { part: 1000, ..LIMITS }), Ok(vec![(0, 1), (400, 0)]));
+        // A cell without its place is kept: the cells after it are counted
+        // from it. And so is a row with words between its cells.
+        assert_eq!(within(r#"<row r="1"><c s="3"/><c><v>2</v></c></row>"#, LIMITS), Ok(vec![(0, 1)]));
+        let worded = r#"<row r="1"><c r="A1" s="3"/>x</row><row><c><v>2</v></c></row>"#;
+        assert!(matches!(within(worded, LIMITS), Ok(cells) if cells == [(1, 0)]));
+        // So is one with words before an empty cell.
+        let worded = r#"<row r="1">x<c r="A1" s="3"/></row><row><c><v>2</v></c></row>"#;
+        assert!(matches!(within(worded, LIMITS), Ok(cells) if cells == [(1, 0)]));
+        // A row without its number that holds nothing is kept too.
+        assert_eq!(within(r#"<row hidden="1"></row><row><c><v>2</v></c></row>"#, LIMITS), Ok(vec![(1, 0)]));
+        // What is typed before an empty row's tag stays: a comment's
+        // opener, and the row commented out after it stays out.
+        for empty in [r#"<row r="2"></row>"#, r#"<row r="2" hidden="1"/>"#] {
+            let commented = format!(
+                r#"<row r="1"><c r="A1"><v>1</v></c></row><!-- {empty}<row r="2"><c r="A2"><v>9</v></c></row> --><row r="3"><c r="A3"><v>3</v></c></row>"#
+            );
+            assert_eq!(within(&commented, LIMITS), Ok(vec![(0, 0), (2, 0)]), "{empty}");
+        }
+        // A part that never closes a tag is not read past what a part may be.
+        let endless = format!(r#"<row r="1"><c r="A1"><v>1</v></c></row>{}"#, "a".repeat(5000));
+        assert_eq!(within(&endless, Limits { part: 1000, ..LIMITS }), Err(ReadError::TooLarge));
+        assert_eq!(within(&endless, LIMITS), Ok(vec![(0, 0)]));
     }
 
     #[test]

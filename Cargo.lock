@@ -1901,6 +1901,7 @@ dependencies = [
  "etk-rooms",
  "etk-viewport",
  "png",
+ "serde_json",
 ]
 
 [[package]]
