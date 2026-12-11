@@ -1,20 +1,24 @@
-//! A test plan and two saved app states, for screenshots of the real app
+//! A test plan and three saved app states, for screenshots of the real app
 //! on GitHub's Windows machine (.github/workflows/windows.yml): Arabic room
-//! names, room types and items in the tables, the Room types editor and
-//! the Quantities tab, drawn by Windows' own text system.
+//! names, room types and items in the tables, the Room types editor, the
+//! Quantities tab, and an item list with its issues, drawn by Windows' own
+//! text system.
 //!
 //! `cargo run -p etk-viewer --example windows_screens -- <folder>` writes
-//! `<folder>/plan.dwg`, and `state-rooms/state.json` and
-//! `state-quantities/state.json` beside it, each opening the plan with its
-//! room setup; the app finds them through `ETK_STATE_DIR`.
+//! `<folder>/plan.dwg`, and `state-rooms/state.json`,
+//! `state-quantities/state.json` and `state-issues/state.json` beside it,
+//! each opening the plan with its room setup; the app finds them through
+//! `ETK_STATE_DIR`. The first has no item list, the other two have one.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use acadrust::entities::{EntityType, Line, MText};
 use acadrust::tables::{Layer, TextStyle};
 use acadrust::types::Vector3;
 use acadrust::{CadDocument, DwgWriter};
 use etk_rooms::boq::{Finish, Measure, RoomType, Setup};
+use etk_rooms::items::{BillRow, ItemList, ListIssue};
 use etk_viewer::persist::{DrawingMemory, RecentDrawing, State};
 
 /// Four rooms in metres: a hall, an office, a WC and a store.
@@ -58,7 +62,47 @@ fn plan(path: &Path) {
     DwgWriter::write_to_file(path, &doc).unwrap();
 }
 
-fn setup() -> Setup {
+/// The office's item list as an import leaves it: the items the finishes
+/// count towards, one the app can't measure, and two things to check.
+fn item_list() -> ItemList {
+    let section = |number: &str, title: &str| BillRow::Section { number: number.into(), title: title.into() };
+    let item = |number: &str, text: &str, unit: &str| BillRow::Item {
+        number: number.into(),
+        text: text.into(),
+        unit: unit.into(),
+        price: None,
+    };
+    ItemList {
+        source: "جدول الكميات.xlsx".into(),
+        sheet: "البنود".into(),
+        header: vec![("المشروع /".into(), "مبنى إداري".into())],
+        total_label: "إجمالي تكلفة الأعمال:".into(),
+        band: "الأعمال المعمارية".into(),
+        rows: vec![
+            section("1", "أعمال اللياسة"),
+            item("1-1", "لياسة داخلية للجدران", "م2"),
+            section("3", "أعمال الأسقف"),
+            item("3-1", "أسقف جبسية", "م2"),
+            item("3-2", "أسقف مقاومة للرطوبة", "م2"),
+            section("4", "أعمال الأرضيات"),
+            item("4-1", "بلاط تيرازو 30×30", "م2"),
+            item("4-2", "بلاط بورسلين", "م2"),
+            item("4-3", "وزرة رخام", "م.ط"),
+            section("5", "أعمال تكسية الجدران"),
+            item("5-2", "تكسية جدران سيراميك", "م2"),
+            section("7", "أعمال الأبواب"),
+            item("7-1", "باب خشب 100×220", "عدد"),
+            item("7-2", "مفصلات", "طقم"),
+            item("", "باب حديد", "عدد"),
+        ],
+        issues: vec![
+            ListIssue::ItemWithoutNumber { row: 18 },
+            ListIssue::UnknownUnit { unit: "طقم".into(), rows: vec![17] },
+        ],
+    }
+}
+
+fn setup(list: bool) -> Setup {
     let finish = |item: &str, measure| Finish { item: item.into(), measure };
     let mut setup = Setup {
         types: vec![
@@ -93,12 +137,13 @@ fn setup() -> Setup {
     for (number, kind) in [("G-1", "قاعات"), ("G-2", "Office"), ("G-3", "دورات مياه")] {
         setup.assign.insert(number.into(), kind.into());
     }
+    setup.item_list = list.then(|| Arc::new(item_list()));
     setup
 }
 
 /// The app's state with the plan open, the Room types tab on the left and
-/// `bottom_tab` below.
-fn state(plan: &Path, bottom_tab: usize) -> State {
+/// `bottom_tab` below, with or without an item list.
+fn state(plan: &Path, bottom_tab: usize, list: bool) -> State {
     let mut state = State::default();
     state.layout.layers_open = true;
     state.layout.issues_open = true;
@@ -108,7 +153,7 @@ fn state(plan: &Path, bottom_tab: usize) -> State {
     state.layout.bottom_height = Some(240.0);
     state.session = Some(plan.to_path_buf());
     state.recent.push(RecentDrawing { path: plan.to_path_buf(), opened: 0 });
-    state.drawings.push(DrawingMemory { path: plan.to_path_buf(), setup: setup(), ..DrawingMemory::default() });
+    state.drawings.push(DrawingMemory { path: plan.to_path_buf(), setup: setup(list), ..DrawingMemory::default() });
     state
 }
 
@@ -119,10 +164,11 @@ fn main() {
     let dir = std::path::absolute(&dir).unwrap();
     let path = dir.join("plan.dwg");
     plan(&path);
-    for (name, tab) in [("rooms", 0), ("quantities", 2)] {
+    for (name, tab, list) in [("rooms", 0, false), ("quantities", 2, true), ("issues", 1, true)] {
         let folder = dir.join(format!("state-{name}"));
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("state.json"), serde_json::to_string_pretty(&state(&path, tab)).unwrap()).unwrap();
+        let state = serde_json::to_string_pretty(&state(&path, tab, list)).unwrap();
+        std::fs::write(folder.join("state.json"), state).unwrap();
     }
     println!("{}", path.display());
 }

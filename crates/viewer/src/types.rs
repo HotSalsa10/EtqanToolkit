@@ -3,6 +3,9 @@
 //! measured rooms have it, and under it the selected type's editor: its
 //! name and its finishes, each an item measured on the room one way.
 //!
+//! Above the list, the office's item list the finishes count towards
+//! (§5.2f): its file, or the command to import one.
+//!
 //! The setup lives in [`Rooms`]; this view only shows and edits it. Typing
 //! into a field is one undo step; Ctrl+Z puts back what was there.
 
@@ -23,6 +26,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _, rems,
 };
 
+use crate::actions::{ImportItemList, RemoveItemList};
+use crate::format::plural;
 use crate::rooms::{MeasureKind, Rooms, parse_height};
 
 /// The swatch colour of the type at `index`, from the canvas theme, so the
@@ -394,11 +399,54 @@ impl Render for RoomTypes {
         let n = self.rooms.read(cx).setup().types.len();
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
-        let header = h_flex().px_3().py_2().child(
-            Button::new("add-room-type")
-                .small()
-                .label("Add room type")
-                .on_click(cx.listener(|this, _, window, cx| this.add_type(window, cx))),
+        // The item list the finishes count towards: its file and size, or
+        // the way to get one.
+        let item_list = match &self.rooms.read(cx).setup().item_list {
+            None => h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .id("item-list")
+                        .test_support()
+                        .aria_label("No item list")
+                        .text_color(muted)
+                        .child("No item list"),
+                )
+                .child(
+                    Button::new("import-item-list")
+                        .small()
+                        .label("Import item list…")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ImportItemList), cx)),
+                ),
+            Some(list) => {
+                let name: SharedString = format!("Item list: {}", list.source).into();
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().id("item-list").test_support().aria_label(name.clone()).min_w_0().truncate().child(name),
+                    )
+                    .child(div().flex_none().text_color(muted).child(plural(list.counts()[3], "item", "items")))
+                    .child(
+                        Button::new("item-list-options")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(Lucide::Ellipsis))
+                            .accessibility_label("Item list options")
+                            .tooltip("Item list options")
+                            .dropdown_menu(|menu, _, _| {
+                                menu.menu("Import item list…", Box::new(ImportItemList))
+                                    .menu("Remove item list", Box::new(RemoveItemList))
+                            }),
+                    )
+            }
+        };
+        let header = v_flex().px_3().py_2().gap_2().child(item_list).child(
+            h_flex().child(
+                Button::new("add-room-type")
+                    .small()
+                    .label("Add room type")
+                    .on_click(cx.listener(|this, _, window, cx| this.add_type(window, cx))),
+            ),
         );
         let body = if n == 0 {
             v_flex()

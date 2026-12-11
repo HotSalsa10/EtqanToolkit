@@ -27,3 +27,5 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 acadrust.workspace = true
 # Exported workbooks are read back in tests.
 zip.workspace = true
+# Tests write an office bill to import.
+rust_xlsxwriter.workspace = true

@@ -11,6 +11,7 @@ mod document;
 mod format;
 mod help;
 mod issues;
+mod item_list;
 mod layers;
 mod palette;
 pub mod persist;

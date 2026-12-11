@@ -1932,6 +1932,182 @@ fn room_setups_save_to_a_file_and_open_back(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
+/// A workbook laid out as the office's bill: the headings, then `rows` of
+/// number, description and unit.
+fn bill_workbook(path: &std::path::Path, rows: &[[&str; 3]]) {
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sheet = book.add_worksheet();
+    let headings = ["البند", "وصف البند", "الكمية", "الوحدة", "سعر الوحدة", "الإجمالي"];
+    for (col, heading) in headings.into_iter().enumerate() {
+        sheet.write_string(0, col as u16, heading).unwrap();
+    }
+    for (i, [number, text, unit]) in rows.iter().enumerate() {
+        for (col, cell) in [(0, number), (1, text), (3, unit)] {
+            sheet.write_string(1 + i as u32, col, *cell).unwrap();
+        }
+    }
+    book.save(path).unwrap();
+}
+
+#[gpui_kit::test]
+fn importing_an_item_list_is_one_undo_step(cx: &mut TestAppContext) {
+    use etk_viewer::{ImportItemList, RemoveItemList};
+    let rooms = Menu::new("Rooms").items([
+        MenuItem::action("Import item list…", ImportItemList),
+        MenuItem::action("Remove item list", RemoveItemList),
+    ]);
+    let (handle, ws) = open_with_menus(cx, vec![rooms.owned()]);
+    let dir = scratch("item-list");
+    let (tidy, messy) = (dir.join("D01 bill.xlsx"), dir.join("D02 bill.xlsx"));
+    bill_workbook(&tidy, &[["4", "أعمال الأرضيات", ""], ["4-1", "بلاط تيرازو", "م2"], ["4-2", "وزرة رخام", "م.ط"]]);
+    // An item that lost its number, and a section numbered twice.
+    bill_workbook(
+        &messy,
+        &[
+            ["4", "أعمال الأرضيات", ""],
+            ["4-1", "بلاط تيرازو", "م2"],
+            ["", "وزرة رخام", "م.ط"],
+            ["4", "أعمال الدهانات", ""],
+        ],
+    );
+    let list = |cx: &mut TestAppContext| {
+        cx.update(|cx| ws.read(cx).room_setup(cx).and_then(|s| s.item_list.as_ref().map(|l| l.source.clone())))
+    };
+    let notes =
+        |cx: &mut TestAppContext| cx.update_window(handle, |_, window, cx| window.notifications(cx).len()).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.activate_window();
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // The Room types tab, where the item list is named.
+        window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(label_of(window, "item-list"), "No item list");
+        // Nothing to remove yet: the command says so, and it is no undo step.
+        window.dispatch_action(Box::new(RemoveItemList), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(notes(cx), 1, "it says there is nothing to remove");
+    cx.update_window(handle, |_, window, cx| {
+        window.clear_notifications(cx);
+        window.dispatch_action(Box::new(etk_viewer::Undo), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().types.len()), 0, "undo took the type, not a removal");
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::Redo), cx)).unwrap();
+    settle(cx, handle);
+
+    // Rooms > Import item list…, from the menu bar: it asks for the workbook.
+    for _ in 0..4 {
+        let at_menus =
+            cx.update_window(handle, |_, window, cx| region(&ws, window, cx)).unwrap() == Some(Region::MenuBar);
+        if at_menus {
+            break;
+        }
+        cx.update_window(handle, |_, window, cx| window.press("f6", cx)).unwrap();
+        settle(cx, handle);
+    }
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| click_menu_item(window, "Import item list…", cx)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "the command asks for the workbook");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple, "it asks for one file");
+        Some(vec![tidy.clone()])
+    });
+    wait_until(cx, handle, "the item list", |_, cx| ws.read(cx).room_setup(cx).is_some_and(|s| s.item_list.is_some()));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(label_of(window, "item-list"), "Item list: D01 bill.xlsx");
+        assert_eq!(window.notifications(cx).len(), 1, "a note says what came in");
+        assert!(window.try_find("show-item-list-issues").is_none(), "a clean list has no issues to show");
+        // One step back takes the list off, and the type added before it
+        // stays; one forward puts it back.
+        window.dispatch_action(Box::new(etk_viewer::Undo), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(list(cx), None);
+    assert_eq!(cx.update(|cx| ws.read(cx).room_setup(cx).unwrap().types.len()), 1);
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::Redo), cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(list(cx).as_deref(), Some("D01 bill.xlsx"));
+
+    // Another copy replaces it. Its issues are rows of the Issues tab, and
+    // the note leads there.
+    let before = cx.update_window(handle, |_, window, cx| {
+        window.clear_notifications(cx);
+        label_of(window, ("issue", 0usize))
+    });
+    assert_eq!(before.unwrap(), "", "the drawing has no issues of its own");
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.import_item_list_from(messy.clone(), window, cx))
+    })
+    .unwrap();
+    wait_until(cx, handle, "the other list", |_, cx| {
+        ws.read(cx).room_setup(cx).is_some_and(|s| s.item_list.as_ref().is_some_and(|l| l.source == "D02 bill.xlsx"))
+    });
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(label_of(window, "item-list"), "Item list: D02 bill.xlsx");
+        window.click("show-item-list-issues", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, ("issue", 0usize)),
+            "Item list: Section 4 appears twice (rows 2 and 5).: In D02 bill.xlsx"
+        );
+        assert_eq!(
+            label_of(window, ("issue", 1usize)),
+            "Item list: Row 4: an item without a number; finishes can't use it.: In D02 bill.xlsx"
+        );
+        assert!(window.try_find_by_label("Issues (2)").is_some(), "the tab counts them");
+        window.clear_notifications(cx);
+    })
+    .unwrap();
+
+    // A file that isn't a workbook says why, and the list stays.
+    let notes_file = dir.join("notes.xlsx");
+    std::fs::write(&notes_file, "not a workbook").unwrap();
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.import_item_list_from(notes_file, window, cx)))
+        .unwrap();
+    wait_until(cx, handle, "the refusal", |window, cx| window.notifications(cx).len() == 1);
+    assert_eq!(list(cx).as_deref(), Some("D02 bill.xlsx"));
+
+    // The line's own menu removes the list, as one step.
+    cx.update_window(handle, |_, window, cx| {
+        window.clear_notifications(cx);
+        window.click("item-list-options", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| click_menu_item(window, "Remove item list", cx)).unwrap();
+    settle(cx, handle);
+    assert_eq!(list(cx), None);
+    assert_eq!(notes(cx), 1, "it says the list was removed");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(label_of(window, "item-list"), "No item list");
+        assert!(window.try_find_by_label("Issues (0)").is_some());
+        window.dispatch_action(Box::new(etk_viewer::Undo), cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(list(cx).as_deref(), Some("D02 bill.xlsx"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `wait_for`, with the app at hand to read entities.
 fn wait_until(
     cx: &mut TestAppContext,

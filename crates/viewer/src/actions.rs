@@ -94,6 +94,10 @@ actions!(
         OpenRoomSetup,
         /// Save the drawing's room setup to a file, to back it up or share it.
         SaveRoomSetup,
+        /// Read the office's item list from its bill workbook.
+        ImportItemList,
+        /// Take the item list off the drawing; finishes keep their text.
+        RemoveItemList,
         /// Read room names from the layer selected in Layers.
         ReadRoomNamesFromLayer,
         /// End the boundary being drawn as an open line (Enter).

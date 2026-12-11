@@ -1950,6 +1950,7 @@ dependencies = [
  "image",
  "libmimalloc-sys",
  "rayon",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "smallvec",

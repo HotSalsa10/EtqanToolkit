@@ -1153,6 +1153,119 @@ impl Workspace {
         window.push_notification(Notification::success(note).id::<SetupNote>(), cx);
     }
 
+    /// Rooms > Import item list…: choose the office's bill workbook.
+    fn import_item_list(&mut self, _: &ImportItemList, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import item list".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(path) = paths.pop()
+            {
+                let _ = this.update_in(cx, |ws, window, cx| ws.import_item_list_from(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Read the office's item list from the workbook at `path` off the UI
+    /// thread, then put it on the drawing that was open when it was asked
+    /// for (DESIGN §5.2f).
+    pub fn import_item_list_from(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let drawing = open.path.clone();
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { etk_rooms::import::import_file(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                if ws.open.as_ref().is_none_or(|o| o.path != drawing) {
+                    return;
+                }
+                match result {
+                    Ok(list) => ws.use_item_list(list, window, cx),
+                    Err(e) => {
+                        let note = Notification::error(e.message(&file_name(&path))).id::<ItemListNote>();
+                        window.push_notification(note, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Make `list` the open drawing's item list as one undo step, and say
+    /// what came in and what the finishes already set up make of it.
+    fn use_item_list(&mut self, list: etk_rooms::items::ItemList, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let list = Arc::new(list);
+        let said = open.rooms.update(cx, |r, cx| {
+            let old = r.setup().item_list.clone();
+            r.change(None, cx, |s| s.item_list = Some(list.clone()));
+            crate::item_list::imported(&list, old.as_deref(), r.takeoff())
+        });
+        let mut note = Notification::success(said.message).id::<ItemListNote>();
+        if !said.lines.is_empty() {
+            let lines = said.lines;
+            note = note.content(move |_, _, cx| {
+                let muted = cx.theme().muted_foreground;
+                let lines = lines.iter().map(|line| div().text_sm().text_color(muted).child(line.clone()));
+                v_flex().gap_1().children(lines).into_any_element()
+            });
+        }
+        if said.issues > 0 {
+            let ws = cx.weak_entity();
+            note = note.action(move |_, _, _| {
+                let ws = ws.clone();
+                Button::new("show-item-list-issues").small().label("Show issues").on_click(move |_, _, cx| {
+                    let _ = ws.update(cx, |ws, cx| {
+                        ws.issues_open = true;
+                        ws.bottom_tab = ISSUES_TAB;
+                        cx.notify();
+                    });
+                })
+            });
+        }
+        window.push_notification(note, cx);
+    }
+
+    /// Take the item list off the open drawing, as one undo step. Finishes
+    /// keep their text, and the bill goes back to the measured items only.
+    /// The command is always there (the menus don't follow the setup while
+    /// the menu bar has focus), so with no list it says so.
+    fn remove_item_list(&mut self, _: &RemoveItemList, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let had = open.rooms.update(cx, |r, cx| {
+            let had = r.setup().item_list.is_some();
+            r.change(None, cx, |s| s.item_list = None);
+            had
+        });
+        let note = if had {
+            Notification::success("Removed the item list. Ctrl+Z puts it back.")
+        } else {
+            Notification::info(format!("Nothing to remove: {} has no item list.", file_name(&open.path)))
+        };
+        window.push_notification(note.id::<ItemListNote>(), cx);
+    }
+
+    /// The drawing's issues, then its item list's (DESIGN §5.2f).
+    fn all_issues(&self, cx: &App) -> Vec<Issue> {
+        let Some(open) = &self.open else { return Vec::new() };
+        let mut all = open.issues.clone();
+        if let Some(list) = &open.rooms.read(cx).setup().item_list {
+            all.extend(crate::item_list::issues(list));
+        }
+        all
+    }
+
     /// The rooms measured last, for tests: the unit and each room's number
     /// and area.
     pub fn measured_rooms(&self, cx: &App) -> Option<(f64, Vec<(String, f64)>)> {
@@ -1471,6 +1584,8 @@ impl Render for Workspace {
                 this.on_action(cx.listener(|ws, _: &AddRoomType, window, cx| ws.add_room_type(window, cx)))
                     .on_action(cx.listener(Self::open_room_setup))
                     .on_action(cx.listener(Self::save_room_setup))
+                    .on_action(cx.listener(Self::import_item_list))
+                    .on_action(cx.listener(Self::remove_item_list))
             })
             .when(self.open.is_some(), |this| {
                 this.on_action(cx.listener(|ws, _: &ZoomIn, _, cx| ws.with_canvas(cx, |c, cx| c.zoom_in(cx))))
@@ -2078,7 +2193,7 @@ impl Workspace {
             }))
             .child(Tab::new().label("Rooms"))
             .child(Tab::new().label("Quantities"))
-            .child(Tab::new().label(format!("Issues ({})", open.issues.len())))
+            .child(Tab::new().label(format!("Issues ({})", self.all_issues(cx).len())))
             .suffix(
                 h_flex().h_full().px_1().child(
                     Button::new("close-bottom")
@@ -2582,8 +2697,9 @@ impl Workspace {
         let choose_fonts =
             fonts_missing(open.doc.read(cx).drawing()).then(|| Self::choose_fonts_button("issues-choose-fonts", cx));
         let theme = cx.theme();
+        let issues = self.all_issues(cx);
         let rows =
-            open.issues.iter().enumerate().map(|(i, issue)| {
+            issues.iter().enumerate().map(|(i, issue)| {
                 let (icon, color) = match issue.effect {
                     Effect::Missing => (Lucide::CircleAlert, theme.danger),
                     Effect::Approximate => (Lucide::TriangleAlert, theme.warning),
@@ -2630,7 +2746,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .when(open.issues.is_empty(), |this| {
+                    .when(issues.is_empty(), |this| {
                         this.child(
                             div()
                                 .p_3()
@@ -2743,6 +2859,9 @@ impl Workspace {
 
 /// One notification about room setup files at a time.
 struct SetupNote;
+
+/// One notification about the item list at a time.
+struct ItemListNote;
 
 /// Layers changed from the file, for the Layers tab and the status bar:
 /// "Layers changed: 5 off", "Layers changed: 5 off, 1 on".

@@ -51,7 +51,7 @@ jobs:
             $g.Dispose(); $bmp.Dispose()
           }
           $shell = New-Object -ComObject WScript.Shell
-          foreach ($tab in 'rooms', 'quantities') {
+          foreach ($tab in 'rooms', 'quantities', 'issues') {
             $env:ETK_STATE_DIR = Join-Path $dir "state-$tab"
             $app = Start-Process target\release\etqan-toolkit.exe -PassThru `
               -RedirectStandardError (Join-Path $dir "$tab-stderr.txt")
