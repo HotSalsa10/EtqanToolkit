@@ -634,6 +634,7 @@ impl DrawingCanvas {
             untagged: Vec::new(),
             highlighted: Vec::new(),
             selected: None,
+            checks: Vec::new(),
             boundaries: Vec::new(),
             tags: Vec::new(),
             picked: None,
@@ -644,7 +645,11 @@ impl DrawingCanvas {
             // A faint fill shows what the selected room's area covers.
             fill: rgba([gr, gg, gb, 38]),
             keyline: rgba(style.selection_keyline),
+            check: rgba(style.room_check),
         };
+        let current = rooms.check();
+        overlay.checks =
+            rooms.checks().iter().enumerate().map(|(i, c)| (c.at.map(|p| to_px(&p)), current == Some(i))).collect();
         if let Some(m) = rooms.measured() {
             // Where they were measured, its edges in view; those out of view
             // move to just past the canvas, so the path stays small.
@@ -764,6 +769,8 @@ struct RoomOverlay {
     highlighted: Vec<Contours>,
     /// The selected room and the openings closed to measure it.
     selected: Option<(Contours, Vec<[Point<Pixels>; 2]>)>,
+    /// The openings to check, and whether each is the one last gone to.
+    checks: Vec<([Point<Pixels>; 2], bool)>,
     /// The engineer's boundaries, open or closed as drawn.
     boundaries: Vec<Vec<Point<Pixels>>>,
     /// Where the engineer placed room tags.
@@ -777,6 +784,7 @@ struct RoomOverlay {
     glow: Hsla,
     fill: Hsla,
     keyline: Hsla,
+    check: Hsla,
 }
 
 /// What one frame paints.
@@ -1003,6 +1011,21 @@ fn paint_rooms(bounds: Bounds<Pixels>, rooms: &RoomOverlay, window: &mut Window)
             if let Some(path) = polyline(PathBuilder::stroke(px(2.)).dash_array(&[px(3.), px(3.)]), o, &[*a, *b]) {
                 window.paint_path(path, rooms.glow);
             }
+        }
+    }
+    // Each opening to check: its line, and a diamond at its middle that
+    // still shows when the line is a few pixels long. The one last gone to
+    // is drawn heavier.
+    for ([a, b], current) in &rooms.checks {
+        let width = if *current { px(3.) } else { px(2.) };
+        if let Some(path) = polyline(PathBuilder::stroke(width), o, &[*a, *b]) {
+            window.paint_path(path, rooms.check);
+        }
+        let (m, r) = (point((a.x + b.x) / 2., (a.y + b.y) / 2.), if *current { px(9.) } else { px(6.) });
+        let diamond =
+            [point(m.x - r, m.y), point(m.x, m.y - r), point(m.x + r, m.y), point(m.x, m.y + r), point(m.x - r, m.y)];
+        if let Some(path) = polyline(PathBuilder::stroke(width), o, &diamond) {
+            window.paint_path(path, rooms.check);
         }
     }
     if let Some(points) = &rooms.picked {

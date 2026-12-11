@@ -85,6 +85,7 @@ fn menus(recent: &[RecentDrawing], names: &RoomNamesMenu) -> Vec<Menu> {
         ]),
         Menu::new("Rooms").items([
             MenuItem::action("Detect rooms in view", DetectRooms),
+            MenuItem::action("Next opening to check", NextRoomCheck),
             MenuItem::submenu(Menu::new("Drawing unit").items([
                 MenuItem::action("Guess from room tags", GuessRoomsUnit),
                 MenuItem::separator(),

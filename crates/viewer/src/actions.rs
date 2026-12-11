@@ -75,6 +75,8 @@ actions!(
         ShowAbout,
         /// Find the rooms of the floor in view and measure them.
         DetectRooms,
+        /// Show the next place on the plan where the rooms rest on a guess.
+        NextRoomCheck,
         /// Save the measured rooms as an Excel sheet.
         ExportRooms,
         /// Guess the drawing unit for room areas from the size of the room tags.
@@ -161,6 +163,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", Redo, ws),
         KeyBinding::new("ctrl-y", Redo, ws),
         KeyBinding::new("ctrl-r", DetectRooms, ws),
+        KeyBinding::new("f8", NextRoomCheck, ws),
         KeyBinding::new("ctrl-shift-e", ExportRooms, ws),
         KeyBinding::new("ctrl-shift-d", DrawBoundary, ws),
         // While a tool runs, as AutoCAD's command line takes them; each

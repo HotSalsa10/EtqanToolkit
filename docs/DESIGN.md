@@ -423,6 +423,16 @@ M4 takes off floors of drawings from outside the office's main layer standard. T
 - **After export.** The notification "Exported to <name>" has **Open** (Excel) and a Show in folder link. Under them, only when a bill was replaced or a new one took typed values: what was kept ("Kept 61 prices and 3 typed quantities from the old file."), what wasn't and why (a typed quantity that is measured now; typed rows that match no row; a bill of another drawing or another part of it), and "Show old copy" when something wasn't kept. A new file says where its prices came from ("Took 61 prices from <file>, this drawing's last bill."). The replaced file is copied to the app's backups folder first; if the copy can't be made, nothing is written: "Couldn't replace <name>: the old file couldn't be backed up (<cause>). Nothing was changed." [§8; NN/g heuristic 1]
 - **Not built:** rows the engineer adds in the take-off sheet are not kept; one workbook for a whole building; a price library.
 
+### 5.2g M6: openings to check (in progress)
+
+The room finder closes openings by rule, and a wrong closing line shows in no number. So it lists the places where its rooms rest on a guess (ADR-0005), and the app leads the engineer to each. [§8 "Unclear cases ask instead of counting"; HAX G2, G10]
+
+- **What is listed.** An opening closed with no door drawn in it, a room on at least one side and a space behind: an archway, or two walls' ends that only happen to be in line, and then a room is cut in two. And a door drawn at the walls with one room on both sides of it: its opening was not closed, and two rooms may be measured as one. Windows, and openings between two spaces without room tags, are not listed: no room's area hangs on them.
+- **Header.** After the tags not measured: the warning icon and "8 openings to check", a ghost button. Its tooltip: "Next opening to check (F8). Closed with no door drawn: see that no room is cut in two. A door not closed: see that two rooms are not measured as one. Draw boundary corrects either." With none, nothing shows. [§5.2a header; §9]
+- **Next opening to check** (F8; Rooms menu, after Detect rooms in view; the header button). The plan frames the next one with 4 m around it, enough to see the rooms either side, and the button reads "Opening 3 of 8: closed with no door drawn" or "Opening 3 of 8: a door not closed". After the last comes the first. Previous view (Alt+Left) goes back. A new detection starts the count again. [§8 review queue; Bluebeam markups list]
+- **Canvas.** Each opening to check: its line 2 px in the canvas check colour (the theme's warning colour, dark and light) with a 6 px diamond at its middle, so it shows when the line is a few pixels long. The one last gone to: 3 px and a 9 px diamond. Drawn over the rooms, under the picked boundary. [§4.2]
+- **Not yet.** Marking one as checked, a list of them, and correcting one in place: today the engineer corrects with Draw boundary. A space that holds several room numbers is not counted here: its row says so ("G-32 + G-4").
+
 ### 5.3 Sizes, persistence, narrowing
 
 | Region | Min | Default | Max | Source |
@@ -573,6 +583,7 @@ M4 takes off floors of drawings from outside the office's main layer standard. T
 | general items (M5) | بنود عامة: the block of typed rows at the top of the bill | extras, overheads |
 | floor (M5) | the name a bill is exported for | level, storey |
 | backup (M5) | a copy of a replaced export | archive, version |
+| opening to check (M6) | a place where the rooms rest on a guess: closed with no door drawn, or a door not closed | doubt, warning, low confidence, error |
 
 Examples: "3 SHX fonts are missing, so 214 texts use a stand-in font; Arabic may show as Latin letters. Choose fonts folder…", not "Font error!". "Can't open plan.dwg: this DWG version isn't supported. In AutoCAD, save a copy in an older DWG format and open that.", not an error code. "Exported to BOQ-A102.xlsx" with Show in folder, not "Export completed successfully!".
 

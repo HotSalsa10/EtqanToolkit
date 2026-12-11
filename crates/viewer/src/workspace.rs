@@ -914,6 +914,19 @@ impl Workspace {
     /// Rooms > Export rooms to Excel… (Ctrl+Shift+E). A bill first asks for
     /// its floor and lists what to check (DESIGN §5.2f, §8). Rooms alone go
     /// straight to the save dialog, unless room numbers repeat (§5.2a).
+    /// Frames the next opening to check with 4 m of plan around it, enough
+    /// to see the rooms either side (DESIGN §5.2g).
+    fn next_room_check(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let Some(([a, b], unit_m)) = open.rooms.update(cx, |rooms, cx| rooms.next_check(cx)) else { return };
+        let pad = 4.0 / unit_m;
+        let framed = etk_drawing::Rect::new(
+            [a[0].min(b[0]) - pad, a[1].min(b[1]) - pad],
+            [a[0].max(b[0]) + pad, a[1].max(b[1]) + pad],
+        );
+        open.canvas.update(cx, |canvas, cx| canvas.zoom_to(framed, cx));
+    }
+
     fn export_rooms(&mut self, _: &ExportRooms, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let rooms = open.rooms.read(cx);
@@ -1706,6 +1719,7 @@ impl Render for Workspace {
             })
             .when(self.open.is_some(), |this| {
                 this.on_action(cx.listener(|ws, _: &DetectRooms, window, cx| ws.detect_rooms(window, cx)))
+                    .on_action(cx.listener(|ws, _: &NextRoomCheck, _, cx| ws.next_room_check(cx)))
                     .on_action(cx.listener(|ws, _: &GuessRoomsUnit, window, cx| ws.set_rooms_unit(None, window, cx)))
                     .on_action(
                         cx.listener(|ws, _: &RoomsInMetres, window, cx| ws.set_rooms_unit(Some(1.0), window, cx)),
@@ -2419,6 +2433,32 @@ impl Workspace {
                     .child(Icon::new(Lucide::TriangleAlert).small().text_color(warning))
                     .child(text)
                     .tooltip(move |window, cx| Tooltip::new(why).build(window, cx)),
+            );
+        }
+        // The openings to check: how many, or which one the plan shows.
+        let checks = rooms.checks();
+        if !checks.is_empty() {
+            let text: SharedString = match rooms.check() {
+                Some(i) => {
+                    let what = match checks[i].kind {
+                        etk_rooms::DoubtKind::NoDoor => "closed with no door drawn",
+                        etk_rooms::DoubtKind::DoorOpen => "a door not closed",
+                    };
+                    format!("Opening {} of {}: {what}", i + 1, checks.len()).into()
+                }
+                None => format!("{} to check", plural(checks.len(), "opening", "openings")).into(),
+            };
+            summary = summary.child(
+                Button::new("rooms-checks")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(Lucide::TriangleAlert).text_color(warning))
+                    .label(text)
+                    .tooltip(
+                        "Next opening to check (F8). Closed with no door drawn: see that no room is cut in two. \
+                         A door not closed: see that two rooms are not measured as one. Draw boundary corrects either.",
+                    )
+                    .on_click(cx.listener(|ws, _, _, cx| ws.next_room_check(cx))),
             );
         }
         // The unit the shown rooms were measured in; before any, the one chosen.

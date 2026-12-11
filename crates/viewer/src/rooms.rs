@@ -481,6 +481,8 @@ struct Running {
 pub struct Rooms {
     outcome: Option<Arc<Outcome>>,
     selected: Option<Row>,
+    /// The opening to check last gone to (DESIGN §5.2g).
+    check: Option<usize>,
     /// Metres per drawing unit chosen by the user; `None` guesses.
     unit: Option<f64>,
     /// Where the last detection looked, to detect again in another unit.
@@ -523,6 +525,7 @@ impl Rooms {
         Self {
             outcome: None,
             selected: None,
+            check: None,
             unit: None,
             area: None,
             running: None,
@@ -567,6 +570,29 @@ impl Rooms {
             Some(Outcome::Measured(m)) => Some(m),
             _ => None,
         }
+    }
+
+    /// The openings to check among the rooms shown: where a line was added
+    /// with no door drawn, or a door was left open (ADR-0005).
+    pub(crate) fn checks(&self) -> &[etk_rooms::Doubt] {
+        self.measured().map_or(&[], |m| &m.found.doubts)
+    }
+
+    /// The opening to check last gone to.
+    pub(crate) fn check(&self) -> Option<usize> {
+        self.check.filter(|i| *i < self.checks().len())
+    }
+
+    /// Moves on to the next opening to check, the first after the last, and
+    /// returns its line and the metres to a drawing unit.
+    pub(crate) fn next_check(&mut self, cx: &mut Context<Self>) -> Option<([[f64; 2]; 2], f64)> {
+        let n = self.checks().len();
+        let unit = self.measured()?.unit_m;
+        let i = self.check().map_or(0, |i| (i + 1) % n.max(1));
+        let at = self.checks().get(i)?.at;
+        self.check = Some(i);
+        cx.notify();
+        Some((at, unit))
     }
 
     pub(crate) fn selected(&self) -> Option<Row> {
@@ -652,6 +678,7 @@ impl Rooms {
                 };
                 rooms.outcome = Some(Arc::new(outcome));
                 rooms.selected = None;
+                rooms.check = None;
                 rooms.refresh_takeoff();
                 rooms.list_name_layers(drawing, area, unit, cx);
                 cx.notify();

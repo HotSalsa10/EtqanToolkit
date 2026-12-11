@@ -3447,3 +3447,89 @@ fn header_fits(handle: AnyWindowHandle, cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Two rooms either side of a wall 0.2 m thick, with an opening 1 m wide in
+/// it and no door drawn.
+fn archway_plan() -> Drawing {
+    let mut drawing = Drawing::from_polylines(
+        &[("A-WALL", [255, 255, 255]), ("A-AREA-IDEN", [255, 255, 255])],
+        &[
+            (0, vec![[0.0, 0.0], [10_000.0, 0.0], [10_000.0, 3_000.0], [0.0, 3_000.0], [0.0, 0.0]]),
+            (0, vec![[5_000.0, 0.0], [5_000.0, 1_000.0], [5_200.0, 1_000.0], [5_200.0, 0.0]]),
+            (0, vec![[5_000.0, 3_000.0], [5_000.0, 2_000.0], [5_200.0, 2_000.0], [5_200.0, 3_000.0]]),
+        ],
+    )
+    .with_labels(&[(1, "G-1", [2_500.0, 1_500.0], 300.0), (1, "G-2", [7_500.0, 1_500.0], 300.0)]);
+    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("archway.dwg");
+    drawing
+}
+
+#[gpui_kit::test]
+fn openings_to_check_are_counted_and_gone_to(cx: &mut TestAppContext) {
+    let rooms = Menu::new("Rooms").items([MenuItem::action("Next opening to check", etk_viewer::NextRoomCheck)]);
+    let (handle, ws) = open_with_menus(cx, vec![rooms.owned()]);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(archway_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    let whole = cx
+        .update_window(handle, |_, window, _| {
+            // The opening is closed at both faces of its wall, and counted once.
+            assert_eq!(label_of(window, "rooms-summary"), "2 rooms  29.40 m²");
+            assert_eq!(label_of(window, "rooms-checks"), "1 opening to check");
+            zoom(window)
+        })
+        .unwrap();
+    // The count goes to it: the plan closes in on the opening, and the count
+    // says which one is shown and why it is listed.
+    cx.update_window(handle, |_, window, cx| window.click("rooms-checks", cx)).unwrap();
+    settle(cx, handle);
+    let close = cx
+        .update_window(handle, |_, window, _| {
+            assert_eq!(label_of(window, "rooms-checks"), "Opening 1 of 1: closed with no door drawn");
+            zoom(window)
+        })
+        .unwrap();
+    assert_ne!(close, whole);
+
+    // Zoomed away, Rooms > Next opening to check comes back to it, and so does F8.
+    for by_menu in [true, false] {
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(etk_viewer::ZoomExtents), cx))
+            .unwrap();
+        settle(cx, handle);
+        assert_ne!(cx.update_window(handle, |_, window, _| zoom(window)).unwrap(), close);
+        if by_menu {
+            for _ in 0..4 {
+                let at_menus =
+                    cx.update_window(handle, |_, window, cx| region(&ws, window, cx)).unwrap() == Some(Region::MenuBar);
+                if at_menus {
+                    break;
+                }
+                cx.update_window(handle, |_, window, cx| window.press("f6", cx)).unwrap();
+                settle(cx, handle);
+            }
+            cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+            settle(cx, handle);
+            cx.update_window(handle, |_, window, cx| click_menu_item(window, "Next opening to check", cx)).unwrap();
+        } else {
+            cx.update_window(handle, |_, window, cx| window.press("f8", cx)).unwrap();
+        }
+        settle(cx, handle);
+        assert_eq!(cx.update_window(handle, |_, window, _| zoom(window)).unwrap(), close, "by menu: {by_menu}");
+    }
+
+    // A plan with a wall and no opening lists nothing.
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(rooms_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    cx.update_window(handle, |_, window, _| assert!(window.try_find("rooms-checks").is_none())).unwrap();
+}

@@ -29,6 +29,8 @@ pub struct CanvasStyle {
     /// the two shows against any layer colour (DESIGN §4.2). RGBA.
     pub selection_glow: [u8; 4],
     pub selection_keyline: [u8; 4],
+    /// An opening to check: the theme's warning colour (DESIGN §5.2g). RGBA.
+    pub room_check: [u8; 4],
     /// Room type colours ([`ROOM_TYPES`]); past nine types they repeat.
     pub room_types: [[u8; 3]; 9],
     /// Opacity of a typed room's fill: 35%, so the plan shows through.
@@ -65,6 +67,7 @@ impl CanvasStyle {
         room: [221, 221, 221],
         selection_glow: [95, 167, 255, 166],
         selection_keyline: [0, 0, 0, 204],
+        room_check: [242, 175, 72, 255],
         room_types: ROOM_TYPES,
         room_type_fill_alpha: 89,
     };
@@ -76,6 +79,7 @@ impl CanvasStyle {
         room: [119, 119, 119],
         selection_glow: [31, 104, 188, 166],
         selection_keyline: [255, 255, 255, 230],
+        room_check: [169, 107, 0, 255],
         room_types: ROOM_TYPES,
         room_type_fill_alpha: 89,
     };
