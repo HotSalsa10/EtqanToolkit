@@ -16,7 +16,9 @@ use std::sync::Arc;
 use etk_drawing::Rect;
 use serde::{Deserialize, Serialize};
 
-use crate::items::{BillRow, ItemKey, ItemList, UnitKind, item_key, item_label, label_agrees, short_text, unit_kind};
+use crate::items::{
+    BillRow, ItemKey, ItemList, UnitKind, item_key, item_label, label_agrees, search_text, short_text, unit_kind,
+};
 use crate::{Found, Label, Plan, Room};
 
 /// What the engineer adds to a drawing's rooms. Saved with the drawing's
@@ -379,6 +381,25 @@ impl TakeOff {
         }
         out
     }
+
+    /// The line `finish` counts towards.
+    pub fn line_of(&self, finish: &Finish) -> Option<usize> {
+        let key = item_key(&finish.item)?;
+        self.lines.iter().position(|l| l.key == key && l.unit == finish.measure.unit())
+    }
+
+    /// What to look at about `finish`, as the engineer reads it: its line's
+    /// checks, and a label's only under the finish that wrote it.
+    pub fn finish_notes(&self, finish: &Finish, list: Option<&ItemList>) -> Vec<String> {
+        let Some(line) = self.line_of(finish) else { return Vec::new() };
+        let written = finish.item.split_whitespace().collect::<Vec<_>>().join(" ");
+        let own = |check: &Check| match *check {
+            Check::LabelDiffers { text, .. } => self.lines[line].texts.get(text) == Some(&written),
+            _ => true,
+        };
+        let checks = self.checks(list);
+        checks.iter().filter(|c| c.line() == line && own(c)).map(|c| c.text(self, list)).collect()
+    }
 }
 
 /// One BOQ item.
@@ -574,6 +595,34 @@ pub struct Part {
     pub quantity: f64,
 }
 
+/// The line a finish counts towards, added when it is the first to: by its
+/// item number, or its words, and its unit.
+fn line_of<'a>(lines: &'a mut Vec<Line>, list: Option<&ItemList>, f: &Finish, key: ItemKey) -> &'a mut Line {
+    let unit = f.measure.unit();
+    let text = f.item.split_whitespace().collect::<Vec<_>>().join(" ");
+    let i = match lines.iter().position(|l| l.key == key && l.unit == unit) {
+        Some(i) => i,
+        None => {
+            let binding = bind(list, &key, f.measure.kind());
+            lines.push(Line {
+                item: f.item.clone(),
+                unit,
+                quantity: 0.0,
+                parts: Vec::new(),
+                key,
+                texts: Vec::new(),
+                binding,
+            });
+            lines.len() - 1
+        }
+    };
+    let line = &mut lines[i];
+    if !line.texts.contains(&text) {
+        line.texts.push(text);
+    }
+    line
+}
+
 /// Measure every typed room's finishes. A finish counts towards the line of
 /// its item number ("4-1 بلاط" and "٤-١ بلاط تيرازو" are one line), or of its
 /// words when it has none, in its unit; lines bind to the setup's item list.
@@ -594,30 +643,9 @@ pub fn take_off(found: &Found, setup: &Setup) -> TakeOff {
                 Measure::Walls { height_m } => room.wall_m * height_m,
                 Measure::WallLength => room.wall_m,
             };
-            let unit = f.measure.unit();
-            let text = f.item.split_whitespace().collect::<Vec<_>>().join(" ");
-            let i = match lines.iter().position(|l| l.key == key && l.unit == unit) {
-                Some(i) => i,
-                None => {
-                    let binding = bind(list, &key, f.measure.kind());
-                    lines.push(Line {
-                        item: f.item.clone(),
-                        unit,
-                        quantity: 0.0,
-                        parts: Vec::new(),
-                        key,
-                        texts: Vec::new(),
-                        binding,
-                    });
-                    lines.len() - 1
-                }
-            };
-            let line = &mut lines[i];
+            let line = line_of(&mut lines, list, f, key);
             line.quantity += quantity;
             line.parts.push(Part { room: ri, measure: f.measure, quantity });
-            if !line.texts.contains(&text) {
-                line.texts.push(text);
-            }
         }
     }
     // The list's items in its order, the rest by number after them.
@@ -632,6 +660,92 @@ pub fn take_off(found: &Found, setup: &Setup) -> TakeOff {
         (None, None) => natural(a.key.as_str()).cmp(&natural(b.key.as_str())),
     });
     TakeOff { lines, untyped }
+}
+
+/// The lines the setup's finishes make before any room is measured: every
+/// type's finishes in order, without quantities. Their checks are what the
+/// room types show under each finish.
+pub fn finish_lines(setup: &Setup) -> TakeOff {
+    let list = setup.item_list.as_deref();
+    let mut lines = Vec::new();
+    for f in setup.types.iter().flat_map(|t| &t.finishes) {
+        if let Some(key) = item_key(&f.item) {
+            line_of(&mut lines, list, f, key);
+        }
+    }
+    TakeOff { lines, untyped: Vec::new() }
+}
+
+/// A surface of a room a finish covers.
+#[derive(Clone, Copy)]
+enum Surface {
+    Floor,
+    Ceiling,
+    Walls,
+}
+
+/// The surface the first of the office's words for one in `text` names.
+fn surface(text: &str) -> Option<Surface> {
+    const WORDS: [(&[&str], Surface); 3] = [
+        (&["سقف", "اسقف", "سقوف"], Surface::Ceiling),
+        (&["جدار", "جدران", "حائط", "حوائط", "لياسه", "دهان"], Surface::Walls),
+        (&["ارضيات", "ارضيه", "بلاط", "تبليط", "سجاد", "لباد"], Surface::Floor),
+    ];
+    let text = search_text(text);
+    let found =
+        WORDS.iter().flat_map(|(words, surface)| words.iter().filter_map(|w| text.find(w)).map(|at| (at, *surface)));
+    found.min_by_key(|(at, _)| *at).map(|(_, surface)| surface)
+}
+
+/// How a finish starts out measured when it takes the list's item at `row`:
+/// a length item along the walls; an area item on the ceiling, the walls or
+/// the floor, by the first such word in its description, else in its
+/// section's title, else the floor. `own` is the height the finish has, if
+/// it is a wall finish already. `None` for a row the app can't measure.
+pub fn measure_for(setup: &Setup, row: usize, own: Option<f64>) -> Option<Measure> {
+    let list = setup.item_list.as_deref()?;
+    let BillRow::Item { number, text, unit, .. } = list.rows.get(row)? else { return None };
+    match unit_kind(unit) {
+        UnitKind::Length => Some(Measure::WallLength),
+        UnitKind::Area => {
+            let surface = surface(text).or_else(|| surface(list.section_title(row))).unwrap_or(Surface::Floor);
+            Some(match surface {
+                Surface::Floor => Measure::Floor,
+                Surface::Ceiling => Measure::Ceiling,
+                Surface::Walls => Measure::Walls { height_m: default_height(setup, item_key(number).as_ref(), own) },
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The height a wall finish of item `key` starts with: the item's height
+/// elsewhere in the setup (a dado stays a dado), else `own`, the height the
+/// finish already has, else the height most wall finishes have (the later
+/// of equals), else 3 m.
+pub fn default_height(setup: &Setup, key: Option<&ItemKey>, own: Option<f64>) -> f64 {
+    let walls = || {
+        setup.types.iter().flat_map(|t| &t.finishes).filter_map(|f| match f.measure {
+            Measure::Walls { height_m } => Some((f, height_m)),
+            _ => None,
+        })
+    };
+    let same = key.and_then(|key| walls().find(|(f, _)| item_key(&f.item).as_ref() == Some(key)));
+    if let Some((_, height)) = same {
+        return height;
+    }
+    if let Some(height) = own {
+        return height;
+    }
+    let mut used: Vec<(f64, usize)> = Vec::new();
+    for (_, height) in walls() {
+        match used.iter_mut().find(|(h, _)| *h == height) {
+            Some((_, n)) => *n += 1,
+            None => used.push((height, 1)),
+        }
+    }
+    // Of equals, `max_by_key` gives the last.
+    used.iter().max_by_key(|(_, n)| *n).map_or(3.0, |(height, _)| *height)
 }
 
 /// Item numbers sort as numbers: "3-2" before "3-10".
@@ -1295,6 +1409,120 @@ mod tests {
         let t = take_off(&found, &setup);
         assert!(t.lines.iter().all(|l| l.binding == Binding::NoList));
         assert!(t.checks(None).is_empty());
+    }
+
+    #[test]
+    fn a_picked_item_starts_measured_as_its_words_say() {
+        let item = |number: &str, text: &str, unit: &str| BillRow::Item {
+            number: number.into(),
+            text: text.into(),
+            unit: unit.into(),
+            price: None,
+        };
+        let section = |number: &str, title: &str| BillRow::Section { number: number.into(), title: title.into() };
+        let rows = vec![
+            section("1", "أعمال اللياسة"),
+            item("1-1", "لياسة داخلية", "م2"),
+            section("3", "أعمال الجبس"),
+            item("3-1", "توريد وتركيب أسقف من ألواح الجبس", "م2"),
+            section("4", "أعمال تبليط الأرضيات"),
+            item("4-1", "تكسية من الجرانيت", "م2"),
+            item("4-4", "تكسية القوائم للسلالم", "م.ط"),
+            section("6", "أعمال الدهانات"),
+            item("6-1", "للجدران الداخلية دهانات بلاستيك", "م2"),
+            item("6-2", "للأسقف الجبسية دهانات بلاستيك", "م2"),
+            item("6-3", "دهان للأسقف", "م2"),
+            section("7", "أعمال الأبواب"),
+            item("7-1", "باب خشب", "عدد"),
+            item("7-2", "فاصل متحرك", "م2"),
+        ];
+        let list = Arc::new(ItemList { rows, ..ItemList::default() });
+        let mut setup = Setup { item_list: Some(list), ..Setup::default() };
+        let walls = Some(Measure::Walls { height_m: 3.0 });
+        for (row, measure) in [
+            (1, walls),
+            (3, Some(Measure::Ceiling)),
+            // The section's title, where the description has none of the words.
+            (5, Some(Measure::Floor)),
+            (6, Some(Measure::WallLength)),
+            (8, walls),
+            (9, Some(Measure::Ceiling)),
+            // The first word decides.
+            (10, walls),
+            (12, None),
+            // No word anywhere: the floor.
+            (13, Some(Measure::Floor)),
+            // Not an item.
+            (0, None),
+            (99, None),
+        ] {
+            assert_eq!(measure_for(&setup, row, None), measure, "row {row}");
+        }
+        assert_eq!(measure_for(&Setup::default(), 1, None), None, "no list");
+    }
+
+    #[test]
+    fn wall_height_follows_the_same_item_then_the_most_used() {
+        let walls = |item: &str, height_m| finish(item, Measure::Walls { height_m });
+        let mut setup = Setup::default();
+        let key = |number: &str| item_key(number);
+        assert_eq!(default_height(&setup, key("5-1").as_ref(), None), 3.0);
+        assert_eq!(default_height(&setup, key("5-1").as_ref(), Some(2.4)), 2.4, "the finish's own");
+        setup.types = vec![
+            RoomType { name: "A".into(), finishes: vec![walls("1-1 لياسة", 4.1), walls("5-1 رخام", 1.3)] },
+            RoomType {
+                name: "B".into(), finishes: vec![walls("1-1 لياسة", 4.1), finish("4-1 بلاط", Measure::Floor)]
+            },
+            RoomType { name: "C".into(), finishes: vec![walls("6-1", 2.8), walls("6-3", 2.8)] },
+        ];
+        // The same item elsewhere, however it is written, before the finish's own.
+        assert_eq!(default_height(&setup, key("٥-١").as_ref(), Some(3.0)), 1.3);
+        // Else the finish's own, else the height most wall finishes have: the later of equals.
+        assert_eq!(default_height(&setup, key("9-9").as_ref(), Some(2.0)), 2.0);
+        assert_eq!(default_height(&setup, key("9-9").as_ref(), None), 2.8);
+        assert_eq!(default_height(&setup, None, None), 2.8);
+        setup.types[2].finishes.pop();
+        assert_eq!(default_height(&setup, key("9-9").as_ref(), None), 4.1);
+    }
+
+    #[test]
+    fn finishes_are_checked_before_any_room_is_measured() {
+        let mut setup = Setup {
+            types: vec![
+                RoomType {
+                    name: "A".into(),
+                    finishes: vec![
+                        finish("4-1 Carpet", Measure::Floor),
+                        finish("4-9 Marble", Measure::Floor),
+                        finish("", Measure::Floor),
+                    ],
+                },
+                RoomType {
+                    name: "B".into(),
+                    finishes: vec![finish("4-1  Carpet,  wool", Measure::Floor), finish("4-2 Paint", Measure::Floor)],
+                },
+            ],
+            ..Setup::default()
+        };
+        setup.item_list = Some(Arc::new(list()));
+        let list = setup.item_list.as_deref();
+        let lines = finish_lines(&setup);
+        assert_eq!(lines.lines.len(), 3);
+        assert!(lines.lines.iter().all(|l| l.quantity == 0.0 && l.parts.is_empty()));
+        let notes = |t: usize, f: usize| lines.finish_notes(&setup.types[t].finishes[f], list);
+        assert_eq!(
+            notes(0, 0),
+            ["4-1 is written two ways, «4-1 Carpet» and «4-1 Carpet, wool»; they count as one item."]
+        );
+        assert_eq!(notes(1, 0), notes(0, 0));
+        assert_eq!(notes(0, 1), ["4-9 is not in the item list. It goes at the end of section 4."]);
+        assert_eq!(notes(0, 2), Vec::<String>::new(), "a finish still being written");
+        // A label's check shows under the finish that wrote it.
+        assert_eq!(notes(1, 1), ["The item list calls 4-2 «Porcelain tiles», not «Paint». Check the number."]);
+        // Without a list there is nothing to bind to.
+        setup.item_list = None;
+        let lines = finish_lines(&setup);
+        assert_eq!(lines.finish_notes(&setup.types[0].finishes[1], None), Vec::<String>::new());
     }
 
     #[test]

@@ -2602,8 +2602,37 @@ impl Workspace {
         let (muted, warning, border) = (theme.muted_foreground, theme.warning, theme.border);
         let mut summary = h_flex().flex_1().min_w_0().gap_3().text_sm();
         if !takeoff.lines.is_empty() {
-            let text: SharedString = plural(takeoff.lines.len(), "item", "items").into();
+            let list = rooms.setup().item_list.as_deref();
+            // With an item list: how many of its items the rooms count
+            // towards.
+            let text: SharedString = match list {
+                Some(list) => {
+                    let bound = |l: &&etk_rooms::boq::Line| matches!(l.binding, etk_rooms::boq::Binding::Bound { .. });
+                    let measured = takeoff.lines.iter().filter(bound).count();
+                    format!("{} of {} measured", count(measured), plural(list.counts()[3], "item", "items"))
+                }
+                None => plural(takeoff.lines.len(), "item", "items"),
+            }
+            .into();
             summary = summary.child(div().id("items-summary").test_support().aria_label(text.clone()).child(text));
+            // And how many rows carry a warning.
+            let mut checked: Vec<usize> = takeoff.checks(list).iter().map(|c| c.line()).collect();
+            checked.dedup();
+            if !checked.is_empty() {
+                let text: SharedString = format!("{} to check", plural(checked.len(), "item", "items")).into();
+                summary = summary.child(
+                    h_flex()
+                        .id("items-to-check")
+                        .test_support()
+                        .aria_label(text.clone())
+                        .gap_1()
+                        .child(Icon::new(Lucide::TriangleAlert).small().text_color(warning))
+                        .child(text)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Each row with a warning says what to check").build(window, cx)
+                        }),
+                );
+            }
         }
         if rooms.measured().is_some() && !takeoff.untyped.is_empty() && !rooms.setup().types.is_empty() {
             let k = takeoff.untyped.len();
@@ -2668,6 +2697,7 @@ impl Workspace {
                 .bg(theme.table_head)
                 .text_xs()
                 .text_color(muted)
+                .child(div().w(ICON_W).flex_none())
                 .child(column("Item").flex_1())
                 .child(column("Unit").w(UNIT_W).flex_none())
                 .child(column("Quantity").w(QUANTITY_W).flex_none().text_right());

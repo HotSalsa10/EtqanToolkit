@@ -5,21 +5,31 @@
 use std::time::Instant;
 
 use etk_drawing::Rect;
+use etk_rooms::boq::Binding;
+use etk_rooms::items::{BillRow, ItemKey, item_label, short_text};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    IndexPath, h_flex,
+    ActiveTheme as _, Icon, IndexPath, Sizable as _, h_flex,
     list::{ListDelegate, ListItem, ListState},
+    tooltip::Tooltip,
 };
 use gpui_kit::{
     App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _,
 };
 
 use crate::canvas::DrawingCanvas;
 use crate::format::number;
-use crate::rooms::{Rooms, tnum};
+use crate::rooms::{ICON_W, Rooms, tnum};
 
 pub(crate) const UNIT_W: Rems = Rems(4.0);
 pub(crate) const QUANTITY_W: Rems = Rems(8.0);
+/// The item's number, in a column of its own: "10-12-3" fits.
+const ITEM_NUMBER_W: Rems = Rems(5.0);
+
+/// The most characters of the item list's description a row shows.
+const LISTED_CHARS: usize = 120;
 
 /// Two clicks on one row this close together are a double-click (Windows' default).
 const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
@@ -52,10 +62,37 @@ impl ListDelegate for ItemList {
 
     fn render_item(&mut self, ix: IndexPath, _: &mut Window, cx: &mut Context<ListState<Self>>) -> Option<ListItem> {
         let rooms = self.rooms.read(cx);
-        let line = rooms.takeoff().lines.get(ix.row)?;
+        let (takeoff, list) = (rooms.takeoff(), rooms.setup().item_list.as_deref());
+        let line = takeoff.lines.get(ix.row)?;
         let selected = rooms.item() == Some(ix.row);
         let quantity = number(line.quantity, 2);
-        let label: SharedString = format!("{}: {quantity} {}", line.item, line.unit).into();
+        // An item of the list reads as the list has it; the rest as the
+        // finish wrote them.
+        let listed = match line.binding {
+            Binding::Bound { row } => list.and_then(|list| list.rows.get(row)),
+            _ => None,
+        };
+        // The number in a column of its own: the descriptions line up, and
+        // Arabic beside a number can't move it.
+        let (item_number, words) = match (listed, &line.key) {
+            (Some(BillRow::Item { number, text, .. }), _) => (number.clone(), short_text(text, LISTED_CHARS)),
+            (_, ItemKey::Number(_)) => (line.key.as_str().to_string(), item_label(&line.item).to_string()),
+            _ => (String::new(), line.item.clone()),
+        };
+        let item = match listed {
+            Some(_) => format!("{item_number} {words}"),
+            None => line.item.clone(),
+        };
+        // What to check about it before the bill is handed in.
+        let checks = takeoff.checks(list);
+        let checks: Vec<String> = checks.iter().filter(|c| c.line() == ix.row).map(|c| c.text(takeoff, list)).collect();
+        let check: SharedString = checks.join(" ").into();
+        let label: SharedString = match check.is_empty() {
+            true => format!("{item}: {quantity} {}", line.unit),
+            false => format!("{item}: {quantity} {}. {check}", line.unit),
+        }
+        .into();
+        let warning = cx.theme().warning;
         Some(
             ListItem::new(("item", ix.row)).selected(selected).h_7().py_0().px_3().child(
                 h_flex()
@@ -64,7 +101,14 @@ impl ListDelegate for ItemList {
                     .aria_label(label)
                     .w_full()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().truncate().child(crate::format::ltr(&line.item)))
+                    // The warning's place is kept in every row, as in the
+                    // Rooms table, so the numbers line up.
+                    .child(div().id(("item-check", ix.row)).w(ICON_W).flex_none().when(!check.is_empty(), |this| {
+                        this.child(Icon::new(Lucide::TriangleAlert).small().text_color(warning))
+                            .tooltip(move |window, cx| Tooltip::new(check.clone()).build(window, cx))
+                    }))
+                    .child(div().w(ITEM_NUMBER_W).flex_none().truncate().child(item_number))
+                    .child(div().flex_1().min_w_0().truncate().child(crate::format::ltr(&words)))
                     .child(div().w(UNIT_W).flex_none().child(line.unit))
                     .child(div().w(QUANTITY_W).flex_none().text_right().font_features(tnum()).child(quantity)),
             ),

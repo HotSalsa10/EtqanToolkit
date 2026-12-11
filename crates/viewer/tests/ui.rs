@@ -2108,6 +2108,138 @@ fn importing_an_item_list_is_one_undo_step(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[gpui_kit::test]
+fn a_finish_takes_its_item_from_the_item_list(cx: &mut TestAppContext) {
+    use etk_rooms::boq::Measure;
+    let (handle, ws) = open_rooms(cx);
+    let dir = scratch("item-picker");
+    let bill = dir.join("D01 bill.xlsx");
+    bill_workbook(
+        &bill,
+        &[
+            ["4", "أعمال الأرضيات", ""],
+            ["4-1", "بلاط تيرازو", "م2"],
+            ["4-2", "وزرة رخام", "م.ط"],
+            ["6", "أعمال الدهانات", ""],
+            ["6-1", "دهان بلاستيك للجدران", "م2"],
+            ["7", "أعمال الأبواب", ""],
+            ["7-1", "باب خشب", "عدد"],
+        ],
+    );
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.import_item_list_from(bill.clone(), window, cx))
+    })
+    .unwrap();
+    wait_until(cx, handle, "the item list", |_, cx| ws.read(cx).room_setup(cx).is_some_and(|s| s.item_list.is_some()));
+    let step = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+        cx.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+        settle(cx, handle);
+    };
+    let finish = |cx: &mut TestAppContext, f: usize| {
+        cx.update(|cx| {
+            let setup = ws.read(cx).room_setup(cx).unwrap();
+            let finish = &setup.types[0].finishes[f];
+            (finish.item.clone(), finish.measure)
+        })
+    };
+    step(cx, &|window, cx| {
+        window.clear_notifications(cx);
+        window.dispatch_action(Box::new(etk_viewer::AddRoomType), cx);
+    });
+
+    // A number typed in a finish's field offers the list's items: Down and
+    // Enter take the first. It comes with the way such an item is measured.
+    step(cx, &|window, cx| window.click("add-finish", cx));
+    step(cx, &|window, cx| window.input("6", cx));
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find_by_label("6-1 دهان بلاستيك للجدران, م2").is_some(), "typing offers the section's item");
+        assert!(window.try_find_by_label("4-1 بلاط تيرازو, م2").is_none(), "and no other");
+    })
+    .unwrap();
+    step(cx, &|window, cx| window.press("down", cx));
+    step(cx, &|window, cx| window.press("enter", cx));
+    assert_eq!(finish(cx, 0), ("6-1 دهان بلاستيك للجدران".to_string(), Measure::Walls { height_m: 3.0 }));
+    // One step back: what was typed, measured as it was.
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::Undo), cx));
+    assert_eq!(finish(cx, 0), ("6".to_string(), Measure::Floor));
+    step(cx, &|window, cx| window.dispatch_action(Box::new(etk_viewer::Redo), cx));
+    assert_eq!(finish(cx, 0).0, "6-1 دهان بلاستيك للجدران");
+
+    // Words find an item too. A length item is measured along the walls,
+    // and the other ways are off, under a line that says why.
+    step(cx, &|window, cx| window.click("add-finish", cx));
+    step(cx, &|window, cx| window.input("وزرة", cx));
+    step(cx, &|window, cx| window.press("down", cx));
+    step(cx, &|window, cx| window.press("enter", cx));
+    assert_eq!(finish(cx, 1), ("4-2 وزرة رخام".to_string(), Measure::WallLength));
+    step(cx, &|window, cx| window.click(("finish-measure", 1usize), cx));
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            menu_items(window),
+            [
+                "Item 4-2 is in م.ط (off)",
+                "Floor area (off)",
+                "Ceiling area (off)",
+                "Walls × height (off)",
+                "Wall length"
+            ]
+        );
+        // A way that is off does nothing.
+        click_menu_item(window, "Floor area", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert_eq!(finish(cx, 1).1, Measure::WallLength);
+    step(cx, &|window, cx| window.press("escape", cx));
+
+    // What the list doesn't have, or the app can't measure, is typed as
+    // before, and the line under the field says where it goes.
+    step(cx, &|window, cx| window.click("add-finish", cx));
+    step(cx, &|window, cx| window.input("4-9 رخام", cx));
+    step(cx, &|window, cx| window.click("add-finish", cx));
+    step(cx, &|window, cx| window.input("7-1", cx));
+    step(cx, &|window, cx| window.press("down", cx));
+    step(cx, &|window, cx| window.press("enter", cx));
+    assert_eq!(finish(cx, 3).0, "7-1", "an item the app can't measure is not offered");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(label_of(window, ("finish-notes", 0usize)), "");
+        assert_eq!(
+            label_of(window, ("finish-notes", 2usize)),
+            "4-9 is not in the item list. It goes at the end of section 4."
+        );
+        assert_eq!(
+            label_of(window, ("finish-notes", 3usize)),
+            "Item 7-1 is counted (عدد): the app can't measure it. Type its quantity in the Excel bill and remove this finish."
+        );
+        // A room of the type: the Quantities tab counts the list's items
+        // the rooms measure, and the rows to check.
+        window.click(("room-row", 0usize), cx);
+        window.render_frame(cx);
+        window.click("rooms-type", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| click_label(window, "Room type 1", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        click_label(window, "Quantities", cx);
+        window.render_frame(cx);
+        assert_eq!(label_of(window, "items-summary"), "2 of 4 items measured");
+        assert_eq!(label_of(window, "items-to-check"), "2 items to check");
+        // An item of the list reads as the list has it.
+        assert!(label_of(window, ("item-row", 0usize)).starts_with("4-2 وزرة رخام: 18.00"));
+        assert!(
+            label_of(window, ("item-row", 2usize))
+                .ends_with("4-9 is not in the item list. It goes at the end of section 4."),
+            "{}",
+            label_of(window, ("item-row", 2usize))
+        );
+    })
+    .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `wait_for`, with the app at hand to read entities.
 fn wait_until(
     cx: &mut TestAppContext,

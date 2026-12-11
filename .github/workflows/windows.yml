@@ -70,6 +70,9 @@ jobs:
             $shell.SendKeys('{DOWN}')      # the first type: its editor opens
             Start-Sleep -Seconds 2
             Shot "$tab-3-type"
+            $shell.SendKeys('{TAB}{TAB}{TAB}^a4')  # the first finish's item: the list's items are offered
+            Start-Sleep -Seconds 2
+            Shot "$tab-4-picking"
             Stop-Process -Id $app.Id
             Start-Sleep -Seconds 1
           }

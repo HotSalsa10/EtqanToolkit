@@ -12,6 +12,7 @@ mod format;
 mod help;
 mod issues;
 mod item_list;
+mod item_picker;
 mod layers;
 mod palette;
 pub mod persist;

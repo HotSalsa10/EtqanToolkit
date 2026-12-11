@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use etk_drawing::{Drawing, Rect};
-use etk_rooms::boq::{Finish, Measure, RoomKey, RoomType, Setup, TakeOff, take_off};
+use etk_rooms::boq::{Finish, Measure, RoomKey, RoomType, Setup, TakeOff, default_height, measure_for, take_off};
+use etk_rooms::items::{BillRow, UnitKind, item_key, pick_text};
 use etk_rooms::repeats::{Repeat, repeated_numbers, repeats_text};
 use etk_rooms::{Found, Label, Settings};
 use gpui_kit::assets::IconName as Lucide;
@@ -1106,13 +1107,36 @@ impl Rooms {
         self.edit_finish(t, f, Some(Field::Item(t, f)), cx, |finish| finish.item = item);
     }
 
+    /// A finish takes the item list's item at `row`: its number and the
+    /// start of its description, and the way such an item is measured. One
+    /// undo step.
+    pub(crate) fn pick_item(&mut self, t: usize, f: usize, row: usize, cx: &mut Context<Self>) {
+        let Some(list) = self.setup.item_list.clone() else { return };
+        let Some(BillRow::Item { number, text, .. }) = list.rows.get(row) else { return };
+        let item = pick_text(number, text);
+        let own = match self.setup.types.get(t).and_then(|ty| ty.finishes.get(f)).map(|finish| finish.measure) {
+            Some(Measure::Walls { height_m }) => Some(height_m),
+            _ => None,
+        };
+        let measure = measure_for(&self.setup, row, own);
+        self.edit_finish(t, f, None, cx, |finish| {
+            finish.item = item;
+            if let Some(measure) = measure {
+                finish.measure = measure;
+            }
+        });
+    }
+
     /// How a finish is measured. A wall finish keeps the height it had, or
-    /// starts at 3 m.
+    /// starts at the height its item has elsewhere, else the one most wall
+    /// finishes have, else 3 m.
     pub(crate) fn set_measure(&mut self, t: usize, f: usize, kind: MeasureKind, cx: &mut Context<Self>) {
+        let finish = self.setup.types.get(t).and_then(|ty| ty.finishes.get(f));
+        let start = default_height(&self.setup, finish.and_then(|finish| item_key(&finish.item)).as_ref(), None);
         self.edit_finish(t, f, None, cx, |finish| {
             let height_m = match finish.measure {
                 Measure::Walls { height_m } => height_m,
-                _ => 3.0,
+                _ => start,
             };
             finish.measure = match kind {
                 MeasureKind::Floor => Measure::Floor,
@@ -1151,6 +1175,14 @@ impl MeasureKind {
             Measure::Ceiling => MeasureKind::Ceiling,
             Measure::Walls { .. } => MeasureKind::Walls,
             Measure::WallLength => MeasureKind::WallLength,
+        }
+    }
+
+    /// The kind of unit it gives: what an item's unit must be to fit.
+    pub fn unit_kind(self) -> UnitKind {
+        match self {
+            MeasureKind::WallLength => UnitKind::Length,
+            MeasureKind::Floor | MeasureKind::Ceiling | MeasureKind::Walls => UnitKind::Area,
         }
     }
 

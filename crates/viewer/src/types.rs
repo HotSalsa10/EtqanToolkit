@@ -4,12 +4,15 @@
 //! name and its finishes, each an item measured on the room one way.
 //!
 //! Above the list, the office's item list the finishes count towards
-//! (§5.2f): its file, or the command to import one.
+//! (§5.2f): its file, or the command to import one. With a list, a finish's
+//! item field offers its items as the engineer types, shows the picked
+//! item's unit, and says under the field what doesn't fit.
 //!
 //! The setup lives in [`Rooms`]; this view only shows and edits it. Typing
 //! into a field is one undo step; Ctrl+Z puts back what was there.
 
-use etk_rooms::boq::{Measure, RoomType};
+use etk_rooms::boq::{Binding, Measure, RoomType, finish_lines};
+use etk_rooms::items::{BillRow, unit_kind};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _,
@@ -27,7 +30,8 @@ use gpui_kit::{
 };
 
 use crate::actions::{ImportItemList, RemoveItemList};
-use crate::format::plural;
+use crate::format::{ltr, plural};
+use crate::item_picker::ItemPicks;
 use crate::rooms::{MeasureKind, Rooms, parse_height};
 
 /// The swatch colour of the type at `index`, from the canvas theme, so the
@@ -95,6 +99,8 @@ impl ListDelegate for TypeList {
 /// The fields of one finish.
 struct FinishFields {
     item: Entity<InputState>,
+    /// The item list's items, offered under the item's field.
+    picks: Entity<ListState<ItemPicks>>,
     height: Entity<InputState>,
     height_error: bool,
 }
@@ -204,6 +210,7 @@ impl RoomTypes {
             let item = cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Item, number first").default_value(finish.item.clone())
             });
+            let picks = cx.new(|cx| ListState::new(ItemPicks::new(self.rooms.clone(), (index, f)), window, cx));
             let height = cx.new(|cx| InputState::new(window, cx).default_value(height_text(finish.measure)));
             subscriptions.push(cx.subscribe_in(
                 &item,
@@ -244,7 +251,7 @@ impl RoomTypes {
                     _ => {}
                 }
             }));
-            finishes.push(FinishFields { item, height, height_error: false });
+            finishes.push(FinishFields { item, picks, height, height_error: false });
         }
         Editor { index, shown: ty, name, name_error: None, finishes, _subscriptions: subscriptions }
     }
@@ -276,30 +283,75 @@ impl RoomTypes {
 
     fn render_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
-        let measured = self.rooms.read(cx).measured().is_some();
+        let (muted, danger, warning) = (theme.muted_foreground, theme.danger, theme.warning);
+        let state = self.rooms.read(cx);
+        let measured = state.measured().is_some();
+        // What each finish's item is in the item list, and what to check
+        // about it: known before any room is measured.
+        let list = state.setup().item_list.clone();
+        let lines = finish_lines(state.setup());
         let t = editor.index;
         let finishes = editor.shown.finishes.iter().zip(&editor.finishes).enumerate().map(|(f, (finish, fields))| {
             let kind = MeasureKind::of(finish.measure);
+            // The list's item the finish counts towards, whether or not it
+            // is measured in that item's unit: its number and its unit.
+            let listed = lines.line_of(finish).and_then(|line| match lines.lines[line].binding {
+                Binding::Bound { row } | Binding::UnitDiffers { row } => match list.as_deref()?.rows.get(row)? {
+                    BillRow::Item { number, unit, .. } => Some((number.clone(), unit.trim().to_string())),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let notes = lines.finish_notes(finish, list.as_deref());
             let rooms = self.rooms.downgrade();
+            let in_unit = listed
+                .as_ref()
+                .map(|(number, unit)| (SharedString::from(format!("Item {number} is in {unit}")), unit_kind(unit)));
             let measure = Button::new(("finish-measure", f)).small().outline().label(kind.label()).dropdown_menu(
                 move |mut menu, _, _| {
+                    // The item's unit says which ways fit; the others stay,
+                    // disabled, under a line that says why.
+                    if let Some((why, _)) = &in_unit {
+                        menu = menu.item(PopupMenuItem::label(why.clone()));
+                    }
                     for k in MeasureKind::ALL {
                         let rooms = rooms.clone();
-                        menu = menu.item(PopupMenuItem::new(k.label()).checked(k == kind).on_click(move |_, _, cx| {
-                            if let Some(rooms) = rooms.upgrade() {
-                                rooms.update(cx, |r, cx| r.set_measure(t, f, k, cx));
-                            }
-                        }));
+                        let fits = in_unit.as_ref().is_none_or(|(_, unit)| *unit == k.unit_kind());
+                        menu = menu.item(PopupMenuItem::new(k.label()).checked(k == kind).disabled(!fits).on_click(
+                            move |_, _, cx| {
+                                if let Some(rooms) = rooms.upgrade() {
+                                    rooms.update(cx, |r, cx| r.set_measure(t, f, k, cx));
+                                }
+                            },
+                        ));
                     }
                     menu
                 },
             );
             let walls = kind == MeasureKind::Walls;
+            let mut item =
+                Input::new(&fields.item).id(("finish-item", f)).small().aria_label("Item").list(&fields.picks);
+            if let Some((_, unit)) = &listed {
+                item = item.suffix(div().text_sm().text_color(muted).child(ltr(unit)));
+            }
+            let said: SharedString = notes.join(" ").into();
             v_flex()
                 .id(("finish", f))
                 .gap_1()
-                .child(Input::new(&fields.item).id(("finish-item", f)).small().aria_label("Item"))
+                .child(item)
+                .when(!notes.is_empty(), |this| {
+                    // An icon and words, never colour alone.
+                    this.child(v_flex().id(("finish-notes", f)).test_support().aria_label(said).gap_1().children(
+                        notes.iter().map(|note| {
+                            h_flex()
+                                .items_start()
+                                .gap_1()
+                                .text_sm()
+                                .child(Icon::new(Lucide::TriangleAlert).small().flex_none().text_color(warning))
+                                .child(div().flex_1().min_w_0().child(ltr(note)))
+                        }),
+                    ))
+                })
                 .child(
                     h_flex()
                         .gap_2()

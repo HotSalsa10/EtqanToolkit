@@ -106,6 +106,54 @@ impl ItemList {
             .unwrap_or("")
     }
 
+    /// The row of the section `row` is in: the nearest one above it.
+    pub fn section_row(&self, row: usize) -> Option<usize> {
+        self.rows.get(..=row)?.iter().rposition(|r| matches!(r, BillRow::Section { .. }))
+    }
+
+    /// The rows of the items a finish can pick: those in a unit the app
+    /// measures that match `query`. Every word typed must be in the item's
+    /// number, its description or its section's title, as [`search_text`]
+    /// reads them, and a number matches however it is typed ("4.1" finds
+    /// 4-1); no words match every item. Items whose number starts with the
+    /// first word come first; each part keeps the list's order.
+    pub fn picks(&self, query: &str) -> Vec<usize> {
+        let query = search_text(query);
+        let words: Vec<&str> = query.split(' ').filter(|word| !word.is_empty()).collect();
+        // A word that is a number, as numbers are read: "4.1" and "4-" are
+        // "4-1" and "4-".
+        let as_number = |word: &str| match item_key(word) {
+            Some(ItemKey::Number(n)) if item_label(word).is_empty() => {
+                let open = word.ends_with(['-', '.', '/', '–', '—']);
+                Some(if open { format!("{n}-") } else { n })
+            }
+            _ => None,
+        };
+        let (mut first, mut rest) = (Vec::new(), Vec::new());
+        for (row, r) in self.rows.iter().enumerate() {
+            let BillRow::Item { number, text, unit, .. } = r else { continue };
+            if !unit_kind(unit).measured() {
+                continue;
+            }
+            let key = match item_key(number) {
+                Some(ItemKey::Number(n)) => n,
+                _ => String::new(),
+            };
+            let read = search_text(&format!("{number} {text} {}", self.section_title(row)));
+            let has = |word: &&str| read.contains(*word) || as_number(word).is_some_and(|n| key.contains(&n));
+            if !words.iter().all(has) {
+                continue;
+            }
+            let starts = words.first().is_some_and(|word| match as_number(word) {
+                Some(n) => key.starts_with(&n),
+                None => search_text(number).starts_with(word),
+            });
+            if starts { first.push(row) } else { rest.push(row) }
+        }
+        first.extend(rest);
+        first
+    }
+
     /// The row of the section numbered as `number`'s first part ("10" for
     /// "10-5"), where an item the list doesn't have goes.
     pub fn section_for(&self, number: &str) -> Option<usize> {
@@ -360,6 +408,19 @@ pub fn item_label(item: &str) -> &str {
     }
 }
 
+/// The most characters of a description a pick writes.
+const PICK_CHARS: usize = 40;
+
+/// What a pick writes in a finish's field: the item's number, then the first
+/// line of its description, cut after a word. The finish binds by the
+/// number; the words are for the reader. Where the words would change how
+/// the number reads (a bare "12" before a size), a dash keeps them apart.
+pub fn pick_text(number: &str, text: &str) -> String {
+    let (number, words) = (number.trim(), short_text(text, PICK_CHARS));
+    let plain = format!("{number} {words}");
+    if item_key(&plain) == item_key(number) { plain.trim_end().to_string() } else { format!("{number} - {words}") }
+}
+
 /// The first line of `text` as a pick writes it: up to a line break or a run
 /// of three spaces, cut after a word to at most `max` characters.
 pub fn short_text(text: &str, max: usize) -> String {
@@ -584,6 +645,72 @@ mod tests {
         assert_eq!(list.section_for("4-9"), Some(1));
         assert_eq!(list.section_for("10-5"), Some(3));
         assert_eq!(list.section_for("7-1"), None);
+    }
+
+    #[test]
+    fn picks_are_the_measurable_items_that_match_every_word() {
+        let section = |number: &str, title: &str| BillRow::Section { number: number.into(), title: title.into() };
+        let item = |number: &str, text: &str, unit: &str| BillRow::Item {
+            number: number.into(),
+            text: text.into(),
+            unit: unit.into(),
+            price: None,
+        };
+        let list = ItemList {
+            rows: vec![
+                item("1", "تجهيز الموقع", "مقطوعية"),
+                section("4", "أعمال تبليط الأرضيات"),
+                item("4-1", "بلاط تيرازو 30×30", "م2"),
+                item("4-2", "بلاط بورسلان", "م2"),
+                item("4-10", "وزرة رخام", "م.ط"),
+                section("7", "أعمال الأبواب"),
+                item("7-1", "باب خشب", "عدد"),
+                section("14", "أعمال الدهانات"),
+                item("14-1", "دهان بلاستيك للأسقف", "م2"),
+                item("٤٠", "سجاد", "M2"),
+            ],
+            ..ItemList::default()
+        };
+        // No words: every item the app can measure, in the list's order.
+        assert_eq!(list.picks(""), [2, 3, 4, 8, 9]);
+        assert_eq!(list.picks("  "), [2, 3, 4, 8, 9]);
+        // A number, however typed: those that start with it first.
+        assert_eq!(list.picks("4-1"), [2, 4, 8]);
+        assert_eq!(list.picks("4.1"), [2, 4, 8]);
+        assert_eq!(list.picks("٤-١"), [2, 4, 8]);
+        assert_eq!(list.picks("4"), [2, 3, 4, 9, 8]);
+        assert_eq!(list.picks("4-"), [2, 3, 4, 8]);
+        assert_eq!(list.picks("14"), [8]);
+        // Words, folded as searches fold them, in the description or the
+        // section's title; every one must be there.
+        assert_eq!(list.picks("بلاط"), [2, 3]);
+        assert_eq!(list.picks("بلاط 30"), [2]);
+        assert_eq!(list.picks("الارضيات"), [2, 3, 4]);
+        assert_eq!(list.picks("أسقف"), [8]);
+        assert_eq!(list.picks("4 بلاط"), [2, 3]);
+        assert_eq!(list.picks("بلاط خشب"), Vec::<usize>::new());
+        // Items the app can't measure are never offered.
+        assert_eq!(list.picks("باب"), Vec::<usize>::new());
+        assert_eq!(list.picks("تجهيز"), Vec::<usize>::new());
+        // Sections.
+        assert_eq!([0, 2, 5, 6, 9].map(|row| list.section_row(row)), [None, Some(1), Some(5), Some(5), Some(7)]);
+        assert_eq!(list.section_row(99), None);
+    }
+
+    #[test]
+    fn a_pick_writes_the_number_and_the_start_of_the_description() {
+        assert_eq!(pick_text("4-1", "بلاط تيرازو 30×30"), "4-1 بلاط تيرازو 30×30");
+        assert_eq!(pick_text(" 4-1 ", "بلاط تيرازو\nالسعر يشمل الجلي"), "4-1 بلاط تيرازو");
+        assert_eq!(pick_text("4-1", ""), "4-1");
+        let long = "توريد وتركيب أسقف من ألواح الجبس المقاومة للرطوبة مقاس 240";
+        assert_eq!(pick_text("3-2", long), "3-2 توريد وتركيب أسقف من ألواح الجبس");
+        // The number stays the number whatever follows it.
+        for (number, text) in [("12", "سجاد مساجد"), ("12", "60 x 60 بلاط"), ("12", "سم 2 لباد"), ("4-1", "x بلاط")]
+        {
+            let written = pick_text(number, text);
+            assert_eq!(item_key(&written), item_key(number), "{written}");
+        }
+        assert_eq!(pick_text("12", "× 60 بلاط"), "12 - × 60 بلاط");
     }
 
     #[test]
