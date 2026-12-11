@@ -33,7 +33,7 @@ Status: engine accepted, 7 Dec 2026 (M2). The screens are DESIGN §5.2b.
 3. **Rooms are divided after they are found, not before.** First the rooms are found from the walls as in ADR-0005. Then each room's shape is cut along the engineer's lines (i_overlay `slice_by`), and each outline is cut out of whatever it overlaps. This keeps every square metre. Feeding the lines in as walls lost 15.9 m² on D01: the beam line 0.40 m away and the slab edge 0.25 m away each left a sliver nobody could see. Spaces that only the engineer's lines close (an arcade open between its piers) come from finding again with those lines added.
 4. **Wall length is the perimeter, less** what runs along the engineer's lines and what runs along an outline where nothing is drawn, **plus** the wall lines drawn inside an outline. Doors stay in, as the office measures.
 5. **The setup is one JSON format** (lines and outlines, tags, types, assignments). The CLI (`etk rooms --setup`) and the done test read it from a file; the viewer keeps it with the drawing's memory in the app's state file, and never drops a memory that holds one. The viewer also saves it to a file and opens one (M3, DESIGN §5.2c). A saved file adds the drawing's file name, `"drawing": "D01.dwg"`, which the CLI ignores. A file is a room setup only if it has a `types` list, because every field has a default and any JSON object would otherwise read as an empty setup and wipe the drawing's. Saving writes a temporary file beside it, then renames it over the old one.
-6. **The bill of quantities is a workbook** an engineer can follow:
+6. *Superseded by ADR-0007 (M5): the bill is laid out as the office's, and take-off blocks referenced by the bill replace the `SUMPRODUCT`/`EXACT` rows below.* **The bill of quantities is a workbook** an engineer can follow:
    - **items:** one row per item, each quantity a `SUMPRODUCT` of the rows below with exactly its text and unit (not `SUMIFS`, whose criteria read `*`, `?` and `~` as wildcards: "60*60" tiles would also count "60x60");
    - **breakdown:** one row per room and item, with what was measured (area or wall length), the height, and the quantity as a formula (`=F2*G2`);
    - **rooms:** each room with its type and wall length, then the untagged spaces.
@@ -69,6 +69,7 @@ Status: engine accepted, 7 Dec 2026 (M2). The screens are DESIGN §5.2b.
 
 ## Known gaps
 
+- **Builds before 0.2.0 drop the item list** (ADR-0007) from a setup they save. Install 0.2.0 everywhere at once.
 - **Builds before M4 drop what M4 adds.** The M3 build reads a setup file or app state saved by M4 without its types given by name and its names layer, says nothing, and writes them back without them. Install M4 on every PC at once, and don't go back to the M3 build after.
 
 - **Wall items don't match the sheet yet.** The sheet's wall formulas are bare numbers, so it can't say which rooms each covers. Our wall lengths match his room by room where they can be paired. The engineer has to say which walls each sum covers before 1-1, 5-1 and 5-2 can be checked.
