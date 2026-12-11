@@ -17,6 +17,17 @@
 //! (it and the rooms whose tags it holds differ by at most 5% of its area;
 //! a tracing of part of a room is for another item) must hold rooms adding
 //! up to its area within 1%.
+//!
+//! A tracing that differs for a reason that is understood is listed under
+//! its case, and then our area must stay what the line says, to 0.05 m²:
+//!
+//! ```text
+//! known | <the rooms, as printed> | <the tracing's m²> | <ours, m²> | <why>
+//! ```
+//!
+//! Every tracing that holds a room tag is printed, compared or not: one that
+//! is far off is either for part of a room or a room found wrong, and only
+//! looking tells which.
 
 use std::path::PathBuf;
 
@@ -32,6 +43,14 @@ struct Case {
     view: Rect,
     unit_m: f64,
     layer: String,
+    known: Vec<Known>,
+}
+
+/// A tracing known to differ from the rooms it holds.
+struct Known {
+    rooms: String,
+    theirs: f64,
+    ours: f64,
 }
 
 fn cases() -> Vec<Case> {
@@ -43,20 +62,24 @@ fn cases() -> Vec<Case> {
         eprintln!("no rooms-answers.txt in ETK_SAMPLES; skipping the take-off check");
         return Vec::new();
     };
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let f: Vec<&str> = l.split('|').map(str::trim).collect();
-            let v: Vec<f64> = f[1].split(',').map(|n| n.trim().parse().unwrap()).collect();
-            Case {
-                file: dir.join(f[0]),
-                view: Rect::new([v[0], v[1]], [v[2], v[3]]),
-                unit_m: f[2].parse().unwrap(),
-                layer: f[3].to_string(),
-            }
-        })
-        .collect()
+    let mut cases: Vec<Case> = Vec::new();
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let f: Vec<&str> = l.split('|').map(str::trim).collect();
+        if f[0] == "known" {
+            let known = Known { rooms: f[1].to_string(), theirs: f[2].parse().unwrap(), ours: f[3].parse().unwrap() };
+            cases.last_mut().expect("a known line comes under its case").known.push(known);
+            continue;
+        }
+        let v: Vec<f64> = f[1].split(',').map(|n| n.trim().parse().unwrap()).collect();
+        cases.push(Case {
+            file: dir.join(f[0]),
+            view: Rect::new([v[0], v[1]], [v[2], v[3]]),
+            unit_m: f[2].parse().unwrap(),
+            layer: f[3].to_string(),
+            known: Vec::new(),
+        });
+    }
+    cases
 }
 
 /// The outlines of each hatch on `layer`, as straight-sided loops.
@@ -172,27 +195,43 @@ fn room_areas_match_the_engineers_traced_take_off() {
                     .iter()
                     .map(|shape| shape.iter().map(|c| signed(c)).sum::<f64>().abs())
                     .sum();
-                if differ > 0.05 * theirs_units {
-                    continue;
-                }
                 let theirs = theirs_units * case.unit_m * case.unit_m;
                 let ours: f64 = rooms.iter().map(|r| r.area_m2).sum();
                 let numbers: Vec<&str> = rooms.iter().map(|r| r.number.as_str()).collect();
-                checked.push((handle, theirs, ours, numbers.join(", ")));
+                let whole = differ <= 0.05 * theirs_units;
+                eprintln!(
+                    "{name}: hatch {handle:x}: engineer {theirs:.2} m², ours {ours:.2} m² ({:+.2}%) [{}]{}",
+                    (ours - theirs) / theirs * 100.0,
+                    numbers.join(", "),
+                    if whole { "" } else { " not compared: the shapes differ by more than 5%" }
+                );
+                if whole {
+                    checked.push((handle, theirs, ours, numbers.join(", ")));
+                }
             }
         }
-        for (handle, theirs, ours, rooms) in &checked {
-            eprintln!(
-                "{name}: hatch {handle:x}: engineer {theirs:.2} m², ours {ours:.2} m² ({:+.2}%) [{rooms}]",
-                (ours - theirs) / theirs * 100.0
-            );
-        }
         assert!(checked.len() >= 3, "{name}: only {} traced outlines match whole rooms", checked.len());
+        let mut used = vec![false; case.known.len()];
         for (handle, theirs, ours, rooms) in &checked {
-            assert!(
-                (ours - theirs).abs() <= 0.01 * theirs,
-                "{name}: hatch {handle:x} [{rooms}]: {theirs:.2} vs {ours:.2}"
-            );
+            let known = case.known.iter().position(|k| k.rooms == *rooms && (k.theirs - theirs).abs() < 0.005);
+            match known {
+                Some(k) => {
+                    used[k] = true;
+                    let expected = case.known[k].ours;
+                    assert!(
+                        (ours - expected).abs() <= 0.05,
+                        "{name}: hatch {handle:x} [{rooms}]: known to give {expected:.2}, now {ours:.2}"
+                    );
+                }
+                None => assert!(
+                    (ours - theirs).abs() <= 0.01 * theirs,
+                    "{name}: hatch {handle:x} [{rooms}]: {theirs:.2} vs {ours:.2}"
+                ),
+            }
+        }
+        if let Some(k) = used.iter().position(|u| !u) {
+            let known = &case.known[k];
+            panic!("{name}: no tracing of [{}] at {:.2} m² is compared any more", known.rooms, known.theirs);
         }
     }
 }
