@@ -412,6 +412,14 @@ fn opening(
         .then(|| vec![[[m[0] - d[0] * back, m[1] - d[1] * back], [m[0] + d[0] * on, m[1] + d[1] * on]]])
 }
 
+/// How much of a gap in one face of a wall the gap in the other face covers,
+/// at least, where the two are an opening through the wall. Jambs may be
+/// rebated, splayed or askew, so not all of it; but a gap facing a face drawn
+/// solid along a third of it or more leads into that face, not through a
+/// wall: two columns' edges level across a room, a little before its end wall
+/// with a door or a window in it (D01's G-19, G-21 and a bedroom).
+const OPEN: f64 = 2.0 / 3.0;
+
 /// A line in a parallel group: its offset across, where it starts and ends
 /// along, and its drawn ends at the start and at the end.
 type Span = (f64, f64, f64, [f64; 2], [f64; 2]);
@@ -487,13 +495,13 @@ fn close_parallel(
             m != k
                 && apart > 2.0 * tol
                 && apart <= wall
-                && overlap >= 0.5 * width.min(t - f)
+                && overlap >= OPEN * width
                 && !across_a_room(
                     grid,
                     lines,
                     ends,
                     [n[0] * (o - offset).signum(), n[1] * (o - offset).signum()],
-                    [piece, apart, wall, tol],
+                    [piece, apart, wall, join, tol],
                 )
         });
         if !paired {
@@ -515,18 +523,27 @@ fn close_parallel(
 /// than the thickest wall. A jamb or a pier is no longer than a wall is thick,
 /// so those lines are walls: the room's two sides, where a window in one and
 /// a door in the other end level (D01's bedrooms, D07).
+///
+/// Or at both ends a line runs through: back and on past that face, further
+/// than lines are joined across (`join`), and one of the two ways further
+/// than the thickest wall. A jamb stops at its wall's faces, so those lines
+/// are the room's two sides again, with nothing standing out of them: the
+/// short pieces lie inside the walls, as the edges of two columns set flush
+/// in opposite walls do (D01's bedrooms).
 fn across_a_room(
     grid: &Grid,
     lines: &[[[f64; 2]; 2]],
     ends: [[f64; 2]; 2],
     toward: [f64; 2],
-    [piece, apart, wall, tol]: [f64; 4],
+    [piece, apart, wall, join, tol]: [f64; 5],
 ) -> bool {
     if piece > wall {
         return false;
     }
     let [(back0, on0), (back1, on1)] = ends.map(|e| grid.reach(lines, e, toward, tol));
-    (back0 > wall && on1 - apart > wall) || (back1 > wall && on0 - apart > wall)
+    let (on0, on1) = (on0 - apart, on1 - apart);
+    let through = |back: f64, on: f64| back.min(on) > join && back.max(on) > wall;
+    (back0 > wall && on1 > wall) || (back1 > wall && on0 > wall) || (through(back0, on0) && through(back1, on1))
 }
 
 /// Lines by grid cell, to find the ones near a point quickly.
@@ -584,23 +601,32 @@ impl Grid {
     }
 
     /// How far the lines through `p` across the gap's line run back from it
-    /// (against `n`) and on from it (along `n`).
+    /// (against `n`) and on from it (along `n`). A line that carries on where
+    /// another stops is the same line drawn in pieces, and is followed.
     fn reach(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], n: [f64; 2], tol: f64) -> (f64, f64) {
         let (mut back, mut on) = (0.0f64, 0.0f64);
-        for i in self.around(p, tol) {
-            let [a, b] = lines[i];
-            let len = super::dist(a, b);
-            let along = ((b[0] - a[0]) * n[0] + (b[1] - a[1]) * n[1]).abs() / len.max(f64::MIN_POSITIVE);
-            if len <= tol || along < 0.9 || seg_dist(p, a, b) > tol {
-                continue;
+        loop {
+            let (was_back, was_on) = (back, on);
+            for at in [-was_back, was_on] {
+                let q = [p[0] + n[0] * at, p[1] + n[1] * at];
+                for i in self.around(q, tol) {
+                    let [a, b] = lines[i];
+                    let len = super::dist(a, b);
+                    let along = ((b[0] - a[0]) * n[0] + (b[1] - a[1]) * n[1]).abs() / len.max(f64::MIN_POSITIVE);
+                    if len <= tol || along < 0.9 || seg_dist(q, a, b) > tol {
+                        continue;
+                    }
+                    for e in [a, b] {
+                        let t = (e[0] - p[0]) * n[0] + (e[1] - p[1]) * n[1];
+                        back = back.max(-t);
+                        on = on.max(t);
+                    }
+                }
             }
-            for e in [a, b] {
-                let t = (e[0] - p[0]) * n[0] + (e[1] - p[1]) * n[1];
-                back = back.max(-t);
-                on = on.max(t);
+            if back <= was_back + tol && on <= was_on + tol {
+                return (back, on);
             }
         }
-        (back, on)
     }
 
     /// The way the longest line through `p` runs on from it, among the lines
@@ -850,6 +876,76 @@ mod tests {
         assert!(!across(&close(&lines, 0.002, 0.1, 6.0, 1.0)), "{:?}", close(&lines, 0.002, 0.1, 6.0, 1.0));
         // A wall up to 3 m thick could be one: then the gap is an opening.
         assert!(across(&close(&lines, 0.002, 0.1, 6.0, 3.0)));
+    }
+
+    /// A room 4 m wide and 5 long between 0.2 walls, with a column 0.2 by 0.6
+    /// in each side wall, 0.4 below the top wall. The columns stand `out` of
+    /// the walls' faces into the room. Flush (`out` 0), the left wall's face
+    /// is drawn in pieces that stop at the column, the right one as one line.
+    fn columns_in_opposite_walls(out: f64) -> Vec<[[f64; 2]; 2]> {
+        let mut lines = vec![
+            // Outer faces, then the top and bottom walls' inner ones.
+            [[-0.2, -0.2], [-0.2, 5.2]],
+            [[4.2, -0.2], [4.2, 5.2]],
+            [[-0.2, -0.2], [4.2, -0.2]],
+            [[-0.2, 5.2], [4.2, 5.2]],
+            [[0.0, 0.0], [4.0, 0.0]],
+            [[0.0, 5.0], [4.0, 5.0]],
+            // The left wall's inner face, below and above the column.
+            [[0.0, 0.0], [0.0, 3.999]],
+            [[0.0, 4.601], [0.0, 5.0]],
+        ];
+        if out > 0.0 {
+            lines.extend([[[4.0, 0.0], [4.0, 4.0]], [[4.0, 4.6], [4.0, 5.0]]]);
+        } else {
+            lines.push([[4.0, 0.0], [4.0, 5.0]]);
+        }
+        // The columns: two edges across the wall and the one facing the room.
+        for y in [4.0, 4.6] {
+            lines.extend([[[-0.2, y], [out, y]], [[4.0 - out, y], [4.2, y]]]);
+        }
+        lines.extend([[[out, 4.0], [out, 4.6]], [[4.0 - out, 4.0], [4.0 - out, 4.6]]]);
+        lines
+    }
+
+    #[test]
+    fn columns_flush_in_opposite_walls_do_not_cut_the_room() {
+        let across =
+            |out: &[[[f64; 2]; 2]]| out.iter().any(|&[p, q]| (p[1] - q[1]).abs() < 1e-9 && (p[0] - q[0]).abs() > 3.0);
+        let flush = close(&columns_in_opposite_walls(0.0), 0.002, 0.1, 6.0, 1.0);
+        assert!(!across(&flush), "{flush:?}");
+        // Standing out of the walls, they are an opening's two sides.
+        let nibs = close(&columns_in_opposite_walls(0.15), 0.002, 0.1, 6.0, 1.0);
+        assert!(nibs.iter().any(|&l| near(l, [[0.15, 4.0], [3.85, 4.0]])), "{nibs:?}");
+        assert!(nibs.iter().any(|&l| near(l, [[0.15, 4.6], [3.85, 4.6]])), "{nibs:?}");
+    }
+
+    #[test]
+    fn a_gap_facing_a_wall_drawn_solid_is_not_an_opening() {
+        // A room 4 m wide whose top wall, 0.2 thick, has a door 1 m wide. A
+        // column stands in each top corner, flush with the side walls, and
+        // its lower edge is drawn 0.3 below the top wall's face.
+        let mut lines = vec![
+            [[0.0, 0.0], [0.0, 5.0]],
+            [[4.0, 0.0], [4.0, 5.0]],
+            [[0.0, 0.0], [4.0, 0.0]],
+            // The top wall's two faces, left and right of the door.
+            [[0.0, 5.0], [2.5, 5.0]],
+            [[3.5, 5.0], [4.0, 5.0]],
+            [[-0.2, 5.2], [2.5, 5.2]],
+            [[3.5, 5.2], [4.2, 5.2]],
+            // The columns' lower edges, inside the side walls.
+            [[-0.2, 4.7], [0.0, 4.7]],
+            [[4.0, 4.7], [4.2, 4.7]],
+        ];
+        for x in [2.5, 3.5] {
+            lines.push([[x, 5.0], [x, 5.2]]);
+        }
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert!(!out.iter().any(|&[p, q]| (p[1] - 4.7).abs() < 1e-9 && (q[1] - 4.7).abs() < 1e-9), "{out:?}");
+        for y in [5.0, 5.2] {
+            assert!(out.iter().any(|&l| near(l, [[2.5, y], [3.5, y]])), "{out:?}");
+        }
     }
 
     #[test]
@@ -1111,8 +1207,10 @@ mod tests {
             lines.push([[0.0, y], [0.15, y]]);
             lines.push([[2.15, y], [2.3, y]]);
         }
+        // The fronts' faces run on through the jambs' ends: the aisle's two
+        // sides, so the gaps between the jambs are not closed across it.
         let bare = close(&lines, 0.005, 0.1, 6.0, 1.0);
-        assert!(has(&bare, [[0.15, 1.0], [2.15, 1.0]]) && has(&bare, [[0.15, 1.8], [2.15, 1.8]]), "{bare:?}");
+        assert_eq!(bare, Vec::<[[f64; 2]; 2]>::new());
         let doors = [swing([0.0, 1.0], [0.0, 1.8], [-0.8, 1.0]), swing([2.3, 1.0], [2.3, 1.8], [3.1, 1.0])];
         assert_eq!(closed(&lines, &doors), Vec::<[[f64; 2]; 2]>::new());
     }

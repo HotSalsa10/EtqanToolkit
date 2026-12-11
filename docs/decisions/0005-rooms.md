@@ -244,3 +244,21 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - A space that holds several room numbers is not in the list: its name says so already ("G-32 + G-4").
   - D09's four doors are listed, not closed.
   - A closing line that is wrong and has a door drawn in it is not listed.
+
+## Update, 11 Dec 2026 (late night): columns in opposite walls are not an opening
+
+- **Why.** A look at D01's other sheets by picture found a bedroom of 16.1 m² whose mirror twin measured 19.5. A column 0.2 by 0.6 m stands flush in each side wall, their edges end level across the room, and the gap rule closed between them as it does between an opening's two faces. Three more bedrooms on that sheet were cut the same way, to 6.5 m² of 16.3. All four were in the list of spots to look at, but a false wall is still a false wall.
+- **Decision.** Two changes in `openings::close_parallel`.
+  - **Lines running through both ends** (`across_a_room`). Beside short pieces, a gap also lies across a room where at each end a line runs through: back from the gap and on past the face it pairs with, both by more than lines are joined across, and one way by more than the thickest wall. A jamb stops at its wall's faces; a line running through is the room's side, and nothing stands out of it. Columns that stand out of the walls are still closed between.
+  - `Grid::reach` follows a line drawn in pieces. The bedroom's wall face is three lines, on two layers, that meet at the column.
+  - **The other face must be open too** (`OPEN`). A gap pairs with a gap in the wall's other face only where that one covers two thirds of it. Before, half of the narrower of the two was enough, so a column's edge 0.36 m before a room's end wall paired with the window in that wall, 1.7 m of the 3.7 m. A gap that faces a face drawn solid leads into that face, not through a wall.
+- **Evidence.**
+  - D01's other sheets: the four bedrooms are whole, 16.2 to 16.3 and 19.6 m², beside twins of 16.3 and 19.5.
+  - D01's ground floor, which had been checked by picture: G-19 was 5.39 m² and is 6.26, G-21 was 5.39 and is 5.88. A strip 0.1 to 0.3 m deep was cut off in front of the door in each, between two columns' edges. The picture pass at the scale of a floor did not show it; mirrored rooms that differ did.
+  - D29 to D35, another issue of the same floor: its two mirrored rooms 20 and 21 were 4.95 and are 5.88, as G-21.
+  - All 33 drawings: no room appears or goes, and no room gets smaller. D01's spots to look at fall from 98 to 86. D09 grows by 0.9 m² in spaces its tags do not name.
+  - A cubicle aisle whose fronts' faces are drawn on across the doors is no longer cut by the gap rule alone: the door rule had to take those lines away before.
+  - 190 unit tests in `etk-rooms`, 2 new.
+- **Known gaps.**
+  - A window or door wider than two thirds of the room, with flush columns just before it, still pairs. The spot is listed.
+  - Rooms drawn twice or mirrored are not compared with each other. That comparison found all of this, by hand.
