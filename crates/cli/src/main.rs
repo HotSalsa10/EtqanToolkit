@@ -327,9 +327,15 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
             .iter()
             .map(|&i| serde_json::json!({ "text": plan.labels[i].text, "at": plan.labels[i].at }))
             .collect();
+        // Door swings as read: the hinge, the arc's two ends, and which end the leaf is drawn at.
+        let swings: Vec<_> = plan
+            .swings
+            .iter()
+            .map(|s| serde_json::json!({ "hinge": s.hinge, "ends": s.ends, "leaf": s.leaf }))
+            .collect();
         let all = serde_json::json!({
             "view": [area.min[0], area.min[1], area.max[0], area.max[1]], "unit_m": unit_m, "wall_layers": layers,
-            "rooms": rooms, "untagged": untagged, "open_tags": open, "closures": found.closures,
+            "rooms": rooms, "untagged": untagged, "open_tags": open, "closures": found.closures, "swings": swings,
         });
         std::fs::write(out, serde_json::to_string(&all)?).with_context(|| format!("could not write {out}"))?;
     }
