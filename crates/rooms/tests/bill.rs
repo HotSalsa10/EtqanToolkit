@@ -11,6 +11,7 @@ use std::sync::Arc;
 use etk_rooms::bill::{Cell, Options, Previous, RowKey};
 use etk_rooms::boq::{Finish, Measure, RoomType, Setup};
 use etk_rooms::import::{ImportError, import};
+use etk_rooms::previous::{Kept, OldBill};
 use etk_rooms::xlsx::bill_to_bytes;
 use etk_rooms::xlsx_read::{self, Value};
 use etk_rooms::{Found, Room};
@@ -155,4 +156,29 @@ fn a_priced_bill_adds_up() {
 
     // And it is never taken for the office's list.
     assert_eq!(import(&bytes, "D01 quantities الأرضي.xlsx"), Err(ImportError::OwnBill));
+
+    // Exported again over that file: everything typed reads back, and the
+    // new bill comes to the same figures.
+    let old = OldBill::read(&mut xlsx_read::open(&bytes).unwrap()).unwrap().expect("one of the app's bills");
+    let (typed, kept) = old.kept_for("D01.dwg", None);
+    assert_eq!(kept, Kept::All);
+    assert_eq!(
+        (&typed.prices, &typed.quantities, &typed.general),
+        (&previous.prices, &previous.quantities, &previous.general)
+    );
+    let again = bill_to_bytes(&found, &[], &setup, &typed, &Options { floor: "", ..options }).unwrap();
+    let mut book = xlsx_read::open(&again).unwrap();
+    let second = Sheet(book.cells(0).unwrap().into_iter().map(|c| ((c.row, c.col), c)).collect());
+    for row in [
+        "4-1",
+        "7-1-1",
+        "إجمالي البنود العامة",
+        "إجمالي تكلفة الاعمال المعمارية",
+        "ضريبة القيمة المضافة",
+        "الإجمالي شامل ضريبة القيمة المضافة",
+    ] {
+        assert!(near(second.number(row, 5), bill.number(row, 5)), "{row}");
+    }
+    // The floor's name stays without being typed again.
+    assert_eq!(second.0[&(5, 1)].value.text(), "الأرضي");
 }

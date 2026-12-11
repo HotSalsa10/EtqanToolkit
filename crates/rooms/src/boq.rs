@@ -1437,7 +1437,7 @@ mod tests {
             item("7-2", "فاصل متحرك", "م2"),
         ];
         let list = Arc::new(ItemList { rows, ..ItemList::default() });
-        let mut setup = Setup { item_list: Some(list), ..Setup::default() };
+        let setup = Setup { item_list: Some(list), ..Setup::default() };
         let walls = Some(Measure::Walls { height_m: 3.0 });
         for (row, measure) in [
             (1, walls),
