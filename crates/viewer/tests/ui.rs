@@ -1369,6 +1369,66 @@ fn room_numbers_found_twice_are_flagged_and_asked_about_before_export(cx: &mut T
     cx.simulate_new_path_selection(|_| None);
 }
 
+#[gpui_kit::test]
+fn a_bill_with_room_numbers_found_twice_asks_once(cx: &mut TestAppContext) {
+    use etk_rooms::boq::{Finish, Measure, RoomType, Saved, Setup};
+    let dir = scratch("export-repeats");
+    let path = dir.join("two copies room setup.json");
+    let finishes = vec![Finish { item: "4-1 Tiles".into(), measure: Measure::Floor }];
+    let mut setup = Setup { types: vec![RoomType { name: "Office".into(), finishes }], ..Setup::default() };
+    setup.assign.insert("G-1".into(), "Office".into());
+    Saved { setup, drawing: None }.write(&path).unwrap();
+    let (handle, ws) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(two_copies_plan(), window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        ws.update(cx, |ws, cx| ws.open_room_setup_from(path.clone(), window, cx));
+    })
+    .unwrap();
+    wait_until(cx, handle, "the setup", |_, cx| ws.read(cx).room_setup(cx).is_some_and(|s| s.types.len() == 1));
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-r", cx)).unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+
+    // One dialog: the floor, the repeats first among what to check, and
+    // Cancel as the default.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert_eq!(
+            label_of(window, ("export-check", 0usize)),
+            "G-1 and G-2 appear twice: another copy of this floor was in view. Rooms may be counted twice."
+        );
+        assert!(window.try_find("export-floor").is_some(), "a bill still asks for its floor");
+        assert!(window.try_find("export-anyway").is_some() && window.try_find("export-go").is_none());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert!(!cx.did_prompt_for_new_path(), "Enter on Cancel exports nothing");
+
+    // Export anyway… goes on to the save dialog, with no second question.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click("export-anyway", cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert!(cx.did_prompt_for_new_path(), "Export anyway opens the save dialog");
+    cx.simulate_new_path_selection(|_| None);
+
+    // Without an item list, the dialog leads to importing one.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click("export-import-list", cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert!(cx.did_prompt_for_paths(), "it asks for the office's workbook");
+    cx.simulate_path_prompt_response(|_| None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Click the element labelled `label` (a tab, a menu item) at its centre.
 fn click_label(window: &mut Window, label: &str, cx: &mut App) {
     use gpui_kit::test::TestEventExt as _;
@@ -1573,9 +1633,34 @@ fn rooms_get_types_boundaries_and_tags_and_count_towards_items(cx: &mut TestAppC
 
     // With a room typed, the export is the bill of quantities.
     let out = std::env::temp_dir().join(format!("etk-ui-boq-{}.xlsx", std::process::id()));
+    // It first asks for the floor and lists what to check; nothing there
+    // stops the export.
     cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx), "a bill asks for its floor first");
+        let checks: Vec<String> =
+            (0..8usize).map(|i| label_of(window, ("export-check", i))).filter(|l| !l.is_empty()).collect();
+        assert_eq!(
+            checks,
+            [
+                "2 rooms without a type count towards no item: G-1, G-2a.",
+                "1 room tag wasn't measured.",
+                "No item list: the bill lists only the measured items."
+            ]
+        );
+        assert!(window.try_find("export-import-list").is_some(), "without a list, it offers to import one");
+        assert!(window.try_find("export-anyway").is_none(), "no room number repeats");
+        // The floor's field has the cursor.
+        window.input("Ground", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    assert!(!cx.did_prompt_for_new_path(), "nothing is saved before Export");
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
     cx.run_until_parked();
-    assert!(cx.did_prompt_for_new_path(), "a save dialog opened");
+    cx.update_window(handle, |_, window, cx| assert!(!window.has_active_dialog(cx))).unwrap();
+    assert!(cx.did_prompt_for_new_path(), "Enter in the floor's field goes on to the save dialog");
     cx.simulate_new_path_selection(|_| Some(out.clone()));
     let start = Instant::now();
     while !out.exists() {
@@ -1594,6 +1679,7 @@ fn rooms_get_types_boundaries_and_tags_and_count_towards_items(cx: &mut TestAppC
     assert_eq!(names, ["جدول الكميات", "حصر الكميات", "الغرف"]);
     let cells = book.cells(0).unwrap();
     let at = |row: u32, col: u16| cells.iter().find(|c| (c.row, c.col) == (row, col));
+    assert!(cells.iter().any(|c| c.value.text().contains("Ground")), "the bill names its floor");
     for (item, quantity) in quantities {
         let (number, words) = item.split_once(' ').unwrap();
         let row = cells.iter().find(|c| c.col == 1 && c.value.text() == words).map(|c| c.row);

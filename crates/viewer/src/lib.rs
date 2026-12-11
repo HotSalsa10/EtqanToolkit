@@ -8,6 +8,7 @@ mod actions;
 mod boundary;
 mod canvas;
 mod document;
+mod export;
 mod format;
 mod help;
 mod issues;

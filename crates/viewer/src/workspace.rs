@@ -34,6 +34,7 @@ use gpui_kit::{
 use crate::actions::*;
 use crate::canvas::{DrawingCanvas, focus_ring};
 use crate::document::{DrawingDoc, LoadEvent, STAGES, file_name, font_dirs, overall_progress, start_load};
+use crate::export::{Ask, checklist, open_export_dialog, repeats_line};
 use crate::format::{count, number, plural, units};
 use crate::issues::{Effect, Issue, fonts_missing, issues, summary};
 use crate::layers::LayerList;
@@ -42,8 +43,8 @@ use crate::quantities::{ItemList, QUANTITY_W, UNIT_W};
 use crate::recent::{RecentList, check_exist};
 use crate::rooms::{
     AREA_W, ICON_W, NUMBER_W, NamesFrom, NamesItem, Outcome, PERIMETER_W, Painted, Picked, RoomList, RoomNamesMenu,
-    Rooms, Row, SetupChanged, TYPE_W, TagAt, Tool, Typed, WALLS_W, ask_to_export_repeats, export_name, names_items,
-    short_layer, tnum, unit_label,
+    Rooms, Row, SetupChanged, TYPE_W, TagAt, Tool, Typed, WALLS_W, export_name, names_items, short_layer, tnum,
+    unit_label,
 };
 use crate::setup_file::{Take, ask_what_to_take, made_here, setup_name};
 use crate::sheets::SheetList;
@@ -906,39 +907,61 @@ impl Workspace {
         }
     }
 
-    /// Rooms > Export rooms to Excel… (Ctrl+Shift+E): choose where, beside
-    /// the drawing by default.
+    /// Rooms > Export rooms to Excel… (Ctrl+Shift+E). A bill first asks for
+    /// its floor and lists what to check (DESIGN §5.2f, §8). Rooms alone go
+    /// straight to the save dialog, unless room numbers repeat (§5.2a).
     fn export_rooms(&mut self, _: &ExportRooms, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        // A room number found twice asks first (DESIGN §5.2a).
-        let repeated = open.rooms.read(cx).measured().map(|m| m.repeated.clone()).unwrap_or_default();
-        if !repeated.is_empty() {
-            let ws = cx.weak_entity();
-            let export = move |window: &mut Window, cx: &mut App| {
-                let _ = ws.update(cx, |ws, cx| ws.choose_export_file(window, cx));
-            };
-            ask_to_export_repeats(&repeated, export, window, cx);
+        let rooms = open.rooms.read(cx);
+        let ask = match rooms.measured() {
+            Some(m) if rooms.has_types_in_use() => Some(Ask {
+                lines: checklist(&m.found, &m.repeated, rooms.setup(), rooms.takeoff()),
+                floor: true,
+                repeats: !m.repeated.is_empty(),
+                import: rooms.setup().item_list.is_none(),
+            }),
+            Some(m) if !m.repeated.is_empty() => Some(Ask {
+                lines: repeats_line(&m.repeated).into_iter().collect(),
+                floor: false,
+                repeats: true,
+                import: false,
+            }),
+            _ => None,
+        };
+        let Some(ask) = ask else {
+            self.choose_export_file(String::new(), window, cx);
             return;
-        }
-        self.choose_export_file(window, cx);
+        };
+        let ws = cx.weak_entity();
+        let export = move |floor: String, window: &mut Window, cx: &mut App| {
+            let _ = ws.update(cx, |ws, cx| ws.choose_export_file(floor, window, cx));
+        };
+        open_export_dialog(ask, export, window, cx);
     }
 
-    /// The save dialog for the export, beside the drawing.
-    fn choose_export_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The save dialog for the export, beside the drawing: a bill's file is
+    /// named after its floor.
+    fn choose_export_file(&mut self, floor: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let (dir, name) = export_name(&open.path, open.rooms.read(cx).has_types_in_use());
+        let (dir, name) = export_name(&open.path, open.rooms.read(cx).has_types_in_use(), &floor);
         let chosen = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = chosen.await {
-                let _ = this.update_in(cx, |ws, window, cx| ws.export_rooms_to(path, window, cx));
+                let _ = this.update_in(cx, |ws, window, cx| ws.export_to(path, floor, window, cx));
             }
         })
         .detach();
     }
 
-    /// Write the measured rooms to `path` off the UI thread, then say where
-    /// they went (or why they didn't).
+    /// Write the measured rooms to `path`, a bill for no floor in
+    /// particular.
     pub fn export_rooms_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.export_to(path, String::new(), window, cx);
+    }
+
+    /// Write the measured rooms to `path` off the UI thread, then say where
+    /// they went (or why they didn't). `floor` is the bill's, or empty.
+    fn export_to(&mut self, path: PathBuf, floor: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let rooms = open.rooms.read(cx);
         let Some(outcome) = rooms.outcome().cloned() else { return };
@@ -959,6 +982,7 @@ impl Workspace {
                     (Outcome::Measured(m), Some(setup)) => {
                         let options = etk_rooms::bill::Options {
                             source: &source,
+                            floor: &floor,
                             date: Some(&date),
                             repeats: &m.repeated,
                             area: Some([m.area.min[0], m.area.min[1], m.area.max[0], m.area.max[1]]),
@@ -981,15 +1005,32 @@ impl Workspace {
                 struct ExportNote;
                 let name = file_name(&path);
                 let note = match result {
-                    Ok(()) => Notification::success(format!("Exported to {name}")).id::<ExportNote>().action(
-                        move |_, _, _| {
-                            let path = path.clone();
-                            Button::new("show-in-folder")
-                                .small()
-                                .label("Show in folder")
-                                .on_click(move |_, _, cx| cx.reveal_path(&path))
-                        },
-                    ),
+                    Ok(()) => {
+                        // The workbook opens in Excel from here; its folder
+                        // is one more click away.
+                        let folder = path.clone();
+                        Notification::success(format!("Exported to {name}"))
+                            .id::<ExportNote>()
+                            .action(move |_, _, _| {
+                                let path = path.clone();
+                                Button::new("open-export")
+                                    .small()
+                                    .label("Open")
+                                    .on_click(move |_, _, cx| cx.open_with_system(&path))
+                            })
+                            .content(move |_, _, _| {
+                                let path = folder.clone();
+                                h_flex()
+                                    .child(
+                                        Button::new("show-in-folder")
+                                            .small()
+                                            .link()
+                                            .label("Show in folder")
+                                            .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                                    )
+                                    .into_any_element()
+                            })
+                    }
                     // A file someone marked read-only is never replaced.
                     Err(e) if e.downcast_ref::<etk_rooms::xlsx::ReadOnly>().is_some() => Notification::error(format!(
                         "Couldn't save {name}: the file is marked read-only. Export under another name, or clear Read-only in the file's properties."

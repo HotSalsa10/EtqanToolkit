@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use etk_drawing::{Drawing, Rect};
 use etk_rooms::boq::{Finish, Measure, RoomKey, RoomType, Setup, TakeOff, default_height, measure_for, take_off};
 use etk_rooms::items::{BillRow, UnitKind, item_key, pick_text};
-use etk_rooms::repeats::{Repeat, repeated_numbers, repeats_text};
+use etk_rooms::repeats::{Repeat, repeated_numbers};
 use etk_rooms::{Found, Label, Settings};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -361,9 +361,18 @@ pub(crate) fn unit_label(unit_m: f64) -> &'static str {
 }
 
 /// Where an export goes by default, beside the drawing: "<drawing>
-/// quantities.xlsx" for a bill of quantities, else "<drawing> rooms.xlsx".
-pub(crate) fn export_name(drawing: &Path, quantities: bool) -> (PathBuf, String) {
-    beside(drawing, if quantities { "quantities.xlsx" } else { "rooms.xlsx" })
+/// quantities <floor>.xlsx" for a bill of quantities ("<drawing>
+/// quantities.xlsx" without a floor), so each floor's bill has a file of its
+/// own; else "<drawing> rooms.xlsx". The floor's name loses what Windows
+/// forbids in a file name.
+pub(crate) fn export_name(drawing: &Path, quantities: bool, floor: &str) -> (PathBuf, String) {
+    let floor: String = floor.chars().filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c)).collect();
+    let floor = floor.split_whitespace().collect::<Vec<_>>().join(" ");
+    match (quantities, floor.is_empty()) {
+        (false, _) => beside(drawing, "rooms.xlsx"),
+        (true, true) => beside(drawing, "quantities.xlsx"),
+        (true, false) => beside(drawing, &format!("quantities {floor}.xlsx")),
+    }
 }
 
 /// A file about the drawing, by default in its folder as "<drawing>
@@ -1467,69 +1476,6 @@ pub(crate) fn open_tag_dialog(rooms: Entity<Rooms>, at: [f64; 2], window: &mut W
     });
 }
 
-/// Before exporting rooms whose numbers repeat (DESIGN §5.2a): Cancel, the
-/// default (Enter, Esc), or Export anyway, which runs `export`.
-pub(crate) fn ask_to_export_repeats(
-    repeated: &[Repeat],
-    export: impl Fn(&mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    use gpui_kit::component::{
-        WindowExt as _,
-        button::{Button, ButtonVariants as _},
-    };
-    let text = format!(
-        "{}, so some rooms may be counted twice. To measure one copy of the floor, cancel, zoom to it and press Ctrl+R.",
-        repeats_text(repeated)
-    );
-    let export = std::rc::Rc::new(export);
-    let [cancel, anyway] = [cx.focus_handle(), cx.focus_handle()];
-    let first_frame = std::cell::Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
-        // On the first frame, as for the About dialog (help.rs).
-        if first_frame.replace(false) {
-            cancel.focus(window, cx);
-        }
-        // Enter runs the dialog's OK before the focused button sees it, so
-        // OK does what the focused button does.
-        let ok = {
-            let (export, anyway) = (export.clone(), anyway.clone());
-            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                if anyway.is_focused(window) {
-                    export(window, cx);
-                }
-                true
-            }
-        };
-        let export = export.clone();
-        dialog
-            .w(gpui_kit::px(440.))
-            .title("Export with repeated room numbers?")
-            .on_ok(ok)
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(text.clone()))
-            .footer(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("export-cancel")
-                            .primary()
-                            .label("Cancel")
-                            .track_focus(&cancel)
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(Button::new("export-anyway").label("Export anyway").track_focus(&anyway).on_click(
-                        move |_, window, cx| {
-                            window.close_dialog(cx);
-                            export(window, cx);
-                        },
-                    )),
-            )
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1732,10 +1678,15 @@ mod tests {
         assert_eq!(unit_label(1.0), "1 unit = 1 m");
         assert_eq!(unit_label(0.01), "1 unit = 1 cm");
         assert_eq!(unit_label(0.001), "1 unit = 1 mm");
-        let (_, name) = export_name(Path::new("/nowhere/A102 plan.dwg"), false);
-        assert_eq!(name, "A102 plan rooms.xlsx");
-        let (_, name) = export_name(Path::new("/nowhere/A102 plan.dwg"), true);
-        assert_eq!(name, "A102 plan quantities.xlsx");
+        let name = |quantities, floor| export_name(Path::new("/nowhere/A102 plan.dwg"), quantities, floor).1;
+        assert_eq!(name(false, ""), "A102 plan rooms.xlsx");
+        assert_eq!(name(false, "Ground"), "A102 plan rooms.xlsx", "rooms alone are of no floor");
+        assert_eq!(name(true, ""), "A102 plan quantities.xlsx");
+        // Each floor's bill gets a file of its own, named as typed without
+        // what Windows forbids in a file name.
+        assert_eq!(name(true, "الأرضي"), "A102 plan quantities الأرضي.xlsx");
+        assert_eq!(name(true, " Floor 1/2: \"east\"\t? "), "A102 plan quantities Floor 12 east.xlsx");
+        assert_eq!(name(true, "<|>*"), "A102 plan quantities.xlsx");
         assert_eq!(parse_height(" 3,2 "), Some(3.2));
         assert_eq!(parse_height("4"), Some(4.0));
         assert_eq!(parse_height("0"), None);

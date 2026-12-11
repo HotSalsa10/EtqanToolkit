@@ -73,6 +73,9 @@ jobs:
             $shell.SendKeys('{TAB}{TAB}{TAB}^a4')  # the first finish's item: the list's items are offered
             Start-Sleep -Seconds 2
             Shot "$tab-4-picking"
+            $shell.SendKeys('{ESC}^+e')    # Export to Excel…: the floor, and what to check
+            Start-Sleep -Seconds 2
+            Shot "$tab-5-export"
             Stop-Process -Id $app.Id
             Start-Sleep -Seconds 1
           }
