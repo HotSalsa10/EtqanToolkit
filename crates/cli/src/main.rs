@@ -304,6 +304,21 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
         let list: Vec<&str> = found.open_tags.iter().map(|&i| plan.labels[i].text.as_str()).collect();
         println!("tags not in an enclosed space: {}", list.join(" | "));
     }
+    // The spots where the rooms rest on a guess, each by the middle of its line.
+    for (kind, what) in [
+        (etk_rooms::DoubtKind::NoDoor, "closed with no door drawn, a space on each side"),
+        (etk_rooms::DoubtKind::DoorOpen, "a door at a wall, not closed"),
+    ] {
+        let at: Vec<String> = found
+            .doubts
+            .iter()
+            .filter(|d| d.kind == kind)
+            .map(|d| format!("{:.2},{:.2}", (d.at[0][0] + d.at[1][0]) / 2.0, (d.at[0][1] + d.at[1][1]) / 2.0))
+            .collect();
+        if !at.is_empty() {
+            println!("to look at, {what} ({}): {}", at.len(), at.join(" | "));
+        }
+    }
     // The rooms as data, for checking them against another measure: where
     // each tag is written, each outline, and the layers the walls came from.
     if let Some(out) = &json {
@@ -333,9 +348,21 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
             .iter()
             .map(|s| serde_json::json!({ "hinge": s.hinge, "ends": s.ends, "leaf": s.leaf }))
             .collect();
+        let doubts: Vec<_> = found
+            .doubts
+            .iter()
+            .map(|d| {
+                let kind = match d.kind {
+                    etk_rooms::DoubtKind::NoDoor => "no_door",
+                    etk_rooms::DoubtKind::DoorOpen => "door_open",
+                };
+                serde_json::json!({ "kind": kind, "at": d.at })
+            })
+            .collect();
         let all = serde_json::json!({
             "view": [area.min[0], area.min[1], area.max[0], area.max[1]], "unit_m": unit_m, "wall_layers": layers,
             "rooms": rooms, "untagged": untagged, "open_tags": open, "closures": found.closures, "swings": swings,
+            "doubts": doubts,
         });
         std::fs::write(out, serde_json::to_string(&all)?).with_context(|| format!("could not write {out}"))?;
     }

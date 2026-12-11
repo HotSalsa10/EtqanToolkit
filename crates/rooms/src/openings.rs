@@ -77,8 +77,8 @@ const FRAME_M: f64 = 0.15;
 ///
 /// A swing whose hinge and whose shutting end both stand at the walls hangs
 /// in an opening. Only swings with their leaf drawn are read: the leaf says
-/// which end of the arc the door shuts at. Two leaves that shut on each
-/// other are one door, from hinge to hinge.
+/// which end of the arc the door shuts at ([`shuts_at`]). Two leaves that
+/// shut on each other are one door, from hinge to hinge.
 ///
 /// Where no closing line runs along the door yet, its opening is closed.
 /// Where a wall ends at the door (a line no longer than the thickest wall,
@@ -98,16 +98,21 @@ pub(crate) fn at_doors(
     mut gaps: Vec<[[f64; 2]; 2]>,
     [tol, join, max, wall, metre]: [f64; 5],
 ) -> Vec<[[f64; 2]; 2]> {
+    if lines.is_empty() {
+        return gaps;
+    }
+    let frame = FRAME_M * metre;
+    let grid = Grid::new(lines, max.max(tol * 10.0));
     // Each leaf: its hinge, where it shuts, and how wide it is.
     let leaves: Vec<([f64; 2], [f64; 2], f64)> = swings
         .iter()
         .filter_map(|s| {
-            let shut = s.ends[1 - s.leaf?];
-            let r = super::dist(s.hinge, shut);
+            let r = super::dist(s.hinge, s.ends[0]);
+            let shut = shuts_at(lines, &grid, s, s.leaf?, frame);
             (LEAF_M[0] * metre..=LEAF_M[1] * metre).contains(&r).then_some((s.hinge, shut, r))
         })
         .collect();
-    if leaves.is_empty() || lines.is_empty() {
+    if leaves.is_empty() {
         return gaps;
     }
     let mut paired = vec![false; leaves.len()];
@@ -127,8 +132,6 @@ pub(crate) fn at_doors(
     }
     doors.extend(leaves.iter().zip(&paired).filter(|(_, p)| !**p).map(|(l, _)| [l.0, l.1]));
 
-    let grid = Grid::new(lines, max.max(tol * 10.0));
-    let frame = FRAME_M * metre;
     // The lines closing each door, with the way the door runs; and the ones to add.
     let mut closing: Vec<([[f64; 2]; 2], [f64; 2])> = Vec::new();
     let mut new: Vec<[[f64; 2]; 2]> = Vec::new();
@@ -174,6 +177,142 @@ pub(crate) fn at_doors(
         }
     }
     gaps
+}
+
+/// The spots where the closing lines rest on a guess, to show the user: the
+/// lines closed with no door drawn, then the doors nothing closes.
+///
+/// A closing line is listed when a space lies on either side of it and no
+/// door is drawn in it: it may be an archway, or it may be two walls' ends
+/// that only happen to be in line, and then it cuts a room. A line on one
+/// face of a wall looks through the opening for the space behind it. An
+/// opening closed at both faces is listed once, small joins never.
+///
+/// A door is listed when it hangs at the walls and one space lies on both
+/// sides of where it shuts, with no line drawn there: its opening was not
+/// closed, and two rooms may be measured as one. Where the leaf is not drawn
+/// either end of the swing may be where it shuts, and both must be so.
+///
+/// `space_at` names the space that holds a point, the first `rooms` of them
+/// being the rooms. A spot with no room at it changes no room's measure and
+/// is not listed.
+pub(crate) fn doubts(
+    lines: &[[[f64; 2]; 2]],
+    swings: &[Swing],
+    closures: &[[[f64; 2]; 2]],
+    (space_at, rooms): (impl Fn([f64; 2]) -> Option<usize>, usize),
+    [tol, join, max, wall, metre]: [f64; 5],
+) -> [Vec<[[f64; 2]; 2]>; 2] {
+    let grid = Grid::new(lines, max.max(tol * 10.0));
+    let frame = FRAME_M * metre;
+    let doors: Vec<&Swing> = swings
+        .iter()
+        .filter(|s| (LEAF_M[0] * metre..=LEAF_M[1] * metre).contains(&super::dist(s.hinge, s.ends[0])))
+        .collect();
+    // The spaces met going from `m` along `n`: as far as the thickest wall,
+    // and no further than the first line drawn.
+    let walk = |m: [f64; 2], n: [f64; 2]| -> Vec<Option<usize>> {
+        let reach = grid.ray(lines, m, n, wall, tol).unwrap_or(wall);
+        let at = |k: usize| (k as f64 + 0.5) * 0.1 * metre;
+        (0..).map(at).take_while(|t| *t < reach).map(|t| space_at([m[0] + n[0] * t, m[1] + n[1] * t])).collect()
+    };
+    let across = |[a, b]: [[f64; 2]; 2]| {
+        let len = super::dist(a, b);
+        let (m, n) = ([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], [-(b[1] - a[1]) / len, (b[0] - a[0]) / len]);
+        [walk(m, n), walk(m, [-n[0], -n[1]])]
+    };
+
+    let mut no_door: Vec<[[f64; 2]; 2]> = Vec::new();
+    for &c in closures {
+        let len = super::dist(c[0], c[1]);
+        // Too narrow to walk through: a gap in the drawing, rightly closed.
+        if len <= join || len < LEAF_M[0] * metre {
+            continue;
+        }
+        let [Some(a), Some(b)] = across(c).map(|side| side.into_iter().flatten().next()) else { continue };
+        if a == b || a.min(b) >= rooms {
+            continue;
+        }
+        // A door is drawn in it: it shuts along the closing line.
+        let d = [(c[1][0] - c[0][0]) / len, (c[1][1] - c[0][1]) / len];
+        let within = |p: [f64; 2]| {
+            let v = [p[0] - c[0][0], p[1] - c[0][1]];
+            let (t, off) = (v[0] * d[0] + v[1] * d[1], (v[0] * d[1] - v[1] * d[0]).abs());
+            t >= -frame && t <= len + frame && off <= wall
+        };
+        let along = |h: [f64; 2], e: [f64; 2]| {
+            within(e) && ((e[0] - h[0]) * d[0] + (e[1] - h[1]) * d[1]).abs() >= 0.95 * super::dist(h, e)
+        };
+        let shuts_along = |s: &Swing| match s.leaf {
+            Some(leaf) => along(s.hinge, shuts_at(lines, &grid, s, leaf, frame)),
+            None => s.ends.iter().any(|e| along(s.hinge, *e)),
+        };
+        // Listed already at the wall's other face: a line beside this one.
+        let beside = |o: &[[f64; 2]; 2]| {
+            let m = [(o[0][0] + o[1][0]) / 2.0, (o[0][1] + o[1][1]) / 2.0];
+            within(m)
+                && ((o[1][0] - o[0][0]) * d[0] + (o[1][1] - o[0][1]) * d[1]).abs() >= 0.95 * super::dist(o[0], o[1])
+        };
+        if !no_door.iter().any(beside) && !doors.iter().any(|s| within(s.hinge) && shuts_along(s)) {
+            no_door.push(c);
+        }
+    }
+
+    // What lies either side of a line a door may shut on: one room and no
+    // line drawn (open), a line drawn right along it, or a way out of the room.
+    #[derive(PartialEq)]
+    enum Side {
+        Open,
+        Drawn,
+        Closed,
+    }
+    let state = |line: [[f64; 2]; 2]| {
+        let sides = across(line);
+        let first = sides[0].first().copied().flatten();
+        if sides.iter().flatten().any(|s| *s != first || s.is_none_or(|s| s >= rooms)) {
+            Side::Closed
+        } else if sides.iter().any(|s| s.is_empty()) {
+            Side::Drawn
+        } else {
+            Side::Open
+        }
+    };
+    let at_a_line = |p: [f64; 2]| grid.around(p, frame).any(|i| seg_dist(p, lines[i][0], lines[i][1]) <= frame);
+    let mut door_open: Vec<[[f64; 2]; 2]> = Vec::new();
+    for s in doors {
+        if !at_a_line(s.hinge) {
+            continue;
+        }
+        let open = match s.leaf {
+            Some(leaf) => {
+                let shut = shuts_at(lines, &grid, s, leaf, frame);
+                at_a_line(shut)
+                    && state([s.hinge, shut]) == Side::Open
+                    && state([s.hinge, s.ends[leaf]]) != Side::Closed
+            }
+            None => s.ends.iter().any(|e| at_a_line(*e)) && s.ends.iter().all(|e| state([s.hinge, *e]) == Side::Open),
+        };
+        let at = [s.hinge, s.leaf.map_or(s.ends[0], |leaf| shuts_at(lines, &grid, s, leaf, frame))];
+        // The two leaves of one door are one spot.
+        let r = super::dist(at[0], at[1]);
+        if open && !door_open.iter().any(|o| super::dist(o[0], at[0]) <= 2.5 * r) {
+            door_open.push(at);
+        }
+    }
+    [no_door, door_open]
+}
+
+/// Where a door shuts whose leaf is drawn at end `leaf` of its swing: at the
+/// other end of the arc. Some draw the leaf wide open and only a part of its
+/// swing, so where that end stands clear of every line, and a quarter turn
+/// from the leaf does not, the door shuts there.
+fn shuts_at(lines: &[[[f64; 2]; 2]], grid: &Grid, s: &Swing, leaf: usize, frame: f64) -> [f64; 2] {
+    let (h, open, end) = (s.hinge, s.ends[leaf], s.ends[1 - leaf]);
+    let at_a_line = |p: [f64; 2]| grid.around(p, frame).any(|i| seg_dist(p, lines[i][0], lines[i][1]) <= frame);
+    let v = [open[0] - h[0], open[1] - h[1]];
+    let side = (v[0] * (end[1] - h[1]) - v[1] * (end[0] - h[0])).signum();
+    let turned = [h[0] - v[1] * side, h[1] + v[0] * side];
+    if !at_a_line(end) && at_a_line(turned) { turned } else { end }
 }
 
 /// The same line, either way round.
@@ -828,6 +967,101 @@ mod tests {
         let found = closed(&lines, &[swing([5.0, 1.0], [5.0, 2.0], [4.0, 1.0])]);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(has(&found, [[5.0, 1.0], [5.0, 2.0]]) && has(&found, [[5.2, 1.0], [5.2, 2.0]]), "{found:?}");
+    }
+
+    #[test]
+    fn a_leaf_drawn_wide_open_with_part_of_its_swing_shuts_a_quarter_turn_on() {
+        // The door of the test above, its leaf along the north wall and its
+        // arc drawn for 60 degrees only: the arc ends in the corridor.
+        let lines = vec![
+            [[0.0, 2.0], [10.0, 2.0]],
+            [[0.0, 0.0], [10.0, 0.0]],
+            [[5.0, 0.0], [5.0, 1.0]],
+            [[5.2, 0.0], [5.2, 1.0]],
+            [[5.0, 1.0], [5.2, 1.0]],
+        ];
+        let part = Swing { hinge: [5.2, 2.0], ends: [[5.7, 2.0 - 0.75_f64.sqrt()], [6.2, 2.0]], leaf: Some(1) };
+        let found = closed(&lines, &[part]);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(has(&found, [[5.0, 1.0], [5.0, 2.0]]) && has(&found, [[5.2, 1.0], [5.2, 2.0]]), "{found:?}");
+    }
+
+    /// Two rooms 3 m deep either side of a wall 0.2 m thick, an opening 1 m
+    /// wide in it.
+    fn two_rooms_and_an_opening() -> Vec<[[f64; 2]; 2]> {
+        let mut lines = vec![
+            [[0.0, 0.0], [10.0, 0.0]],
+            [[0.0, 3.0], [10.0, 3.0]],
+            [[0.0, 0.0], [0.0, 3.0]],
+            [[10.0, 0.0], [10.0, 3.0]],
+        ];
+        for x in [5.0, 5.2] {
+            lines.push([[x, 0.0], [x, 1.0]]);
+            lines.push([[x, 2.0], [x, 3.0]]);
+        }
+        lines.push([[5.0, 1.0], [5.2, 1.0]]);
+        lines.push([[5.0, 2.0], [5.2, 2.0]]);
+        lines
+    }
+
+    /// The room either side of that wall, none within it.
+    fn side(p: [f64; 2]) -> Option<usize> {
+        if p[0] < 5.0 {
+            Some(0)
+        } else if p[0] > 5.2 {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    const LIMITS: [f64; 5] = [0.005, 0.1, 6.0, 1.0, 1.0];
+    const NOTHING: [Vec<[[f64; 2]; 2]>; 2] = [Vec::new(), Vec::new()];
+
+    #[test]
+    fn an_opening_closed_with_no_door_in_it_is_a_spot_to_look_at() {
+        let lines = two_rooms_and_an_opening();
+        let closures = close(&lines, 0.005, 0.1, 6.0, 1.0);
+        assert_eq!(closures.len(), 2, "{closures:?}");
+        // Closed at both faces of the wall, listed once.
+        let [no_door, door_open] = doubts(&lines, &[], &closures, (side, 2), LIMITS);
+        assert_eq!(no_door.len(), 1, "{no_door:?}");
+        assert!(door_open.is_empty(), "{door_open:?}");
+        // A door drawn in it, with its leaf or without: nothing to look at.
+        let door = swing([5.0, 1.0], [5.0, 2.0], [4.0, 1.0]);
+        for door in [door.clone(), Swing { leaf: None, ..door }] {
+            assert_eq!(doubts(&lines, &[door], &closures, (side, 2), LIMITS), NOTHING);
+        }
+        // Not the open leaf of some other door lying along it.
+        let other = swing([4.8, 1.0], [3.8, 1.0], [4.8, 2.0]);
+        assert_eq!(doubts(&lines, &[other], &closures, (side, 2), LIMITS)[0].len(), 1);
+        // The outside behind it, as at a window, or no room either side:
+        // no room's measure hangs on it.
+        let inside_only = |p: [f64; 2]| side(p).filter(|s| *s == 0);
+        assert_eq!(doubts(&lines, &[], &closures, (inside_only, 2), LIMITS), NOTHING);
+        assert_eq!(doubts(&lines, &[], &closures, (side, 0), LIMITS), NOTHING);
+    }
+
+    #[test]
+    fn a_door_with_one_room_on_both_sides_is_a_spot_to_look_at() {
+        // The opening was not closed: one room runs through it.
+        let lines = two_rooms_and_an_opening();
+        let one = |_: [f64; 2]| Some(0);
+        let door = [swing([5.0, 1.0], [5.0, 2.0], [4.0, 1.0])];
+        let [no_door, door_open] = doubts(&lines, &door, &[], (one, 1), LIMITS);
+        assert!(no_door.is_empty(), "{no_door:?}");
+        assert_eq!(door_open, [[[5.0, 1.0], [5.0, 2.0]]]);
+        // Without its leaf it may shut at either end: one room both ways.
+        let bare = [Swing { leaf: None, ..door[0].clone() }];
+        assert_eq!(doubts(&lines, &bare, &[], (one, 1), LIMITS)[1].len(), 1);
+        // Closed, with a room on each side: nothing to look at.
+        let closures = close(&lines, 0.005, 0.1, 6.0, 1.0);
+        assert_eq!(doubts(&lines, &door, &closures, (side, 2), LIMITS), NOTHING);
+        // A space with no tag is no room: nothing is measured there.
+        assert_eq!(doubts(&lines, &door, &[], (one, 0), LIMITS), NOTHING);
+        // A swing drawn away from the walls is no door.
+        let loose = swing([2.0, 1.0], [2.0, 2.0], [1.0, 1.0]);
+        assert_eq!(doubts(&lines, &[loose], &[], (one, 1), LIMITS), NOTHING);
     }
 
     /// A corridor 2 m wide between two walls 0.2 m thick, a door 1 m wide in

@@ -103,6 +103,25 @@ pub struct Space {
     pub area_m2: f64,
 }
 
+/// A spot where the result rests on a guess.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Doubt {
+    pub kind: DoubtKind,
+    /// A line at the spot, in drawing units: the closing line, or the door.
+    pub at: [[f64; 2]; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoubtKind {
+    /// A line was added across an opening between two measured spaces, and
+    /// no door is drawn in it: an archway, or two walls' ends that only
+    /// happen to be in line, and then a room is cut in two.
+    NoDoor,
+    /// A door is drawn with the same space on both sides of it: its opening
+    /// was not closed, and two rooms may be measured as one.
+    DoorOpen,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
     /// Largest first.
@@ -115,6 +134,8 @@ pub struct Found {
     pub open_tags: Vec<usize>,
     /// The lines added across openings, in drawing units, to show the user.
     pub closures: Vec<[[f64; 2]; 2]>,
+    /// The spots where the rooms rest on a guess, for the user to look at.
+    pub doubts: Vec<Doubt>,
     /// Detection stopped: the lines are packed like hatching, or like it in a
     /// unit far too small ([`find`]). Only the engineer's outlines
     /// ([`Plan::zones`]) became rooms.
@@ -181,8 +202,9 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     }
     let width = s.gap_m / s.unit_m;
     let (join, max, wall) = (s.join_m / s.unit_m, s.max_opening_m / s.unit_m, s.max_wall_m / s.unit_m);
-    let closures = openings::close(&plan.lines, width, join, max, wall);
-    let closures = openings::at_doors(&plan.lines, &plan.swings, closures, [width, join, max, wall, 1.0 / s.unit_m]);
+    let limits = [width, join, max, wall, 1.0 / s.unit_m];
+    let closures =
+        openings::at_doors(&plan.lines, &plan.swings, openings::close(&plan.lines, width, join, max, wall), limits);
 
     // One grid for every step, whatever else is in view; work near the
     // plan, as drawings can sit a million units from their origin.
@@ -305,7 +327,56 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     }
     rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
-    Found { rooms, untagged, open_tags, closures, crowded: false }
+    let spaces = Spaces::new(&rooms, &untagged, 4.0 / s.unit_m);
+    let [no_door, door_open] =
+        openings::doubts(&plan.lines, &plan.swings, &closures, (|p| spaces.at(p), rooms.len()), limits);
+    let doubts = (no_door.into_iter().map(|at| Doubt { kind: DoubtKind::NoDoor, at }))
+        .chain(door_open.into_iter().map(|at| Doubt { kind: DoubtKind::DoorOpen, at }))
+        .collect();
+    Found { rooms, untagged, open_tags, closures, doubts, crowded: false }
+}
+
+/// The rooms and untagged spaces by grid cell, to name the one that holds a
+/// point: a room by its index, an untagged space by its index after the rooms.
+struct Spaces<'a> {
+    rooms: &'a [Room],
+    untagged: &'a [Space],
+    cell: f64,
+    cells: HashMap<(i64, i64), Vec<u32>>,
+}
+
+impl<'a> Spaces<'a> {
+    fn new(rooms: &'a [Room], untagged: &'a [Space], cell: f64) -> Self {
+        let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        let outer = |r: &'a Room| r.outline.first().map_or(&[][..], |o| &o[..]);
+        for (i, outline) in rooms.iter().map(outer).chain(untagged.iter().map(|u| &u.outline[..])).enumerate() {
+            let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for p in outline {
+                min = [min[0].min(p[0]), min[1].min(p[1])];
+                max = [max[0].max(p[0]), max[1].max(p[1])];
+            }
+            let (x0, x1) = ((min[0] / cell).floor() as i64, (max[0] / cell).floor() as i64);
+            let (y0, y1) = ((min[1] / cell).floor() as i64, (max[1] / cell).floor() as i64);
+            // Nothing in it, or a space the size of a site: not one to tell rooms apart by.
+            if outline.is_empty() || (x1 - x0 + 1) * (y1 - y0 + 1) > 65536 {
+                continue;
+            }
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    cells.entry((x, y)).or_default().push(i as u32);
+                }
+            }
+        }
+        Spaces { rooms, untagged, cell, cells }
+    }
+
+    fn at(&self, p: [f64; 2]) -> Option<usize> {
+        let ids = self.cells.get(&((p[0] / self.cell).floor() as i64, (p[1] / self.cell).floor() as i64))?;
+        ids.iter().map(|&i| i as usize).find(|&i| match self.rooms.get(i) {
+            Some(r) => contains(&r.outline[0], p) && !r.outline[1..].iter().any(|hole| contains(hole, p)),
+            None => contains(&self.untagged[i - self.rooms.len()].outline, p),
+        })
+    }
 }
 
 /// The rooms of `base` divided by the engineer's lines, with the spaces only
@@ -404,7 +475,7 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     let edges: Vec<[[f64; 2]; 2]> =
         zones.iter().flat_map(|z| (0..z.len()).map(move |i| [z[i], z[(i + 1) % z.len()]])).collect();
     let m2 = s.unit_m * s.unit_m;
-    let mut found = Found { closures: base.closures, crowded: base.crowded, ..Found::default() };
+    let mut found = Found { closures: base.closures, doubts: base.doubts, crowded: base.crowded, ..Found::default() };
     for (sh, outlined) in shapes.into_iter().zip(outlined) {
         let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
         let tags: Vec<usize> = (0..plan.labels.len()).filter(|&i| within(&sh, local(&plan.labels[i].at))).collect();
@@ -834,6 +905,29 @@ mod tests {
         assert!((room.perimeter_m - 28.0).abs() < 0.05, "{}", room.perimeter_m);
         assert_eq!(room.number, "G-1");
         assert!(found.open_tags.is_empty());
+    }
+
+    #[test]
+    fn the_spots_resting_on_a_guess_are_listed() {
+        // Two rooms either side of a wall 0.2 m thick with an opening 1 m
+        // wide in it, and no door drawn.
+        let mut lines = rect(0.0, 0.0, 10.0, 3.0);
+        for x in [5.0, 5.2] {
+            lines.push([[x, 0.0], [x, 1.0]]);
+            lines.push([[x, 2.0], [x, 3.0]]);
+        }
+        lines.push([[5.0, 1.0], [5.2, 1.0]]);
+        lines.push([[5.0, 2.0], [5.2, 2.0]]);
+        let labels = vec![label("G-1", 2.5, 1.5), label("G-2", 7.5, 1.5)];
+        let mut plan = Plan { lines, labels, ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 2);
+        assert_eq!(found.doubts.len(), 1, "{:?}", found.doubts);
+        assert_eq!(found.doubts[0].kind, DoubtKind::NoDoor);
+        // With its door drawn there is nothing to look at.
+        plan.swings = vec![Swing { hinge: [5.0, 1.0], ends: [[5.0, 2.0], [4.0, 1.0]], leaf: Some(1) }];
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!((found.rooms.len(), found.doubts.len()), (2, 0), "{:?}", found.doubts);
     }
 
     #[test]

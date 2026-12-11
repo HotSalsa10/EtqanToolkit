@@ -223,3 +223,24 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - A door drawn with no swing, or a swing with no leaf, is no evidence: two such doors facing each other still cut a corridor.
   - An archway between the jambs of two doors that face each other (a lobby as wide as its doors, open on one side) would lose its closing line. None in the samples.
   - The other gaps of 11 Dec stand: glazed partitions as wall, doorways, and the floor under a partition.
+
+## Update, 11 Dec 2026 (night): the finder lists the spots it guessed at
+
+- **Why.** A wrong closing line shows in no number: the pier beside the closet above was caught by eye. Nobody checks every opening of 350 rooms, so the finder says where its result rests on a guess.
+- **Decision.** `Found::doubts` lists two kinds of spot, each with a line at it.
+  - `NoDoor`: a closing line 0.5 m or longer with a space on either side, a room on at least one, and no door drawn that shuts along it. It is an archway, or two walls' ends that only happen to be in line. A line on one face of a wall looks through the opening for the space behind; an opening closed at both faces is listed once. A line with the outside behind it (a window) is not listed, nor one between two spaces without a tag: no room's measure hangs on it.
+  - `DoorOpen`: a door whose hinge and shutting end stand within 0.15 m of a line, with one room on both sides of where it shuts and no line drawn there. Its opening was not closed, and two rooms may be measured as one. A swing without its leaf may shut at either end, and both must be so.
+  - A leaf drawn open beside a closing line is not a door in that opening: only where the door shuts counts.
+  - `etk rooms` prints the spots, and `--json` lists them. The app does not show them yet.
+- **Leaves drawn wide open** (`openings::shuts_at`). D07 draws each leaf a quarter turn open and 60° of its swing, so the arc ends in the room and the door was read as shutting there. Where the arc's far end stands clear of every line and a quarter turn from the leaf does not, the door shuts there.
+- **Evidence.**
+  - D01's ground floor: 8 spots, each looked at in a picture and each a real opening with no door: two niches in the hall's south wall, the washroom's entrance, the end of the arcade, two entrance recesses, a stair's landing, and a room's way into its own washroom. Its 93 doors raise none.
+  - All of D01's sheets: 98 spots for 352 rooms. D02 and D03: 8 each. The ten other drawings that find rooms: 0 to 12.
+  - D09: 4 doors left open, all real. A line crosses each opening 0.2 m from a jamb, so the rule above takes the door for blocked, and a room is measured with its lobby. Listed, not closed.
+  - D07: 20 closing lines added at doors 0.8 to 1.1 m wide and one false 1.4 m line taken away; a room of 112.0 m² that ran on through an open door is 99.2. Its spots fall from 40 to 8. No other drawing's rooms change.
+  - A first version listed every door the rule could not close. It raised 10 false alarms on D01's ground floor, at double doors in a partition whose closing lines are each shorter than half the door. Asking what lies on either side of the door raises none.
+  - 188 unit tests in `etk-rooms`, 4 new.
+- **Known gaps.**
+  - A space that holds several room numbers is not in the list: its name says so already ("G-32 + G-4").
+  - D09's four doors are listed, not closed.
+  - A closing line that is wrong and has a door drawn in it is not listed.
