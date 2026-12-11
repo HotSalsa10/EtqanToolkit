@@ -87,7 +87,10 @@ fn lines_in(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
     let mut lines = Vec::new();
     let s = &d.strokes;
     for i in 0..s.len() {
-        if !bound[s.layer[i] as usize] || s.flags[i] & flags::DOT != 0 {
+        // Not a hatch's pattern: columns are often hatched on their own
+        // layer, and two of them a room apart have lines of one pattern in
+        // line with each other, which read as a wall's face with an opening.
+        if !bound[s.layer[i] as usize] || s.flags[i] & (flags::DOT | flags::HATCH) != 0 {
             continue;
         }
         let pts = s.points(i);
@@ -776,6 +779,17 @@ mod tests {
         );
         let p = plan(&d, Rect::new([-1.0, -1.0], [20.0, 20.0]));
         assert_eq!(p.lines, vec![[[0.0, 0.0], [10.0, 0.0]], [[10.0, 0.0], [10.0, 5.0]], [[5.0, 5.0], [50.0, 5.0]]]);
+    }
+
+    #[test]
+    fn a_hatch_pattern_on_a_wall_layer_bounds_nothing() {
+        let mut d = Drawing::from_polylines(
+            &[("S-COLS", [255, 255, 255])],
+            &[(0, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]), (0, vec![[0.0, 0.2], [0.8, 1.0]])],
+        );
+        d.strokes.flags[1] |= flags::HATCH;
+        let p = plan(&d, Rect::new([-1.0, -1.0], [20.0, 20.0]));
+        assert_eq!(p.lines, vec![[[0.0, 0.0], [1.0, 0.0]], [[1.0, 0.0], [1.0, 1.0]]]);
     }
 
     #[test]
