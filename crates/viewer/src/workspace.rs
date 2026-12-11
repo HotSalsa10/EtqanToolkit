@@ -92,6 +92,8 @@ struct Open {
     issues: Vec<Issue>,
     summary: Option<String>,
     banner_dismissed: bool,
+    /// The bills exported from the drawing, the newest first.
+    bills: Vec<persist::ExportedBill>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -393,6 +395,7 @@ impl Workspace {
             view: open.canvas.read(cx).saved_view(),
             layers: open.doc.read(cx).layer_changes(),
             setup: open.rooms.read(cx).setup().clone(),
+            bills: open.bills.clone(),
         });
         persist::update(cx, |s| {
             s.layout = layout;
@@ -646,6 +649,7 @@ impl Workspace {
             issues: found_issues,
             summary: found_summary,
             banner_dismissed: false,
+            bills: memory.bills,
             _subscriptions: subscriptions,
         });
         self.sync_names_menu(window, cx);
@@ -916,13 +920,14 @@ impl Workspace {
         let ask = match rooms.measured() {
             Some(m) if rooms.has_types_in_use() => Some(Ask {
                 lines: checklist(&m.found, &m.repeated, rooms.setup(), rooms.takeoff()),
-                floor: true,
+                // The name this floor was last exported under.
+                floor: Some(persist::bill_of(&open.bills, area_of(m)).map(|b| b.floor.clone()).unwrap_or_default()),
                 repeats: !m.repeated.is_empty(),
                 import: rooms.setup().item_list.is_none(),
             }),
             Some(m) if !m.repeated.is_empty() => Some(Ask {
                 lines: repeats_line(&m.repeated).into_iter().collect(),
-                floor: false,
+                floor: None,
                 repeats: true,
                 import: false,
             }),
@@ -939,11 +944,23 @@ impl Workspace {
         open_export_dialog(ask, export, window, cx);
     }
 
-    /// The save dialog for the export, beside the drawing: a bill's file is
-    /// named after its floor.
+    /// The save dialog for the export. A bill's file is named after its
+    /// floor and proposed beside the drawing; a floor exported before, under
+    /// the same name, goes where it went then, so what was typed in that
+    /// file is kept.
     fn choose_export_file(&mut self, floor: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let (dir, name) = export_name(&open.path, open.rooms.read(cx).has_types_in_use(), &floor);
+        let rooms = open.rooms.read(cx);
+        let bill = rooms.has_types_in_use();
+        let before = rooms
+            .measured()
+            .filter(|_| bill)
+            .and_then(|m| persist::bill_of(&open.bills, area_of(m)))
+            .filter(|b| b.floor == floor)
+            .and_then(|b| {
+                Some((b.file.parent().filter(|dir| dir.is_dir())?.to_path_buf(), file_name(&b.file).to_string()))
+            });
+        let (dir, name) = before.unwrap_or_else(|| export_name(&open.path, bill, &floor));
         let chosen = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = chosen.await {
@@ -951,6 +968,16 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// A bill of `drawing` was exported: remember it, if the drawing is
+    /// still the one open.
+    fn exported_bill(&mut self, drawing: &Path, bill: persist::ExportedBill, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        if same_path(&open.path, drawing) {
+            persist::add_bill(&mut open.bills, bill);
+            self.remember(cx);
+        }
     }
 
     /// Write the measured rooms to `path`, a bill for no floor in
@@ -975,15 +1002,20 @@ impl Workspace {
         // In the name of the copy made of a file this export replaces.
         let stamp = now.format("%Y-%m-%d %H%M%S").to_string();
         let backups = persist::backups_dir(cx);
+        // A new file starts from the drawing's last bill: its prices at
+        // least, typed once for every floor.
+        let last = open.bills.iter().map(|b| b.file.clone()).find(|file| !persist::same_path(file, &path));
+        let drawing = open.path.clone();
         let write = cx.background_spawn({
             let path = path.clone();
+            let floor = floor.clone();
             async move {
                 // Rooms detected again while the save dialog was open can be none.
                 let m = match &*outcome {
                     Outcome::Measured(m) if !m.found.rooms.is_empty() => m,
                     _ => return Err(anyhow::anyhow!("no rooms were measured")),
                 };
-                let area = [m.area.min[0], m.area.min[1], m.area.max[0], m.area.max[1]];
+                let area = area_of(m);
                 let mut replaced = Replaced::default();
                 // What the engineer typed in the bill being replaced stays
                 // in the new one (ADR-0007).
@@ -995,6 +1027,16 @@ impl Workspace {
                 {
                     let (typed, kept) = bill.kept_for(&source, Some(area));
                     (previous, replaced.kept) = (typed, Some(kept));
+                } else if setup.is_some()
+                    && old.is_none()
+                    && let Some(last) = &last
+                    && let Ok(bytes) = std::fs::read(last)
+                    && let Ok(mut book) = etk_rooms::xlsx_read::open(&bytes)
+                    && let Ok(Some(bill)) = etk_rooms::previous::OldBill::read(&mut book)
+                {
+                    let (typed, kept) = bill.kept_for(&source, Some(area));
+                    (previous, replaced.kept) = (typed, Some(kept));
+                    replaced.last = Some(file_name(last).to_string());
                 }
                 // Whatever is there is copied first, and without the copy
                 // nothing is written. A read-only file is refused below.
@@ -1011,18 +1053,31 @@ impl Workspace {
                             date: Some(&date),
                             repeats: &m.repeated,
                             area: Some(area),
+                            from_other_bill: replaced.last.is_some(),
                             ..Default::default()
                         };
                         replaced.carried =
                             etk_rooms::xlsx::write_bill(&m.found, &m.labels, &setup, &previous, &options, &path)?;
+                        Ok((replaced, Some(area)))
                     }
-                    None => etk_rooms::xlsx::write(&m.found, &m.labels, &m.repeated, &source, &path)?,
+                    None => {
+                        etk_rooms::xlsx::write(&m.found, &m.labels, &m.repeated, &source, &path)?;
+                        Ok((replaced, None))
+                    }
                 }
-                Ok(replaced)
             }
         });
-        cx.spawn_in(window, async move |_, cx| {
-            let result = write.await;
+        cx.spawn_in(window, async move |this, cx| {
+            let result: anyhow::Result<(Replaced, Option<[f64; 4]>)> = write.await;
+            // A bill is remembered with its drawing: its floor's name and
+            // where it went, for the next export of that floor.
+            let result = result.map(|(replaced, bill)| {
+                if let Some(area) = bill {
+                    let bill = persist::ExportedBill { floor: floor.clone(), area, file: path.clone() };
+                    let _ = this.update(cx, |ws, cx| ws.exported_bill(&drawing, bill, cx));
+                }
+                replaced
+            });
             let _ = cx.update(|window, cx| {
                 // One notification about exports at a time.
                 struct ExportNote;
@@ -1573,6 +1628,12 @@ impl Workspace {
 }
 
 /// A reason the user can act on (DESIGN §9): what happened and what to do.
+/// Where rooms were measured, as a bill records it: x0, y0, x1, y1.
+fn area_of(measured: &crate::rooms::Measured) -> [f64; 4] {
+    let area = measured.area;
+    [area.min[0], area.min[1], area.max[0], area.max[1]]
+}
+
 /// The I/O error behind `e`, if any, however deeply wrapped.
 fn io_error(e: &anyhow::Error) -> Option<&std::io::Error> {
     e.chain().find_map(|c| c.downcast_ref::<std::io::Error>())

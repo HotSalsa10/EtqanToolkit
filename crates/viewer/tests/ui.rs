@@ -1,6 +1,6 @@
 //! The viewer in a headless window, driven through real input events.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use etk_drawing::{Drawing, MissingFont, Rect};
@@ -1517,6 +1517,108 @@ fn exporting_over_a_priced_bill_keeps_what_was_typed(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, handle, "the refusal", |window, _| window.try_find("show-in-folder").is_none());
     assert_eq!(std::fs::read(&out).unwrap(), old, "the priced bill is as it was");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_floor_exported_before_starts_from_its_last_bill(cx: &mut TestAppContext) {
+    use etk_rooms::bill::{Cell, Options, Previous, RowKey};
+    use etk_rooms::boq::{Finish, Measure, RoomType, Saved, Setup};
+    use etk_rooms::previous::OldBill;
+    let dir = scratch("export-floor");
+    let (setup_file, ground, first) =
+        (dir.join("room setup.json"), dir.join("bills").join("Ground.xlsx"), dir.join("First.xlsx"));
+    std::fs::create_dir_all(ground.parent().unwrap()).unwrap();
+    let finishes = vec![Finish { item: "1-1 Plaster".into(), measure: Measure::Floor }];
+    let mut setup = Setup { types: vec![RoomType { name: "Office".into(), finishes }], ..Setup::default() };
+    setup.assign.insert("G-2".into(), "Office".into());
+    Saved { setup: setup.clone(), drawing: None }.write(&setup_file).unwrap();
+    let (handle, ws) = open_rooms(cx);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_room_setup_from(setup_file.clone(), window, cx));
+    })
+    .unwrap();
+    wait_until(cx, handle, "the setup", |_, cx| ws.read(cx).quantities(cx).len() == 1);
+
+    // Through the dialog to the save dialog, typing `floor` when given;
+    // returns the folder the save dialog opened in.
+    let export = |cx: &mut TestAppContext, floor: Option<&str>, to: &Path| {
+        let old = std::fs::read(to).ok();
+        cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-e", cx)).unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.has_active_dialog(cx));
+            if let Some(floor) = floor {
+                window.press("ctrl-a", cx);
+                window.input(floor, cx);
+            }
+        })
+        .unwrap();
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        let mut folder = PathBuf::new();
+        cx.simulate_new_path_selection(|proposed| {
+            folder = proposed.to_path_buf();
+            Some(to.to_path_buf())
+        });
+        wait_until(cx, handle, "the export", |_, _| std::fs::read(to).is_ok_and(|bytes| Some(&bytes) != old.as_ref()));
+        settle(cx, handle);
+        folder
+    };
+    let read = |file: &Path| {
+        let bytes = std::fs::read(file).unwrap();
+        OldBill::read(&mut etk_rooms::xlsx_read::open(&bytes).unwrap()).unwrap().unwrap()
+    };
+    let price = RowKey::of("1-1", "", "م2");
+    let floor_of = |bill: &OldBill| bill.typed.header.clone().unwrap()[3].clone();
+
+    // The first export is proposed where every new file is: beside the
+    // drawing, or in Documents when its folder is gone, as here.
+    let drawing = rooms_plan().path;
+    let beside = export(cx, Some("Ground"), &ground);
+    assert_ne!(beside, ground.parent().unwrap());
+    assert_eq!(floor_of(&read(&ground)), Cell::text("Ground"));
+
+    // The engineer prices it in Excel.
+    let source = drawing.file_name().unwrap().to_string_lossy().to_string();
+    let area = cx.update(|cx| ws.read(cx).measured_area(cx)).unwrap();
+    let area = Some([area.min[0], area.min[1], area.max[0], area.max[1]]);
+    let room = etk_rooms::Room { number: "G-2".into(), area_m2: 18.0, wall_m: 18.0, ..Default::default() };
+    let found = etk_rooms::Found { rooms: vec![room], ..Default::default() };
+    let mut typed = Previous::default();
+    typed.prices.insert(price.clone(), Cell::Number(25.0));
+    let options = Options { source: &source, floor: "Ground", area, ..Options::default() };
+    std::fs::write(&ground, etk_rooms::xlsx::bill_to_bytes(&found, &[], &setup, &typed, &options).unwrap()).unwrap();
+
+    // Exported again, the dialog has the floor's name already, and the
+    // save dialog opens where that floor's bill went.
+    assert_eq!(export(cx, None, &ground), ground.parent().unwrap());
+    let again = read(&ground);
+    assert_eq!(floor_of(&again), Cell::text("Ground"));
+    assert_eq!(again.typed.prices.get(&price), Some(&Cell::Number(25.0)));
+
+    // Under another floor's name it is a new bill, proposed like any new
+    // file. It starts with the prices already typed for this drawing, and
+    // the note says where they came from.
+    assert_eq!(export(cx, Some("First"), &first), beside);
+    let new = read(&first);
+    assert_eq!(floor_of(&new), Cell::text("First"));
+    assert_eq!(new.typed.prices.get(&price), Some(&Cell::Number(25.0)));
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(label_of(window, "export-kept"), "Took 1 price from Ground.xlsx, this drawing's last bill.");
+    })
+    .unwrap();
+
+    // Both are remembered with the drawing, the newest first.
+    cx.update(|cx| {
+        let state = persist::state(cx).unwrap();
+        let bills = &state.memory(&drawing).unwrap().bills;
+        let floors: Vec<&str> = bills.iter().map(|b| b.floor.as_str()).collect();
+        assert_eq!(floors, ["First", "Ground"]);
+        assert_eq!(bills[1].file, ground);
+    });
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

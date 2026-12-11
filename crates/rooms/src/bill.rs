@@ -166,6 +166,11 @@ pub struct Options<'a> {
     /// workbook records it, so what is typed for one floor is never taken
     /// for another's.
     pub area: Option<[f64; 4]>,
+    /// What was typed comes from another bill of the drawing, not from a
+    /// file this one replaces: a new floor's bill starting with the prices
+    /// of the last. That bill's rows that this one hasn't are still in it,
+    /// so they aren't reported as lost.
+    pub from_other_bill: bool,
 }
 
 /// A header value as the workbook records it: without the spaces around
@@ -379,6 +384,9 @@ pub fn lay_out(found: &Found, labels: &[Label], setup: &Setup, previous: &Previo
     // dropped in silence.
     let mut unmatched: Vec<&RowKey> =
         previous.prices.keys().chain(previous.quantities.keys()).filter(|key| !l.used.contains(*key)).collect();
+    if options.from_other_bill {
+        unmatched.clear();
+    }
     unmatched.sort_by_cached_key(|key| (matches!(key.key, ItemKey::Text(_)), natural(key.key.as_str())));
     unmatched.dedup();
     let mut carried = l.carried;

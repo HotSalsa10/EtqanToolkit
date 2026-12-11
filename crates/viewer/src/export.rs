@@ -146,6 +146,9 @@ pub(crate) struct Replaced {
     pub kept: Option<Kept>,
     /// The copy made of the old file.
     pub backup: Option<PathBuf>,
+    /// For a new file: the name of the drawing's last bill, which what was
+    /// typed came from instead.
+    pub last: Option<String>,
 }
 
 /// Why an export wrote nothing: the file it would replace couldn't be
@@ -215,6 +218,20 @@ pub(crate) fn kept_lines(replaced: &Replaced) -> Vec<String> {
     let carried = &replaced.carried;
     let copy = if replaced.backup.is_some() { " A copy is in backups." } else { "" };
     let mut lines = Vec::new();
+    // A new file starts from the drawing's last bill. That one is usually
+    // another floor's, so what it has beyond prices is not missed.
+    if let Some(last) = &replaced.last {
+        let prices = plural(carried.prices, "price", "prices");
+        let quantities = plural(carried.quantities, "typed quantity", "typed quantities");
+        let took = match (carried.prices, carried.quantities) {
+            (0, 0) => return lines,
+            (_, 0) => prices,
+            (0, _) => quantities,
+            _ => format!("{prices} and {quantities}"),
+        };
+        lines.push(format!("Took {took} from {last}, this drawing's last bill."));
+        return lines;
+    }
     match &replaced.kept {
         Some(Kept::Nothing { drawing }) => lines.push(format!(
             "The old file was exported from another drawing ({drawing}); nothing was kept from it.{copy}"
@@ -258,8 +275,9 @@ pub(crate) fn kept_lines(replaced: &Replaced) -> Vec<String> {
 /// What the dialog asks and offers.
 pub(crate) struct Ask {
     pub lines: Vec<Line>,
-    /// Ask for the floor: the export is a bill.
-    pub floor: bool,
+    /// Ask for the floor, starting from this name (the one this part of
+    /// the drawing was last exported under, or none): the export is a bill.
+    pub floor: Option<String>,
     /// Room numbers repeat: Cancel is the default, and the other button
     /// says "anyway".
     pub repeats: bool,
@@ -276,7 +294,10 @@ pub(crate) fn open_export_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let floor = ask.floor.then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Optional")));
+    let floor = ask
+        .floor
+        .clone()
+        .map(|name| cx.new(|cx| InputState::new(window, cx).placeholder("Optional").default_value(name)));
     let export = std::rc::Rc::new({
         let floor = floor.as_ref().map(|floor| floor.downgrade());
         move |window: &mut Window, cx: &mut App| {
@@ -532,7 +553,7 @@ mod tests {
         let none = Replaced::default();
         assert_eq!(kept_lines(&none), [""; 0]);
         let carried = Carried { prices: 61, quantities: 22, ..Carried::default() };
-        let all = Replaced { carried, kept: Some(Kept::All), backup: Some("copy.xlsx".into()) };
+        let all = Replaced { carried, kept: Some(Kept::All), backup: Some("copy.xlsx".into()), last: None };
         assert_eq!(kept_lines(&all), ["Kept 61 prices and 22 typed quantities from the old file."]);
         let one = Replaced { carried: Carried { prices: 1, ..Carried::default() }, ..all.clone() };
         assert_eq!(kept_lines(&one), ["Kept 1 price from the old file."]);
@@ -548,6 +569,7 @@ mod tests {
             carried: Carried { prices: 3, ..Carried::default() },
             kept: Some(Kept::NotQuantities),
             backup: None,
+            last: None,
         };
         assert_eq!(
             kept_lines(&part),
@@ -575,7 +597,21 @@ mod tests {
             replaced: mixed.carried.replaced[..4].to_vec(),
             ..Carried::default()
         };
-        let lines = kept_lines(&Replaced { carried: single, kept: Some(Kept::All), backup: None });
+        let lines = kept_lines(&Replaced { carried: single, kept: Some(Kept::All), backup: None, last: None });
+        // A new file that started from the drawing's last bill says only
+        // what it took: that bill is another floor's.
+        let unmatched = vec!["9-6".to_string()];
+        let from_last = Replaced {
+            carried: Carried { prices: 61, unmatched, ..Carried::default() },
+            kept: Some(Kept::NotQuantities),
+            backup: None,
+            last: Some("D01 quantities Ground.xlsx".into()),
+        };
+        assert_eq!(
+            kept_lines(&from_last),
+            ["Took 61 prices from D01 quantities Ground.xlsx, this drawing's last bill."]
+        );
+        assert_eq!(kept_lines(&Replaced { carried: Carried::default(), ..from_last }), [""; 0]);
         assert_eq!(lines[3], "1 typed quantity was replaced the same way (listed in the bill's notes).");
         assert_eq!(
             lines[4],

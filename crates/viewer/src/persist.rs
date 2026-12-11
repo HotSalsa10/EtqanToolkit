@@ -84,6 +84,39 @@ pub struct DrawingMemory {
     pub layers: BTreeMap<String, bool>,
     /// The engineer's boundaries, tags and room types (DESIGN §5.2b).
     pub setup: etk_rooms::boq::Setup,
+    /// The bills exported from it, the newest first: where each floor's
+    /// went and what the floor was called, so the next export of that
+    /// floor starts there (DESIGN §5.2f).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bills: Vec<ExportedBill>,
+}
+
+/// A bill exported from part of a drawing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportedBill {
+    /// The floor's name as typed; may be empty.
+    pub floor: String,
+    /// Where its rooms were measured, in drawing units: x0, y0, x1, y1.
+    pub area: [f64; 4],
+    /// The workbook it went to.
+    pub file: PathBuf,
+}
+
+/// The most bills remembered of one drawing.
+const BILLS_MAX: usize = 20;
+
+/// A bill was exported: among `bills` it is the newest, and the one
+/// remembered for its file.
+pub fn add_bill(bills: &mut Vec<ExportedBill>, bill: ExportedBill) {
+    bills.retain(|b| !same_path(&b.file, &bill.file));
+    bills.insert(0, bill);
+    bills.truncate(BILLS_MAX);
+}
+
+/// The newest of `bills` measured where `area` is.
+pub fn bill_of(bills: &[ExportedBill], area: [f64; 4]) -> Option<&ExportedBill> {
+    bills.iter().find(|b| etk_rooms::previous::same_place(b.area, area))
 }
 
 /// A view independent of window size and display scaling.
@@ -366,6 +399,39 @@ mod tests {
     }
 
     #[test]
+    fn exported_bills_are_remembered_by_file_and_found_by_place() {
+        let bill = |floor: &str, x: f64, file: &str| ExportedBill {
+            floor: floor.into(),
+            area: [x, 0.0, x + 100.0, 50.0],
+            file: file.into(),
+        };
+        let mut bills = Vec::new();
+        add_bill(&mut bills, bill("Ground", 0.0, "/p/D01 quantities Ground.xlsx"));
+        add_bill(&mut bills, bill("First", 200.0, "/p/D01 quantities First.xlsx"));
+        // The ground floor measured again, a little wider.
+        assert_eq!(bill_of(&bills, [-5.0, -5.0, 105.0, 55.0]).map(|b| b.floor.as_str()), Some("Ground"));
+        assert_eq!(bill_of(&bills, [210.0, 0.0, 290.0, 50.0]).map(|b| b.floor.as_str()), Some("First"));
+        assert_eq!(bill_of(&bills, [500.0, 0.0, 600.0, 50.0]), None);
+        // Exported again under another floor's name to the same file: one
+        // entry for the file, now the newest.
+        add_bill(&mut bills, bill("Ground floor", 0.0, "/p/D01 quantities Ground.xlsx"));
+        assert_eq!(bills.len(), 2);
+        assert_eq!(bills[0].floor, "Ground floor");
+        // Only the newest are kept.
+        for i in 0..30 {
+            add_bill(&mut bills, bill("F", 1000.0 * f64::from(i), &format!("/p/{i}.xlsx")));
+        }
+        assert_eq!(bills.len(), BILLS_MAX);
+        assert_eq!(bills[0].file, PathBuf::from("/p/29.xlsx"));
+        // A drawing without bills is written as before.
+        let plain = serde_json::to_string(&DrawingMemory::default()).unwrap();
+        assert!(!plain.contains("bills"), "{plain}");
+        let with = DrawingMemory { bills, ..DrawingMemory::default() };
+        let back: DrawingMemory = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
+    }
+
+    #[test]
     fn font_folders_put_the_latest_first_without_duplicates() {
         let mut s = State::default();
         for i in 0..12 {
@@ -403,6 +469,11 @@ mod tests {
             view: Some(SavedView { center: [1.5, -2.0], scale: 0.25 }),
             layers: BTreeMap::from([("WALL".to_string(), false)]),
             setup: etk_rooms::boq::Setup { boundaries: vec![vec![[0.0, 0.0], [5.0, 0.0]]], ..Default::default() },
+            bills: vec![ExportedBill {
+                floor: "Ground".into(),
+                area: [0.0, 0.0, 40.0, 30.0],
+                file: "/d/a quantities Ground.xlsx".into(),
+            }],
         });
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<State>(&json).unwrap(), s);

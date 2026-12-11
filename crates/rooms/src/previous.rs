@@ -126,7 +126,7 @@ impl OldBill {
             return (Previous::default(), Kept::Nothing { drawing: self.drawing });
         }
         let same_place = match (self.area, area) {
-            (Some(old), Some(new)) => overlap(old, new),
+            (Some(old), Some(new)) => same_place(old, new),
             // A bill without its place is of the whole drawing.
             (None, None) => true,
             _ => false,
@@ -152,8 +152,10 @@ fn area_in(text: &str) -> Option<[f64; 4]> {
     (parts.next().is_none() && area.iter().all(|x| x.is_finite())).then_some(area)
 }
 
-/// Whether two areas are one place: they share at least half of the smaller.
-fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
+/// Whether two measured areas (x0, y0, x1, y1) are one place: they share at
+/// least half of the smaller. A floor measured again a little wider or
+/// narrower is the same floor; the floor drawn beside it is not.
+pub fn same_place(a: [f64; 4], b: [f64; 4]) -> bool {
     let size = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
     let shared = size([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]);
     let smaller = size(a).min(size(b));
@@ -332,6 +334,13 @@ mod tests {
         assert_eq!(bill.carried.replaced, [("4-1".to_string(), "416".to_string())]);
         assert_eq!(bill.carried.unmatched, ["9-6"]);
         assert!(bill.notes.iter().any(|n| n.contains("فلم تُنقل: 9-6.")), "{:?}", bill.notes);
+        // A new floor's bill that starts from this one's prices: the row it
+        // hasn't is still in the other file, so it isn't reported as lost.
+        let other = Options { from_other_bill: true, ..options };
+        let started = crate::bill::lay_out(&found(), &[], &setup(), &typed, &other);
+        assert_eq!(started.carried.prices, 2);
+        assert_eq!(started.carried.unmatched, [""; 0]);
+        assert!(!started.notes.iter().any(|n| n.contains("فلم تُنقل")));
         // Nothing typed, nothing said.
         let new = crate::bill::lay_out(&found(), &[], &setup(), &Previous::default(), &options);
         assert_eq!(new.carried, crate::bill::Carried::default());
@@ -344,6 +353,6 @@ mod tests {
         assert_eq!(area_in("0,1,2"), None);
         assert_eq!(area_in("0,1,2,3,4"), None);
         assert_eq!(area_in("0,1,x,3"), None);
-        assert!(!overlap([0.0, 0.0, 0.0, 10.0], [0.0, 0.0, 0.0, 10.0]), "no area, no place");
+        assert!(!same_place([0.0, 0.0, 0.0, 10.0], [0.0, 0.0, 0.0, 10.0]), "no area, no place");
     }
 }
