@@ -80,7 +80,7 @@ impl ListDelegate for ItemList {
                 // cut sentence isn't read as the whole of it.
                 let short = short_text(text, LISTED_CHARS);
                 let whole = short.split_whitespace().count() == text.split_whitespace().count();
-                (number.clone(), if whole { short } else { format!("{short}…") })
+                (number.clone(), if whole { short } else { crate::format::cut_short(&short) })
             }
             (_, ItemKey::Number(_)) => (line.key.as_str().to_string(), item_label(&line.item).to_string()),
             _ => (String::new(), line.item.clone()),

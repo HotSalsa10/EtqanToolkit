@@ -30,8 +30,24 @@ pub(crate) fn number(v: f64, decimals: usize) -> String {
 /// right, so "4-1 بلاط" shows its number on the left, as on Windows; and on
 /// Linux, cosmic-text 0.19 drops a number that starts a right-to-left line.
 pub(crate) fn ltr(text: &str) -> gpui_kit::SharedString {
-    let rtl = |c: char| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}');
-    if text.chars().any(rtl) { format!("\u{200E}{text}").into() } else { text.to_string().into() }
+    if text.chars().any(is_rtl) { format!("\u{200E}{text}").into() } else { text.to_string().into() }
+}
+
+/// Whether `c` is written right to left: Hebrew, Arabic and their
+/// presentation forms.
+fn is_rtl(c: char) -> bool {
+    matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
+}
+
+/// `text` with "…" after it: a description shown cut short. After Arabic
+/// words a right-to-left mark follows the ellipsis, so it stays at their
+/// end (on their left) whichever way the line reads; without the mark it
+/// jumps to the right of a left-to-right line, beside the first word.
+pub(crate) fn cut_short(text: &str) -> String {
+    match text.chars().rev().find(|c| c.is_alphanumeric()) {
+        Some(last) if is_rtl(last) => format!("{text}…\u{200F}"),
+        _ => format!("{text}…"),
+    }
 }
 
 pub(crate) fn count(n: usize) -> String {
@@ -78,6 +94,17 @@ pub(crate) fn when(opened: i64, now: i64, offset: chrono::FixedOffset) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_description_keeps_its_ellipsis_at_its_end() {
+        // After Arabic words the mark keeps "…" on their side of the line.
+        assert_eq!(cut_short("توريد وتركيب بلاط"), "توريد وتركيب بلاط…\u{200F}");
+        assert_eq!(cut_short("بلاط (كريم مارفل)"), "بلاط (كريم مارفل)…\u{200F}");
+        // After Latin words or a number it needs none.
+        assert_eq!(cut_short("Gypsum boards"), "Gypsum boards…");
+        assert_eq!(cut_short("ألواح Gypsum"), "ألواح Gypsum…");
+        assert_eq!(cut_short("بلاط مقاس 60"), "بلاط مقاس 60…");
+    }
 
     #[test]
     fn arabic_labels_read_left_to_right() {
