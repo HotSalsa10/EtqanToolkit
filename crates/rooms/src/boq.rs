@@ -338,22 +338,38 @@ impl TakeOff {
     /// or by name for rooms without one, each name once ("Bath" for every
     /// untyped Bath). A room with neither shows its area.
     pub fn untyped_rooms(&self, found: &Found) -> Vec<String> {
-        let mut keys: Vec<Option<RoomKey>> = Vec::new();
-        let mut out = Vec::new();
+        self.untyped_named(found, usize::MAX).0
+    }
+
+    /// The first `most` of [`Self::untyped_rooms`], and how many rooms the
+    /// names left out stand for. Numbers come first, in their order, then
+    /// names, then rooms with neither.
+    pub fn untyped_named(&self, found: &Found, most: usize) -> (Vec<String>, usize) {
+        let mut names: Vec<(Option<RoomKey>, String, usize)> = Vec::new();
         for &i in &self.untyped {
             let room = &found.rooms[i];
             let key = RoomKey::of(room);
-            if key.is_some() && keys.contains(&key) {
+            if let Some(known) = names.iter_mut().find(|(k, ..)| key.is_some() && *k == key) {
+                known.2 += 1;
                 continue;
             }
-            out.push(match &key {
+            let name = match &key {
                 Some(RoomKey::Number(n)) => n.clone(),
                 Some(RoomKey::Name(_)) => room.name.split_whitespace().collect::<Vec<_>>().join(" "),
                 None => format!("{:.2} m²", room.area_m2),
-            });
-            keys.push(key);
+            };
+            names.push((key, name, 1));
         }
-        out
+        names.sort_by_cached_key(|(key, name, _)| {
+            let rank = match key {
+                Some(RoomKey::Number(_)) => 0,
+                Some(RoomKey::Name(_)) => 1,
+                None => 2,
+            };
+            (rank, natural(name))
+        });
+        let named: usize = names.iter().take(most).map(|(.., rooms)| rooms).sum();
+        (names.into_iter().take(most).map(|(_, name, _)| name).collect(), self.untyped.len() - named)
     }
 
     /// What the engineer should look at before handing in the bill, line by

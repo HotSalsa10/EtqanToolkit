@@ -74,9 +74,10 @@ pub(crate) fn checklist(found: &Found, repeated: &[Repeat], setup: &Setup, take:
     let list = setup.item_list.as_deref();
     let mut lines: Vec<Line> = repeats_line(repeated).into_iter().collect();
     if !take.untyped.is_empty() {
-        let names = take.untyped_rooms(found);
-        let more = names.len().saturating_sub(MOST_NAMES);
-        let mut named = names.iter().take(MOST_NAMES).cloned().collect::<Vec<_>>().join(", ");
+        // The rooms named and the rest add up to the count: a number two
+        // rooms share is named once and stands for both.
+        let (names, more) = take.untyped_named(found, MOST_NAMES);
+        let mut named = names.join(", ");
         if more > 0 {
             named.push_str(&format!(" and {} more", count(more)));
         }
@@ -508,6 +509,12 @@ mod tests {
         found.rooms.truncate(2);
         let take = take_off(&found, &setup);
         assert_eq!(checklist(&found, &[], &setup, &take)[0].text, "1 room without a type counts towards no item: G-2.");
+        // In the order of their numbers, however they were found; a number
+        // on two rooms is named once, and the rest still add up.
+        found.rooms = ["G-12", "G-9", "G-9", "G-3", "G-10", "G-7", "G-5", "G-4"].map(|n| room(n, "Room")).to_vec();
+        let take = take_off(&found, &setup);
+        let lines = checklist(&found, &[], &setup, &take);
+        assert_eq!(lines[0].text, "8 rooms without a type count towards no item: G-3, G-4, G-5, G-7, G-9 and 2 more.");
     }
 
     #[test]

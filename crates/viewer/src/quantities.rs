@@ -75,7 +75,13 @@ impl ListDelegate for ItemList {
         // The number in a column of its own: the descriptions line up, and
         // Arabic beside a number can't move it.
         let (item_number, words) = match (listed, &line.key) {
-            (Some(BillRow::Item { number, text, .. }), _) => (number.clone(), short_text(text, LISTED_CHARS)),
+            (Some(BillRow::Item { number, text, .. }), _) => {
+                // A description longer than the row shows ends in "…", so a
+                // cut sentence isn't read as the whole of it.
+                let short = short_text(text, LISTED_CHARS);
+                let whole = short.split_whitespace().count() == text.split_whitespace().count();
+                (number.clone(), if whole { short } else { format!("{short}…") })
+            }
             (_, ItemKey::Number(_)) => (line.key.as_str().to_string(), item_label(&line.item).to_string()),
             _ => (String::new(), line.item.clone()),
         };
