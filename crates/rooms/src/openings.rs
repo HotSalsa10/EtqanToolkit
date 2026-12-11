@@ -453,6 +453,7 @@ fn close_parallel(
     // ends, as drawn: the line's offset is an average over everything in
     // view along it, which more of the drawing in view can move.
     let mut gaps: Vec<Gap> = Vec::new();
+    let mut solid: Vec<(f64, f64, f64)> = Vec::new();
     let mut i = 0;
     while i < spans.len() {
         let mut j = i + 1;
@@ -474,6 +475,7 @@ fn close_parallel(
                 _ => pieces.push((s, e, start, end)),
             }
         }
+        solid.extend(pieces.iter().map(|p| (offset, p.0, p.1)));
         for w in pieces.windows(2) {
             if w[1].0 - w[0].1 <= max {
                 gaps.push((offset, w[0].1, w[1].0, (w[0].1 - w[0].0).max(w[1].1 - w[1].0), [w[0].3, w[1].2]));
@@ -505,6 +507,22 @@ fn close_parallel(
                 )
         });
         if !paired {
+            // A face with a hole and no jamb at either end, and the wall's
+            // other face drawn solid behind it: the line was cut where
+            // something is drawn over the wall (D01: a stair's handrail,
+            // drawn as a fill). Mend it, or the room runs on inside the wall.
+            let [p, q] = ends;
+            let behind = solid.iter().any(|&(o, s, e)| {
+                let apart = (o - offset).abs();
+                apart > 2.0 * tol && apart <= wall && s <= from + tol && e >= to - tol
+            });
+            if behind
+                && !grid.turns_off(lines, p, d, tol)
+                && !grid.turns_off(lines, q, d, tol)
+                && !grid.crosses(lines, p, q, tol)
+            {
+                out.push([p, q]);
+            }
             continue;
         }
         let [p, q] = ends;
@@ -945,6 +963,39 @@ mod tests {
         assert!(!out.iter().any(|&[p, q]| (p[1] - 4.7).abs() < 1e-9 && (q[1] - 4.7).abs() < 1e-9), "{out:?}");
         for y in [5.0, 5.2] {
             assert!(out.iter().any(|&l| near(l, [[2.5, y], [3.5, y]])), "{out:?}");
+        }
+    }
+
+    /// A room 4 m wide whose right wall is two faces 0.2 apart, x = 4 and
+    /// 4.2, from y = 0 to 6. The room's face has a hole from y = 2 to 3, cut
+    /// where a handrail is drawn over it; `jambs` draws a line across the
+    /// wall at each of the hole's ends.
+    fn wall_face_with_a_hole(jambs: bool, behind: bool) -> Vec<[[f64; 2]; 2]> {
+        let mut lines = vec![
+            [[0.0, 0.0], [4.0, 0.0]],
+            [[0.0, 6.0], [4.0, 6.0]],
+            [[0.0, 0.0], [0.0, 6.0]],
+            [[4.0, 0.0], [4.0, 2.0]],
+            [[4.0, 3.0], [4.0, 6.0]],
+        ];
+        if behind {
+            lines.push([[4.2, -0.2], [4.2, 6.2]]);
+        }
+        if jambs {
+            lines.extend([[[4.0, 2.0], [4.2, 2.0]], [[4.0, 3.0], [4.2, 3.0]]]);
+        }
+        lines
+    }
+
+    #[test]
+    fn a_hole_cut_in_a_wall_face_is_mended() {
+        let out = close(&wall_face_with_a_hole(false, true), 0.002, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[4.0, 2.0], [4.0, 3.0]])), "{out:?}");
+        // With jambs it is a niche, part of the room; with nothing behind,
+        // a way through. Neither is closed by this.
+        for (jambs, behind) in [(true, true), (false, false)] {
+            let out = close(&wall_face_with_a_hole(jambs, behind), 0.002, 0.1, 6.0, 1.0);
+            assert!(!out.iter().any(|&l| near(l, [[4.0, 2.0], [4.0, 3.0]])), "{jambs} {behind}: {out:?}");
         }
     }
 

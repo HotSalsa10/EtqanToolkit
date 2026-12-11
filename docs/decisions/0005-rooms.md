@@ -262,3 +262,15 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - **Known gaps.**
   - A window or door wider than two thirds of the room, with flush columns just before it, still pairs. The spot is listed.
   - Rooms drawn twice or mirrored are not compared with each other. That comparison found all of this, by hand.
+
+## Update, 12 Dec 2026: a wall face cut under a fill is mended
+
+- **Why.** Mirrored rooms that measure differently are a check that needs no engineer. On D01 a hall measured 31.88 m², its twin 30.71. The wall between them is two walls 0.2 m thick with a 2 cm joint, and the hall's own face was cut for 0.95 m where a stair's handrail is drawn over it as a fill. Nothing closed the cut: it pairs with no gap in the other face. So the hall ran on inside its wall, 0.2 m wide, for the wall's whole length.
+- **Decision.** A gap in a face that pairs with nothing is closed when no line turns off at either of its ends (no jamb) and a face within the thickest wall runs solid behind the whole gap. Then the gap opens only into the wall itself. A gap with jambs is a niche and stays part of the room; a gap with nothing behind it is a way through and stays open.
+- **Evidence.**
+  - D01: the hall is 30.72 m², its twin 30.71. No other room changes; 95 new closing lines fall in walls and spaces without tags.
+  - D29 and D31 are two issues of the same plan. Room 9 read 37.33 m² on one and 37.91 on the other; both now read 37.33, and the two issues match room for room.
+  - All 33 drawings: no room appears or goes. D09's second plan loses 0.3 m² from a space its tags name with door tags.
+  - A second rule was tried with it, that a gap pairs only with a gap in the other face about as wide. It merged three rooms on D02 and was dropped.
+  - 191 unit tests in `etk-rooms`, 1 new.
+- **Known gap.** A wall face cut under a fill with a jamb drawn at one end is not mended.
