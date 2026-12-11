@@ -14,7 +14,7 @@ use etk_drawing::{Drawing, LoadOptions, Rect, load};
 use etk_viewport::{Camera, CanvasStyle, file_visibility, render_view};
 
 /// What the tool takes, shown for `--help` and for a command it doesn't know.
-const USAGE: &str = "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--items <bill.xlsx>] [--floor <name>] [--xlsx <out.xlsx>]\n  etk items <bill.xlsx> [--json]";
+const USAGE: &str = "usage:\n  etk info <file.dwg>\n  etk render <file.dwg> <out.png> [--view saved|content|extents|cluster:N|rect:x0,y0,x1,y1] [--size WxH] [--light] [--wide-lines] [--repeat N]\n  etk rooms <file.dwg> [--view …] [--unit m|cm|mm] [--setup <setup.json>] [--items <bill.xlsx>] [--floor <name>] [--xlsx <out.xlsx>] [--json <out.json>]\n  etk items <bill.xlsx> [--json]";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -213,7 +213,7 @@ fn items(args: &[String]) -> anyhow::Result<()> {
 fn rooms(args: &[String]) -> anyhow::Result<()> {
     let Some(input) = args.first() else { bail!("usage: etk rooms <file.dwg> [options]") };
     let (mut view, mut unit, mut xlsx, mut setup, mut floor) = ("saved".to_string(), None, None, None, String::new());
-    let mut list = None;
+    let (mut list, mut json) = (None, None);
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -227,6 +227,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
                 })
             }
             "--xlsx" => xlsx = Some(it.next().context("--xlsx needs a file")?.clone()),
+            "--json" => json = Some(it.next().context("--json needs a file")?.clone()),
             "--floor" => floor = it.next().context("--floor needs a name")?.clone(),
             "--items" => list = Some(item_list(it.next().context("--items needs a workbook")?)?),
             "--setup" => {
@@ -302,6 +303,35 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
     if !found.open_tags.is_empty() {
         let list: Vec<&str> = found.open_tags.iter().map(|&i| plan.labels[i].text.as_str()).collect();
         println!("tags not in an enclosed space: {}", list.join(" | "));
+    }
+    // The rooms as data, for checking them against another measure: where
+    // each tag is written, each outline, and the layers the walls came from.
+    if let Some(out) = &json {
+        let layers: Vec<&str> =
+            d.layers.iter().map(|l| l.name.as_str()).filter(|n| etk_rooms::is_boundary_layer(n)).collect();
+        let rooms: Vec<_> = found
+            .rooms
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "number": r.number, "name": r.name, "area_m2": r.area_m2, "perimeter_m": r.perimeter_m,
+                    "tags": r.labels.iter().map(|&i| plan.labels[i].at).collect::<Vec<_>>(),
+                    "outline": r.outline,
+                })
+            })
+            .collect();
+        let untagged: Vec<_> =
+            found.untagged.iter().map(|s| serde_json::json!({ "area_m2": s.area_m2, "outline": s.outline })).collect();
+        let open: Vec<_> = found
+            .open_tags
+            .iter()
+            .map(|&i| serde_json::json!({ "text": plan.labels[i].text, "at": plan.labels[i].at }))
+            .collect();
+        let all = serde_json::json!({
+            "view": [area.min[0], area.min[1], area.max[0], area.max[1]], "unit_m": unit_m, "wall_layers": layers,
+            "rooms": rooms, "untagged": untagged, "open_tags": open, "closures": found.closures,
+        });
+        std::fs::write(out, serde_json::to_string(&all)?).with_context(|| format!("could not write {out}"))?;
     }
     // Two copies of one floor in view count its rooms twice.
     let tags = setup.as_ref().map_or(&[][..], |s| &s.tags);
