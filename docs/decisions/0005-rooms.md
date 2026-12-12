@@ -459,3 +459,15 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - D09 changes in other ways too. Doors left open fall from 4 to 0. Openings with no door to check go from 4 to 9: alcoves that a dimension had closed off, now open to their room.
   - D04: two roof terraces gain 7.14 m² each. D07: a 0.24 m² sliver cut by a dimension is gone. Nothing else changes on the 33 drawings.
   - A test writes a drawing with a wall and a dimension, both on the wall layer, with the dimension's picture in its block. Every line of the dimension is marked, and the wall is not. Without the block check, the test fails.
+
+## Update, 12 Dec 2026 (later): a wall stopping a few centimetres short of another's face meets it
+
+- Found by: the picture review of D29. Two of the ten WC cubicles in a toilet block were not measured at all, not even as spaces with no tag.
+- Cause: the partition between the two cubicles is drawn with both faces stopping 47 mm short of the outer wall's face, and its end is left open. The two cubicles were one space through that slot. The space averaged less than 0.5 m wide, so it was dropped as a sliver.
+- Rule: when a wall's two faces end level and a few centimetres (up to `join_m`, 0.1 m) short of one line drawn across both their ends, each face is carried on to that line. This is the same as a break of a few centimetres in a straight line, which is already joined.
+- Limits, so the rule cannot read something else as a wall:
+  - The faces are more than three quarters of `join_m` apart (7.5 cm). Thinner is a door's leaf or a frame, which stops short of its swing's arc. A first version had no such limit. It closed a door's swing off a living room on D01, D25 and D37 (16.57 → 15.83 m²).
+  - The line across is a wall's face: at least as long as the thickest wall is thick, and running on past both faces.
+  - A single line stopping short, such as a step's edge, is left as drawn.
+- Result: D29's two cubicles are listed, 1.59 m² each. No room changes on any of the 33 drawings, and nothing else in the named-mode report changes.
+- A test draws the partition stopping short, open and capped, and checks four cases are left alone: a single line, a wall stopping 15 cm short, a door's leaf, and a face too short to be a wall's. Without the rule, the test fails.

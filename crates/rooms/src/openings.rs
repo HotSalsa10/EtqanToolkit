@@ -16,7 +16,10 @@
 //! openings, so a longer piece means the gap is in that wall.
 //!
 //! Breaks of a few centimetres in a straight line (drafting gaps, glazing
-//! broken at its mullions) are joined whatever is around them.
+//! broken at its mullions) are joined whatever is around them. So is a wall
+//! stopping a few centimetres short of another wall's face: both its faces
+//! stop short of one line that runs across their ends, and each is carried on
+//! to it.
 //!
 //! Then the doors drawn are read ([`at_doors`]): a door's swing says where an
 //! opening is, which the lines of the walls alone can only suggest.
@@ -432,6 +435,11 @@ type Span = (f64, f64, f64, [f64; 2], [f64; 2]);
 /// posts).
 type Gap = (f64, f64, f64, f64, [[f64; 2]; 2], [bool; 2]);
 
+/// The end of a piece of line a few centimetres short of a line across its
+/// way: the line's offset, the end's place along it, whether the piece runs
+/// out forward, the end, and where its way meets the line across.
+type ShortEnd = (f64, f64, bool, [f64; 2], [f64; 2]);
+
 fn close_parallel(
     lines: &[[[f64; 2]; 2]],
     group: &[usize],
@@ -458,6 +466,7 @@ fn close_parallel(
     // view along it, which more of the drawing in view can move.
     let mut gaps: Vec<Gap> = Vec::new();
     let mut solid: Vec<(f64, f64, f64)> = Vec::new();
+    let mut short: Vec<ShortEnd> = Vec::new();
     let mut i = 0;
     while i < spans.len() {
         let mut j = i + 1;
@@ -480,6 +489,14 @@ fn close_parallel(
             }
         }
         solid.extend(pieces.iter().map(|p| (offset, p.0, p.1)));
+        for &(s, e, start, end) in &pieces {
+            for (t, on, p) in [(s, false, start), (e, true, end)] {
+                let way = if on { d } else { [-d[0], -d[1]] };
+                if let Some(h) = grid.ray(lines, p, way, join, tol) {
+                    short.push((offset, t, on, p, [p[0] + way[0] * h, p[1] + way[1] * h]));
+                }
+            }
+        }
         let gap_after = |k: usize| k + 1 < pieces.len() && pieces[k + 1].0 - pieces[k].1 <= max;
         // A gap a wall runs across is no gap between the posts of a screen:
         // a party wall between two columns, one in each room.
@@ -568,6 +585,36 @@ fn close_parallel(
         {
             out.push([p, q]);
             out.extend(at_p.into_iter().chain(at_q));
+        }
+    }
+
+    // A wall that stops a few centimetres short of another wall's face meets
+    // it: its two faces end level and short of one line drawn across both
+    // their ends (D29: a partition between two cubicles drawn 47 mm short of
+    // the outer wall, which joined the two through the slot and lost both).
+    // The faces are further apart than three quarters of `join` and no
+    // further than the thickest wall: thinner is a door's leaf or a frame,
+    // which stops short of its swing's arc. The line across is a wall's face:
+    // as long as the thickest wall is thick and running on past both faces.
+    // A line on its own stopping short (a step's edge, say) is left as drawn.
+    let face_across = |a: [f64; 2], b: [f64; 2], apart: f64| {
+        grid.near(a, b).any(|i| {
+            let [c, e] = lines[i];
+            let len = super::dist(c, e);
+            let u = [(e[0] - c[0]) / len, (e[1] - c[1]) / len];
+            let along = |x: [f64; 2]| (x[0] - c[0]) * u[0] + (x[1] - c[1]) * u[1];
+            let (lo, hi) = (along(a).min(along(b)), along(a).max(along(b)));
+            len >= wall && seg_dist(a, c, e) <= tol && seg_dist(b, c, e) <= tol && lo > apart && len - hi > apart
+        })
+    };
+    for &(offset, t, on, p, hit) in &short {
+        let from = short.partition_point(|s| s.0 < offset - wall);
+        let meets = short[from..].iter().take_while(|s| s.0 <= offset + wall).any(|&(o, u, way, _, at)| {
+            let apart = (o - offset).abs();
+            way == on && apart > 0.75 * join && (u - t).abs() <= join && face_across(hit, at, apart)
+        });
+        if meets {
+            out.push([p, hit]);
         }
     }
 }
@@ -1619,5 +1666,37 @@ mod tests {
     fn near_tol(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
         let same = |p: [f64; 2], q: [f64; 2]| super::super::dist(p, q) < 1e-6;
         (same(a[0], b[0]) && same(a[1], b[1])) || (same(a[0], b[1]) && same(a[1], b[0]))
+    }
+
+    #[test]
+    fn a_wall_stopping_just_short_of_a_wall_face_meets_it() {
+        // An outer wall's face along x = 0; a partition 0.15 thick, its end
+        // left open, stops 47 mm short of it.
+        let mut lines = vec![
+            [[0.0, -2.0], [0.0, 2.0]],
+            [[-0.2, -2.0], [-0.2, 2.0]],
+            [[0.047, -0.075], [1.5, -0.075]],
+            [[0.047, 0.075], [1.5, 0.075]],
+        ];
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().any(|&l| near_tol(l, [[0.047, -0.075], [0.0, -0.075]])), "{out:?}");
+        assert!(out.iter().any(|&l| near_tol(l, [[0.047, 0.075], [0.0, 0.075]])), "{out:?}");
+        // Capped, the same.
+        lines.push([[0.047, -0.075], [0.047, 0.075]]);
+        assert_eq!(close(&lines, 0.002, 0.1, 6.0, 1.0).len(), 2);
+        // A single line stopping short, or a wall stopping further off, is left as drawn.
+        let single = vec![lines[0], lines[1], lines[2]];
+        assert!(close(&single, 0.002, 0.1, 6.0, 1.0).is_empty());
+        let far: Vec<_> =
+            lines[..4].iter().map(|&[a, b]| if a[0] > 0.0 { [[0.15, a[1]], b] } else { [a, b] }).collect();
+        assert!(close(&far, 0.002, 0.1, 6.0, 1.0).is_empty());
+        // A door's leaf, 40 mm thick, stopping short of its swing's arc (drawn
+        // in pieces), or anything stopping short of a line no longer than a
+        // wall is thick, is left as drawn.
+        let leaf = vec![lines[0], lines[1], [[0.047, -0.02], [0.9, -0.02]], [[0.047, 0.02], [0.9, 0.02]]];
+        assert!(close(&leaf, 0.002, 0.1, 6.0, 1.0).is_empty());
+        let stub = vec![[[0.0, -0.3], [0.0, 0.3]], lines[2], lines[3]];
+        assert!(close(&stub, 0.002, 0.1, 6.0, 1.0).is_empty());
     }
 }
