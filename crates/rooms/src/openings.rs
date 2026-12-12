@@ -187,7 +187,7 @@ pub(crate) fn headed(
 const SAME_ANGLE: f64 = 1e-4;
 
 /// A door's leaf is this wide, in metres.
-const LEAF_M: [f64; 2] = [0.5, 1.6];
+pub(crate) const LEAF_M: [f64; 2] = [0.5, 1.6];
 
 /// A swing's ends stand no further than this from the walls its door hangs
 /// in, in metres: the depth of a frame.

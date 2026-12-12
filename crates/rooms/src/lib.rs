@@ -383,13 +383,57 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     for qi in sheets {
         open_tags.append(&mut tags_of[qi]);
     }
+    let closed: Vec<[[f64; 2]; 2]> =
+        closures.iter().filter(|l| l.iter().all(|p| grid.holds(*p))).map(|[a, b]| [local(*a), local(*b)]).collect();
+    // Open air round a floor: a space the floor's plan stands free in,
+    // covering at least half of it, that no door or doorway opens onto, and
+    // whose tags name no room. D22 draws its first floor inside the plot's
+    // wall, with the pool below named in the air over it. A roof is a floor,
+    // and a yard has the house's doors and gates on it. Where the plan
+    // touches the line round it, the space between is open air or a lower
+    // roof (D07), which the lines alone don't tell apart: it stays.
+    let doors: Vec<[f64; 2]> = (plan.swings.iter())
+        .filter(|w| (openings::LEAF_M[0]..=openings::LEAF_M[1]).contains(&(dist(w.hinge, w.ends[0]) * s.unit_m)))
+        .filter(|w| grid.holds(w.hinge))
+        .map(|w| local(w.hinge))
+        .collect();
+    for (qi, q) in holes.iter().enumerate() {
+        let named_room = |li: &usize| {
+            let text = &plan.labels[*li].text;
+            is_room_word(text) || text.to_uppercase().contains("ROOF")
+        };
+        if tags_of[qi].is_empty() || tags_of[qi].iter().any(named_room) {
+            continue;
+        }
+        let mut plans: Vec<usize> = (holes.iter().enumerate())
+            .filter(|&(ri, r)| !tags_of[ri].is_empty() && r.shape != q.shape && q.holds(r))
+            .map(|(_, r)| r.shape)
+            .filter(|&si| contains(&q.contour, shapes[si][0][0]))
+            .collect();
+        plans.sort_unstable();
+        plans.dedup();
+        let cover: f64 = plans.iter().map(|&si| signed_area(&shapes[si][0]).abs()).sum();
+        if plans.is_empty() || cover < q.area - cover {
+            continue;
+        }
+        let rings: Vec<Hole> = std::iter::once(Hole::new(q.shape, q.contour.clone()))
+            .chain(plans.iter().map(|&si| Hole::new(si, shapes[si][0].clone())))
+            .collect();
+        let door = doors.iter().any(|&h| {
+            rings.iter().any(|r| {
+                let n = r.contour.len();
+                (0..n).any(|i| segment_distance(h, r.contour[i], r.contour[(i + 1) % n]) <= wall)
+            })
+        });
+        if !door && !rings.iter().any(|r| entered(r, &closed, width, join, wall)) {
+            open_tags.append(&mut tags_of[qi]);
+        }
+    }
     open_tags.sort_unstable();
     let is_room: Vec<bool> = tags_of.iter().map(|t| !t.is_empty()).collect();
 
     let half = width / 2.0;
     let fill = (s.fill_m / 2.0 + FILL_SPARE_M) / s.unit_m;
-    let closed: Vec<[[f64; 2]; 2]> =
-        closures.iter().filter(|l| l.iter().all(|p| grid.holds(*p))).map(|[a, b]| [local(*a), local(*b)]).collect();
     let m2 = s.unit_m * s.unit_m;
     let mut rooms = Vec::new();
     // Shapes are measured on the lines' centres, as AutoCAD measures a
@@ -1638,6 +1682,28 @@ mod tests {
         let found = find(&Plan { lines: [lines, walls].concat(), labels, ..Plan::default() }, &Settings::new(1.0));
         assert_eq!(found.rooms.len(), 3, "{:?}", found.rooms.iter().map(|r| &r.number).collect::<Vec<_>>());
         assert!(found.open_tags.is_empty());
+    }
+
+    #[test]
+    fn the_air_round_a_floor_is_no_room() {
+        // A floor of two rooms standing free inside the plot's wall, with
+        // the pool below named in the air beside it.
+        let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+        lines.push([[5.0, 0.0], [5.0, 8.0]]);
+        lines.extend(rect(-1.5, -1.5, 11.5, 9.5));
+        let labels = vec![label("G-1", 2.5, 4.0), label("G-2", 7.5, 4.0), label("Pool", 5.0, -0.75)];
+        let plan = Plan { lines, labels, ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 2, "{:?}", found.rooms.iter().map(|r| &r.name).collect::<Vec<_>>());
+        assert_eq!(found.open_tags, vec![2]);
+        // A door opening onto it: a yard.
+        let door = Swing { hinge: [2.0, 0.0], ends: [[2.0, -0.9], [2.9, 0.0]], leaf: None };
+        let found = find(&Plan { swings: vec![door], ..plan.clone() }, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 3);
+        // Named as a roof: a floor.
+        let mut roof = plan;
+        roof.labels[2].text = "ROOF".into();
+        assert_eq!(find(&roof, &Settings::new(1.0)).rooms.len(), 3);
     }
 
     #[test]

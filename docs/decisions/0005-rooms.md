@@ -563,3 +563,11 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - The second face matters: a hall whose wall is drawn as two closed lines, one per face, round two blocks of rooms is still a room.
 - Results on 33 drawings: only those two frames change. D09's yard names are now listed as not measured; D08's store tags are not, as they are no room words ("STORFE", a number and fragments).
 - A test draws two plans in a frame of one line with a tag in the frame (no room, tag listed), and the same in a hall walled by two closed lines 0.2 apart (a room).
+
+## Update, 12 Dec 2026 (night): the air round a floor is no room
+
+- D22 draws its first floor inside the plot's wall, and the pool on the ground floor is named in the air beside the house. That air was measured as a room of 312 m² on every copy, unflagged, and it hid the spaces with no door inside it (the void over the lobby, shafts) from the list of spaces.
+- Now a tagged space that the floor's plan stands free in, covering at least half of it, that no door (a swing of a door's size hinged within a wall's thickness of its outline or the plan's) or doorway closed on both faces opens onto, and whose tags name no room (no room word, nor ROOF), is no room. Its tags are listed as not measured by the usual rule, and it as a space, so the spaces inside it are listed too.
+- A yard has the house's doors and gates on it, and a roof is named as one, so both stay. Where the plan touches the line round it, the space between is open air (D22's roof sheet, the pool again, 289 m² ×3) or a lower roof (D07, named by a window's tag in the default names): the lines alone don't tell them apart, so the rule waits for a plan standing free. D22's roof sheet stays on the open list.
+- Results on 33 drawings: only D22's first-floor copies change (4 × 312.33 m²). On its first floor the void, the shafts and two hatched areas are now listed as spaces.
+- A test draws a floor of two rooms standing free in a plot's wall, the pool named beside it (no room); with a door onto the space (a room: a yard); named ROOF (a room).
