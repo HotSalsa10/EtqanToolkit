@@ -571,3 +571,11 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - A yard has the house's doors and gates on it, and a roof is named as one, so both stay. Where the plan touches the line round it, the space between is open air (D22's roof sheet, the pool again, 289 m² ×3) or a lower roof (D07, named by a window's tag in the default names): the lines alone don't tell them apart, so the rule waits for a plan standing free. D22's roof sheet stays on the open list.
 - Results on 33 drawings: only D22's first-floor copies change (4 × 312.33 m²). On its first floor the void, the shafts and two hatched areas are now listed as spaces.
 - A test draws a floor of two rooms standing free in a plot's wall, the pool named beside it (no room); with a door onto the space (a room: a yard); named ROOF (a room).
+
+## Update, 12 Dec 2026 (night): a doorway at a gap's end
+
+- D04's ground-floor lift: its door's jamb returns, across the wall the door is in, stood level with a column's edges in the wall across the shaft. The two gaps were paired as a wall's two faces, and two closing lines cut the shaft to a strip of 0.8 m: Lift 1.28 m² instead of 3.20 (its four twins measure 3.20), unflagged.
+- A pair is now refused where an end is a doorway: the wall the gap runs up to has an opening the band's width through both its faces there (nothing drawn into the band from either face, both faces running on away from it, nothing in line inside it), and at the other end a line runs through or there is a doorway too. The short pieces are then the opening's jambs, not a wall's ends.
+- Both faces matter: a doorway in one face only (a partition drawn across a trimmed wall) is no opening through the wall, and stays closed. So do small enclosures whose mouth is in line with a door's jamb only (D09).
+- Results on 33 drawings: only D04's lift changes in the rooms (3.20 m²). One of two twin lines across a small lobby's mouth beside it goes; the other still closes it (1.30 → 1.43 m², untagged).
+- A test draws the shaft with its door's jambs level with a column's edges across it: no line across the shaft, and the door is closed.
