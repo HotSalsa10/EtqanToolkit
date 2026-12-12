@@ -285,3 +285,18 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - The unit test of two doors facing each other across a corridor now finds the corridor whole from the lines alone. It had recorded the old cut as a known limit.
   - 192 unit tests in `etk-rooms`, 1 new.
 - **Known gap.** A real partition thinner than 0.1 m whose opening is as wide as the room, with the room's walls running straight past it, now stays open.
+
+## Update, 12 Dec 2026: a tag with a leader names the room its line points to
+
+- **Why.** The picture check found four rooms on D02 that were never measured and never flagged: a stair hall of 37 m², the women's toilets, a toilet block and a store. These rooms are too small or too full to hold their tag, so it is written outside them, in a box, with a line from the box to a dot inside the room. The tool read each tag where it is written and joined it to whatever room it stood in, so the main hall read "G-9 + G-12 + G-2".
+- **Decision.** A line on the tags' layer is a leader when it runs from near a tag to a dot on that layer and is at least two text heights long. "Near" means within one and a half text heights, to allow for the box drawn round a number. A dot is a filled patch, about round and no wider than the tallest text. The tag, with the lines written beside it, names the room the dot is in. The texts stay where they are drawn, so names read as before; only finding the room uses the dot (`Plan::leads`, `Plan::tag_at`).
+- **Evidence.**
+  - D02: rooms go from 24 to 28. The stair hall (37.33 m²), the women's toilets (8.69), the toilet block (9.71) and the store (5.64) are measured, the hall reads G-2 alone and the corridor G-4. Space with no tag drops from 115.6 m² to 54.5.
+  - D01: the same on its copies of that floor, plus seven small toilets and basin rooms drawn the same way, three copies each. Rooms go from 352 to 381; one copy of each new room was checked by picture. Four more openings are listed to check, all doorways of the new rooms with no door drawn.
+  - The traced take-off: the corridor tracing over G-4 and G-22 now matches to 0.09%. It was +4.05%, with the toilet block's tag inside it. The store and its corridor are compared for the first time: 29.37 m² against the tracing's 30.29, which takes in the wall between the two stair flights and a strip at the store's foot.
+  - The other 31 drawings: nothing changes.
+  - 193 unit tests in `etk-rooms`, 1 new.
+- **Known gaps.**
+  - A toilet block's tag measures only its lobby. Each cubicle is a closed space of its own with no tag.
+  - A setup saved before this change types rooms by their old numbers ("G-9 + G-12 + G-2"), so those rooms come out untyped until typed again.
+  - A leader that ends in an arrowhead instead of a dot, or bends more than twice, is not followed.

@@ -232,12 +232,13 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     // Each tag goes to the smallest space it is in.
     let mut tags_of: Vec<Vec<usize>> = vec![Vec::new(); holes.len()];
     let mut open_tags = Vec::new();
-    for (li, label) in plan.labels.iter().enumerate() {
-        let p = local(label.at);
+    for li in 0..plan.labels.len() {
+        let at = plan.tag_at(li);
+        let p = local(at);
         let best = holes
             .iter()
             .enumerate()
-            .filter(|(_, h)| grid.holds(label.at) && h.boxes_overlap(p, p) && contains(&h.contour, p))
+            .filter(|(_, h)| grid.holds(at) && h.boxes_overlap(p, p) && contains(&h.contour, p))
             .min_by(|a, b| a.1.area.total_cmp(&b.1.area))
             .map(|(i, _)| i);
         match best {
@@ -478,7 +479,7 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     let mut found = Found { closures: base.closures, doubts: base.doubts, crowded: base.crowded, ..Found::default() };
     for (sh, outlined) in shapes.into_iter().zip(outlined) {
         let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
-        let tags: Vec<usize> = (0..plan.labels.len()).filter(|&i| within(&sh, local(&plan.labels[i].at))).collect();
+        let tags: Vec<usize> = (0..plan.labels.len()).filter(|&i| within(&sh, local(&plan.tag_at(i)))).collect();
         let perimeter: f64 = sh.iter().map(|c| perimeter(c)).sum();
         if tags.is_empty() {
             spaces.push(sh);

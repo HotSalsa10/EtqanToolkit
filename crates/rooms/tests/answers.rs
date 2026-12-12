@@ -181,7 +181,7 @@ fn room_areas_match_the_engineers_traced_take_off() {
             for lp in &loops {
                 let lp: Vec<[f64; 2]> = lp.iter().map(|p| [p[0] - dx, p[1] - dy]).collect();
                 let rooms: Vec<&etk_rooms::Room> =
-                    found.rooms.iter().filter(|r| r.labels.iter().any(|&i| contains(&lp, plan.labels[i].at))).collect();
+                    found.rooms.iter().filter(|r| r.labels.iter().any(|&i| contains(&lp, plan.tag_at(i)))).collect();
                 if rooms.is_empty() {
                     continue;
                 }

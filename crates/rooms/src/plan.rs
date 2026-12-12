@@ -10,6 +10,9 @@ use etk_drawing::{Drawing, Rect, Seg, flags, to_drawing};
 pub struct Plan {
     pub lines: Vec<[[f64; 2]; 2]>,
     pub labels: Vec<Label>,
+    /// Tags written away from their room, each with the point in the room
+    /// that its leader points to ([`Plan::tag_at`]).
+    pub leads: Vec<(usize, [f64; 2])>,
     /// Lines the engineer drew across spaces ([`crate::boq::Setup`]): they
     /// divide spaces like walls do, but are never walls themselves.
     pub splits: Vec<[[f64; 2]; 2]>,
@@ -19,6 +22,14 @@ pub struct Plan {
     /// The door swings drawn: where one hangs in the walls, that is an
     /// opening, and its jambs are not a wall's face ([`crate::openings`]).
     pub swings: Vec<Swing>,
+}
+
+impl Plan {
+    /// Where tag `i` names a room: at the dot its leader points to, else
+    /// where it is written.
+    pub fn tag_at(&self, i: usize) -> [f64; 2] {
+        self.leads.iter().find(|(j, _)| *j == i).map_or(self.labels[i].at, |&(_, p)| p)
+    }
 }
 
 /// The swing of a door's leaf as drawn: part of a circle about the hinge.
@@ -92,8 +103,99 @@ pub fn is_tag_layer(name: &str) -> bool {
 /// don't change when a layer is switched off.
 pub fn plan(d: &Drawing, area: Rect) -> Plan {
     let tag: Vec<bool> = d.layers.iter().map(|l| is_tag_layer(&l.name)).collect();
-    let labels = texts_in(d, area).filter(|(i, _)| tag[d.texts.layer[*i] as usize]).map(|(_, l)| l).collect();
-    Plan { lines: lines_in(d, area), labels, swings: swings_in(d, area), ..Plan::default() }
+    let labels: Vec<Label> =
+        texts_in(d, area).filter(|(i, _)| tag[d.texts.layer[*i] as usize]).map(|(_, l)| l).collect();
+    let layers: Vec<usize> = (0..d.layers.len()).filter(|&l| tag[l]).collect();
+    let leads = leaders(d, area, &layers, &labels);
+    Plan { lines: lines_in(d, area), labels, leads, swings: swings_in(d, area), ..Plan::default() }
+}
+
+/// Tags drawn away from their room, where there is no space for them, with
+/// a line on their own layer from the tag to a dot in the room they name
+/// (D02's G-9, G-12, G-31 and G-32). Such a tag names the room the dot is in:
+/// each of its lines, the ones written beside each other, with the dot. The
+/// texts stay where they are, so they read as before. A dot is a filled patch
+/// on the tags' layer, about round and no wider than their tallest text; the
+/// line runs from near a text's box (within one and a half times its height:
+/// the box drawn round a number) to the dot, two text heights or more.
+fn leaders(d: &Drawing, area: Rect, layers: &[usize], labels: &[Label]) -> Vec<(usize, [f64; 2])> {
+    let mut leads = Vec::new();
+    let tall = labels.iter().map(|l| l.height).fold(0.0, f64::max);
+    if tall <= 0.0 || layers.is_empty() {
+        return leads;
+    }
+    let on = |l: u16| layers.contains(&usize::from(l));
+    let inside = |p: [f64; 2]| p[0] >= area.min[0] && p[0] <= area.max[0] && p[1] >= area.min[1] && p[1] <= area.max[1];
+    let f = &d.fills;
+    let dots: Vec<([f64; 2], f64)> = (0..f.layer.len())
+        .filter(|&i| on(f.layer[i]))
+        .filter_map(|i| {
+            let mut r = Rect::EMPTY;
+            for &p in &f.tris[f.tri_off[i] as usize..f.tri_off[i + 1] as usize] {
+                r.include(p);
+            }
+            let (w, h) = (r.max[0] - r.min[0], r.max[1] - r.min[1]);
+            let round = w > 0.0 && h > 0.0 && w.max(h) <= tall && w.max(h) <= 2.0 * w.min(h);
+            (round && inside(r.center())).then(|| (r.center(), w.max(h) / 2.0))
+        })
+        .collect();
+    if dots.is_empty() {
+        return leads;
+    }
+    let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // How far `p` stands outside a text's box, its width guessed as in `beside`.
+    let off_box = |l: &Label, p: [f64; 2]| {
+        let half_width = 0.4 * l.height * l.text.trim().chars().count() as f64;
+        let dx = ((p[0] - l.at[0]).abs() - half_width).max(0.0);
+        let dy = ((p[1] - l.at[1]).abs() - l.height / 2.0).max(0.0);
+        dx.hypot(dy)
+    };
+    let s = &d.strokes;
+    let mut pointed: Vec<(usize, [f64; 2])> = Vec::new();
+    for i in 0..s.len() {
+        if !on(s.layer[i]) || s.flags[i] & (flags::DOT | flags::HATCH) != 0 {
+            continue;
+        }
+        let pts = &s.points[s.pt_off[i] as usize..s.pt_off[i + 1] as usize];
+        if !(2..=4).contains(&pts.len()) {
+            continue;
+        }
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        for (start, end) in [(a, b), (b, a)] {
+            let Some(&(dot, _)) = dots.iter().find(|(c, r)| dist(end, *c) <= 1.5 * r) else { continue };
+            let nearest = (0..labels.len())
+                .filter(|&j| off_box(&labels[j], start) <= 1.5 * labels[j].height)
+                .min_by(|&x, &y| off_box(&labels[x], start).total_cmp(&off_box(&labels[y], start)));
+            if let Some(j) = nearest
+                && dist(start, end) >= 2.0 * labels[j].height
+            {
+                pointed.push((j, dot));
+            }
+        }
+    }
+    let mut led = vec![false; labels.len()];
+    for (j, dot) in pointed {
+        if led[j] {
+            continue;
+        }
+        // The tag's lines: those written beside each other, from line `j` on.
+        let mut group = vec![j];
+        let mut k = 0;
+        while k < group.len() && group.len() < 6 {
+            let g = group[k];
+            for m in 0..labels.len() {
+                if !led[m] && !group.contains(&m) && beside(&labels[g], &labels[m]) {
+                    group.push(m);
+                }
+            }
+            k += 1;
+        }
+        for &m in &group {
+            leads.push((m, dot));
+            led[m] = true;
+        }
+    }
+    leads
 }
 
 /// The boundary lines of `d` reaching into `area`.
@@ -280,7 +382,13 @@ pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>, max_lines: usiz
             }
         }
     };
-    (Plan { lines, labels, swings: swings_in(d, area), ..Plan::default() }, names)
+    let layers = match &names {
+        Names::Named(ls) => ls.clone(),
+        Names::Guessed(l) | Names::Chosen(Some(l)) => vec![*l],
+        Names::Chosen(None) | Names::NotFound => Vec::new(),
+    };
+    let leads = leaders(d, area, &layers, &labels);
+    (Plan { lines, labels, leads, swings: swings_in(d, area), ..Plan::default() }, names)
 }
 
 /// The texts on `layer`. On a layer not named for tags, only those that
@@ -855,6 +963,64 @@ mod tests {
         );
         let p = plan(&d, Rect::new([-1.0, -1.0], [20.0, 20.0]));
         assert_eq!(p.lines, vec![[[0.0, 0.0], [10.0, 0.0]], [[10.0, 0.0], [10.0, 5.0]], [[5.0, 5.0], [50.0, 5.0]]]);
+    }
+
+    /// Three rooms; tag "G-9" and its name written in the middle one, with a
+    /// line on the tags' layer from the tag to the right-hand room, ending in
+    /// a filled dot there when `dot`.
+    fn tag_with_leader(dot: bool) -> Drawing {
+        let mut d = three_rooms_on(
+            ["A-AREA-IDEN", "DOORS", "NOTES"],
+            &[(1, "G-1", [2.0, 2.0]), (1, "G-9", [6.0, 2.0]), (1, "STORE", [6.0, 1.6])],
+        );
+        let s = &mut d.strokes;
+        let start = s.points.len() as u32;
+        s.points.extend([[6.0, 2.3], [10.0, 2.3]]);
+        if s.pt_off.is_empty() {
+            s.pt_off.push(0);
+        }
+        s.pt_off.push(start + 2);
+        if s.seg_off.is_empty() {
+            s.seg_off.push(0);
+        }
+        s.seg_off.push(*s.seg_off.last().unwrap());
+        s.layer.push(1);
+        s.rgba.push([255; 4]);
+        s.flags.push(0);
+        s.source.push(0);
+        if dot {
+            let f = &mut d.fills;
+            if f.tri_off.is_empty() {
+                f.tri_off.push(0);
+            }
+            f.tris.extend([[9.95, 2.25], [10.05, 2.25], [10.05, 2.35], [9.95, 2.25], [10.05, 2.35], [9.95, 2.35]]);
+            f.tri_off.push(f.tris.len() as u32);
+            f.layer.push(1);
+            f.rgba.push([255; 4]);
+            f.aci7.push(false);
+            f.source.push(0);
+        }
+        d
+    }
+
+    #[test]
+    fn a_tag_with_a_leader_names_the_room_its_dot_is_in() {
+        let area = Rect::new([-1.0, -1.0], [13.0, 5.0]);
+        let p = plan(&tag_with_leader(true), area);
+        // The texts stay where they are written.
+        assert_eq!(p.labels[1].at, [6.0, 2.0]);
+        let found = crate::find(&p, &crate::Settings::new(1.0));
+        let named = |n: &str| found.rooms.iter().find(|r| r.number == n).map(|r| (r.name.clone(), r.outline[0][0]));
+        let (name, corner) = named("G-9").expect("G-9 is measured");
+        assert_eq!(name, "STORE");
+        assert!(corner[0] >= 7.9, "in the right-hand room: {corner:?}");
+        assert_eq!(found.rooms.len(), 2, "the middle room has no tag of its own");
+        // Without the dot, the line is no leader: G-9 names the middle room.
+        let p = plan(&tag_with_leader(false), area);
+        assert!(p.leads.is_empty());
+        let found = crate::find(&p, &crate::Settings::new(1.0));
+        let (_, corner) = found.rooms.iter().find(|r| r.number == "G-9").map(|r| (0, r.outline[0][0])).unwrap();
+        assert!((3.9..=8.1).contains(&corner[0]), "{corner:?}");
     }
 
     #[test]
