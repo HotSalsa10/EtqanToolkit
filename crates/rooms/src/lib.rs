@@ -713,10 +713,19 @@ fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
         .flatten()
         .copied()
         .collect();
+    // A number with words either side of it on its row is inside the name
+    // ("قاعة - 560 مقعد": a capacity), never the room's number.
+    let word = |i: usize| !is_room_number(&label(i).text) && label(i).text.chars().any(char::is_alphabetic);
+    let mut inside = Vec::new();
     let ids: Vec<usize> = rows
         .into_iter()
         .flat_map(|mut row| {
             row.sort_by(|&a, &b| label(b).at[0].total_cmp(&label(a).at[0]));
+            for j in 1..row.len() {
+                if row[..j].iter().any(|&i| word(i)) && row[j + 1..].iter().any(|&i| word(i)) {
+                    inside.push(row[j]);
+                }
+            }
             row
         })
         .collect();
@@ -737,7 +746,7 @@ fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
         } else if any_alone {
             alone(i)
         } else {
-            is_room_number(&label(i).text)
+            is_room_number(&label(i).text) && !inside.contains(&i)
         }
     });
     let text = |i: usize| label(i).text.trim().to_string();
@@ -1461,6 +1470,12 @@ mod tests {
         let plan = Plan { labels: tag[..2].to_vec(), ..plan };
         let room = &find(&plan, &Settings::new(1.0)).rooms[0];
         assert_eq!((room.number.as_str(), room.name.as_str()), ("1", "غرفة"));
+        // But not with words either side of it: "قاعة - 560 مقعد", a capacity
+        // inside the name, read right to left.
+        let words = [("قاعة", 7.0), ("-", 6.2), ("560", 5.6), ("مقعد", 4.8)];
+        let plan = Plan { labels: words.iter().map(|&(t, x)| label(t, x, 6.0)).collect(), ..plan };
+        let room = &find(&plan, &Settings::new(1.0)).rooms[0];
+        assert_eq!((room.number.as_str(), room.name.as_str()), ("", "قاعة - 560 مقعد"));
     }
 
     #[test]

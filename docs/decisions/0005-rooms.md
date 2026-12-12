@@ -384,3 +384,12 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - On the house drawing D07 (not yet read reliably), two spaces named by window tags grow by 0.25 and 0.64 m².
   - Nothing else on the 33 drawings changes.
   - 204 unit tests in `etk-rooms`, 1 new: two rooms with a party wall between their free columns. Without the check it fails.
+
+## Update, 12 Dec 2026 (later): a number with words either side of it is part of the name
+
+- **Why.** The picture review of D01 found a hall in a copy of the plan with no lettered number, numbered "560": its tag reads "the hall's name - 560 seats", in four pieces on one row. With no other number, the bare one on a row with words was taken as the number (the update above keeps that for "Room 5").
+- **Decision.** A number with words before and after it on its row, in reading order, is inside the name, never the room's number. One at either end of the row can still be.
+- **Evidence.**
+  - The hall's four copies (D01 twice, D25, D37) read with no number and "560" in their name.
+  - No other name or room on the 33 drawings changes.
+  - The unit test for digits in names gains the case.
