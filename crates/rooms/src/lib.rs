@@ -261,7 +261,7 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         let p = perimeter(&h.contour);
         2.0 * (h.area + width / 2.0 * p) / p * s.unit_m >= NARROWEST_M
     };
-    let space_of: Vec<Option<usize>> = (0..plan.labels.len())
+    let smallest: Vec<Option<usize>> = (0..plan.labels.len())
         .map(|li| {
             let at = plan.tag_at(li);
             let p = local(at);
@@ -270,10 +270,14 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
                 .enumerate()
                 .filter(|(_, h)| grid.holds(at) && h.boxes_overlap(p, p) && contains(&h.contour, p))
                 .min_by(|a, b| a.1.area.total_cmp(&b.1.area))
-                .filter(|(_, h)| roomy(h))
                 .map(|(i, _)| i)
         })
         .collect();
+    let space_of: Vec<Option<usize>> = smallest.iter().map(|&i| i.filter(|&i| roomy(&holes[i]))).collect();
+    // A sliver a tag lies in is no room, but no cavity to fill either: a
+    // room is measured round it as round a room.
+    let mut named = vec![false; holes.len()];
+    smallest.iter().flatten().for_each(|&i| named[i] = true);
     let mut tags_of: Vec<Vec<usize>> = vec![Vec::new(); holes.len()];
     let mut open_tags = Vec::new();
     for (li, best) in space_of.iter().enumerate().filter(|&(li, _)| !spare[li]) {
@@ -366,10 +370,10 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
                 continue;
             }
             if room.holds(q) {
-                if is_room[qi] || (is_space(q, half, s.unit_m) && entered(q, &closed, width, join, wall)) {
+                if is_room[qi] || named[qi] || (is_space(q, half, s.unit_m) && entered(q, &closed, width, join, wall)) {
                     cut.extend(offset(&shapes[q.shape][0], -half).into_iter().flatten());
                 }
-            } else if (is_room[qi] || is_space(q, half, s.unit_m))
+            } else if (is_room[qi] || named[qi] || is_space(q, half, s.unit_m))
                 && q.boxes_overlap([room.min[0] - fill, room.min[1] - fill], [room.max[0] + fill, room.max[1] + fill])
             {
                 cut.extend(offset(&reversed(&q.contour), half).into_iter().flatten());
@@ -798,8 +802,11 @@ fn entered(q: &Hole, closed: &[[[f64; 2]; 2]], near: f64, join: f64, wall: f64) 
 }
 
 /// The narrowest a room can be, on average (twice its area over its
-/// perimeter), in metres. A wall's cavity or a window's reveal is narrower.
-const NARROWEST_M: f64 = 0.15;
+/// perimeter), in metres. A wall's cavity or a window's reveal is narrower,
+/// and so is either half of a double wall drawn with a line down its middle
+/// (D08: 0.2 m each, named by a scrap of text lying in the wall). For a
+/// square, half a metre across.
+const NARROWEST_M: f64 = 0.25;
 
 /// A hole big enough to be a space: at least 1 m² and 0.5 m across, not a
 /// sliver inside a wall, a partition, glazing or a column.
@@ -1551,6 +1558,35 @@ mod tests {
         let found = find(&plan, &Settings::new(1.0));
         assert!(found.rooms.is_empty(), "{:?}", found.rooms.iter().map(|r| r.area_m2).collect::<Vec<_>>());
         assert_eq!(found.open_tags, vec![0]);
+    }
+
+    #[test]
+    fn a_scrap_of_text_in_half_a_double_wall_names_nothing() {
+        // Two rooms either side of a wall 0.4 thick drawn as two halves, a
+        // line down its middle; a scrap of a tag lies in the lower half.
+        let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+        lines.extend(rect(0.0, 3.8, 10.0, 4.0));
+        lines.extend(rect(0.0, 4.0, 10.0, 4.2));
+        let labels = vec![label("G-1", 5.0, 2.0), label("G-2", 5.0, 6.0), label("GF", 5.0, 3.9)];
+        let found = find(&Plan { lines, labels, ..Plan::default() }, &Settings::new(1.0));
+        let areas: Vec<f64> = found.rooms.iter().map(|r| r.area_m2).collect();
+        assert_eq!(areas.len(), 2, "{areas:?}");
+        // Measured round the half as round a room, not filled over it.
+        assert!(areas.iter().all(|a| (a - 38.0).abs() < 0.01), "{areas:?}");
+        assert_eq!(found.open_tags, vec![2]);
+
+        // A scrap in a partition standing into a room: the room is measured
+        // round the partition, as when the scrap was read as a room of its own.
+        let measured = |labels: Vec<Label>| {
+            let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+            lines.extend(rect(5.0, 0.0, 5.2, 3.0));
+            let found = find(&Plan { lines, labels, ..Plan::default() }, &Settings::new(1.0));
+            found.rooms.iter().map(|r| r.area_m2).collect::<Vec<f64>>()
+        };
+        let plain = measured(vec![label("G-1", 2.0, 6.0)]);
+        let scrap = measured(vec![label("G-1", 2.0, 6.0), label("GF", 5.1, 1.5)]);
+        assert_eq!(scrap.len(), 1, "{scrap:?}");
+        assert!((plain[0] - scrap[0] - 0.6).abs() < 0.01, "{plain:?} {scrap:?}");
     }
 
     #[test]

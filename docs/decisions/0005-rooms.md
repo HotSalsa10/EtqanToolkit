@@ -531,3 +531,13 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - A wall's other face, or any wall in line with it, runs beside a real wall line. A curtain wall's glass line is crossed by its mullions, but its other face runs beside it.
 - Results on 33 drawings: that D08 sheet's plan now matches its twin room for room (the sitting room 38.71, the hall 50.12, the kitchen 12.60, the baths 3.60 and 3.24 m²). One other drawing loses one line in four islands with no rooms. Nothing else changes.
 - A test draws two rooms with a line across both. The line goes; a tilted wall with its other face stays; a line crossing a few walls stays.
+
+## Update, 12 Dec 2026 (later): no room is narrower than 0.25 m on average
+
+- D08 draws a double wall, 0.4 m thick, as two halves with a line down its middle. Scraps of text lying in the wall ("GF", "AN") named the halves, and the network of wall halves they joined was measured as rooms of 6–9 m², unflagged, on every copy of the plan.
+- The narrowest a tagged space can be, on average (twice its area over its perimeter), goes from 0.15 to 0.25 m. For a square that is half a metre across. A tag in a narrower space names no room and is listed as not measured, as before.
+- Such a space is still cut out of the rooms round it, as it was when it was read as a room. Otherwise a room filling over its partitions would take in that piece of wall now.
+- Results on 33 drawings:
+  - D08 and D23 (the same building): the wall halves are no longer rooms (12 copies). No other room changes.
+  - D07 and D09: 27 "rooms" of 0.16–0.6 m² go, every one a door or window tag (D1, D2, MD2, WD1, WD2, W11) in a door's or window's reveal, and one window reveal 2.59 m² long and thin.
+- A test draws a double wall with a scrap in one half: the rooms either side are 38 m² each and the scrap is not measured. A scrap in a partition leaves the room measured round the partition.
