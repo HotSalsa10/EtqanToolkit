@@ -570,7 +570,7 @@ type Span = (f64, f64, f64, [f64; 2], [f64; 2]);
 /// the two pieces of the line beside it, the pieces' ends either side, and
 /// whether each piece has another gap beyond it, open (one of a row of
 /// posts).
-type Gap = (f64, f64, f64, f64, [[f64; 2]; 2], [bool; 2]);
+type Gap = (f64, f64, f64, f64, [[f64; 2]; 2], [bool; 2], [(f64, f64); 2]);
 
 /// The end of a piece of line a few centimetres short of a line across its
 /// way: the line's offset, the end's place along it, whether the piece runs
@@ -647,14 +647,23 @@ fn close_parallel(
         for (k, w) in pieces.windows(2).enumerate() {
             if gap_after(k) {
                 let row = [k > 0 && posts(k - 1), posts(k + 1)];
-                gaps.push((offset, w[0].1, w[1].0, (w[0].1 - w[0].0).max(w[1].1 - w[1].0), [w[0].3, w[1].2], row));
+                let spans = [(w[0].0, w[0].1), (w[1].0, w[1].1)];
+                gaps.push((
+                    offset,
+                    w[0].1,
+                    w[1].0,
+                    (w[0].1 - w[0].0).max(w[1].1 - w[1].0),
+                    [w[0].3, w[1].2],
+                    row,
+                    spans,
+                ));
             }
         }
         i = j;
     }
 
     // Gaps sorted by offset, so a wall's other face is a short search away.
-    for (k, &(offset, from, to, piece, ends, row)) in gaps.iter().enumerate() {
+    for (k, &(offset, from, to, piece, ends, row, spans)) in gaps.iter().enumerate() {
         let width = to - from;
         if width <= join {
             out.push(ends);
@@ -670,9 +679,12 @@ fn close_parallel(
             .filter_map(|i| grid.standing_free(lines, ends[i], wall, tol))
             .map(|pts| pts.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &p| (lo.min(dot(p, n)), hi.max(dot(p, n)))))
             .collect();
-        let paired = gaps.iter().enumerate().filter(|&(m, &(o, f, t, _, _, _))| {
+        let paired = gaps.iter().enumerate().filter(|&(m, &(o, f, t, _, _, _, other))| {
             let apart = (o - offset).abs();
             let overlap = to.min(t) - from.max(f);
+            // How far the pieces beside each end run along each other on the
+            // two faces: a wall carried on past that end has both.
+            let facing = [0, 1].map(|i| spans[i].1.min(other[i].1) - spans[i].0.max(other[i].0));
             m != k
                 && apart > 2.0 * tol
                 && apart <= wall
@@ -683,6 +695,7 @@ fn close_parallel(
                     lines,
                     ends,
                     [n[0] * (o - offset).signum(), n[1] * (o - offset).signum()],
+                    facing,
                     [piece, apart, wall, join, tol],
                 )
         });
@@ -774,6 +787,13 @@ fn close_parallel(
 /// in opposite walls do (D01's bedrooms). "On past that face" is measured
 /// from the face too, where nothing is drawn between the two.
 ///
+/// Not so where a line runs through at one end, with nothing of a wall
+/// carried on past it on both faces (the pieces beside that end don't run
+/// along each other, `facing`), and nothing runs back at the other end: two
+/// ends lined up by chance across one open floor (D22: a window's pier, the
+/// short piece inside the wall it stands in, lined up with a lift's corner
+/// 5 m off across the living space).
+///
 /// And where the faces are no further apart than `join`, long lines beside
 /// the gap are no wall's faces but an expansion joint's: two lines a few
 /// centimetres apart through the building, which the room's walls stop at
@@ -784,6 +804,7 @@ fn across_a_room(
     lines: &[[[f64; 2]; 2]],
     ends: [[f64; 2]; 2],
     toward: [f64; 2],
+    facing: [f64; 2],
     [piece, apart, wall, join, tol]: [f64; 5],
 ) -> bool {
     // Faces no further apart than `join` are no wall: an expansion joint,
@@ -805,7 +826,12 @@ fn across_a_room(
     if piece > wall {
         return through(back0, on0) && through(back1, on1);
     }
-    (back0 > wall && on1 > wall) || (back1 > wall && on0 > wall) || (through(back0, on0) && through(back1, on1))
+    let (t0, t1) = (through(back0, on0), through(back1, on1));
+    (back0 > wall && on1 > wall)
+        || (back1 > wall && on0 > wall)
+        || (t0 && t1)
+        || (t0 && back1 <= tol && facing[0] <= tol)
+        || (t1 && back0 <= tol && facing[1] <= tol)
 }
 
 /// Lines by grid cell, to find the ones near a point quickly.
@@ -1271,6 +1297,26 @@ mod tests {
         let nibs = close(&columns_in_opposite_walls(0.15), 0.002, 0.1, 6.0, 1.0);
         assert!(nibs.iter().any(|&l| near(l, [[0.15, 4.0], [3.85, 4.0]])), "{nibs:?}");
         assert!(nibs.iter().any(|&l| near(l, [[0.15, 4.6], [3.85, 4.6]])), "{nibs:?}");
+    }
+
+    #[test]
+    fn a_column_flush_in_one_wall_and_one_standing_out_are_still_closed_between() {
+        // The left column flush with its wall's face, the right one standing
+        // 0.15 out: a line runs through at the left end and nothing runs back
+        // at the right, but the column's edges carry on past the left end on
+        // both faces, so these are no ends lined up by chance.
+        let lines: Vec<[[f64; 2]; 2]> = columns_in_opposite_walls(0.15)
+            .into_iter()
+            .map(|l| l.map(|p| if p[0] == 0.15 && (4.0..=4.6).contains(&p[1]) { [0.0, p[1]] } else { p }))
+            .collect();
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        for y in [4.0, 4.6] {
+            assert!(
+                out.iter()
+                    .any(|&[p, q]| (p[1] - y).abs() < 1e-9 && (q[1] - y).abs() < 1e-9 && (p[0] - q[0]).abs() > 3.0),
+                "{out:?}"
+            );
+        }
     }
 
     #[test]
@@ -1844,6 +1890,36 @@ mod tests {
     fn near_tol(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
         let same = |p: [f64; 2], q: [f64; 2]| super::super::dist(p, q) < 1e-6;
         (same(a[0], b[0]) && same(a[1], b[1])) || (same(a[0], b[1]) && same(a[1], b[0]))
+    }
+
+    #[test]
+    fn ends_lined_up_by_chance_across_an_open_floor_are_not_closed() {
+        // A window's pier (0.7 m of wall either side of the window's end) and,
+        // 5 m off, a lift box's corner where its door opening starts.
+        let lines = vec![
+            [[-1.5, 0.0], [-0.8, 0.0]],
+            [[0.0, 0.0], [0.7, 0.0]],
+            [[-1.3, -0.2], [-0.8, -0.2]],
+            [[0.0, -0.2], [0.5, -0.2]],
+            [[-0.8, -0.2], [-0.8, 0.0]],
+            [[0.0, -0.2], [0.0, 0.0]],
+            [[-1.5, -2.0], [-1.5, 0.0]],
+            [[-1.3, -2.0], [-1.3, -0.2]],
+            [[0.5, -2.0], [0.5, -0.2]],
+            [[0.7, -2.0], [0.7, 0.0]],
+            [[-1.8, 5.0], [0.0, 5.0]],
+            [[0.0, 5.0], [2.6, 5.0]],
+            [[0.0, 5.0], [0.0, 5.3]],
+            [[-1.8, 5.3], [0.0, 5.3]],
+            [[0.0, 5.3], [0.6, 5.3]],
+            [[0.5, 5.3], [0.5, 9.0]],
+            [[0.8, 5.3], [0.8, 9.0]],
+        ];
+        let out = close(&lines, 0.005, 0.1, 6.0, 1.0);
+        let crosses = |c: &[[f64; 2]; 2]| {
+            (c[0][1] - c[1][1]).abs() > 4.0 && c[0][0].min(c[1][0]) > -0.1 && c[0][0].max(c[1][0]) < 0.1
+        };
+        assert!(!out.iter().any(crosses), "{out:?}");
     }
 
     #[test]
