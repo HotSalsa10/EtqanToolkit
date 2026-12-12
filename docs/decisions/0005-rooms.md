@@ -541,3 +541,10 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - D08 and D23 (the same building): the wall halves are no longer rooms (12 copies). No other room changes.
   - D07 and D09: 27 "rooms" of 0.16–0.6 m² go, every one a door or window tag (D1, D2, MD2, WD1, WD2, W11) in a door's or window's reveal, and one window reveal 2.59 m² long and thin.
 - A test draws a double wall with a scrap in one half: the rooms either side are 38 m² each and the scrap is not measured. A scrap in a partition leaves the room measured round the partition.
+
+## Update, 12 Dec 2026 (later): a void is no room
+
+- D22's upper floors have voids over the double-height lobby and the light wells, drawn with a dashed cross and written "OPEN TO BELOW". The name of the room below shows through them ("Lobby", "Skylight"). They were measured as rooms of 8–19 m², unflagged, and the light well's floor was counted on two floors.
+- Now a space holding a tag line that says "OPEN TO BELOW", "VOID" (as a word) or "فراغ" is no room. Its tags are listed as not measured, and the space is listed with the spaces that have no tag, so it can still be added by hand. "SKY LIGHT" alone is not read as a void: in D22's basement the light well's floor is a real floor under that name.
+- Results on 33 drawings: only D22's voids change (19.14, 15.00 and 8.46 m², on every copy). Their "Lobby" names are listed as not measured.
+- A test draws a void beside a room, with the name of the room below in it: one room is measured, and both lines of the void's text are listed. "Avoid" is no void.

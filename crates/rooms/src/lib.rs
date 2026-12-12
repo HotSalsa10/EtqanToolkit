@@ -335,6 +335,15 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
             tags_of[h] = ids;
         }
     }
+    // A void has no floor here, whatever else is written in it: the name
+    // of the room below, seen through it (D22: "OPEN TO BELOW" over the
+    // lobby). Its tags are listed as not measured, and it as a space.
+    for tags in &mut tags_of {
+        if tags.iter().any(|&li| is_void(&plan.labels[li].text)) {
+            open_tags.append(tags);
+        }
+    }
+    open_tags.sort_unstable();
     let is_room: Vec<bool> = tags_of.iter().map(|t| !t.is_empty()).collect();
 
     let half = width / 2.0;
@@ -799,6 +808,14 @@ fn entered(q: &Hole, closed: &[[[f64; 2]; 2]], near: f64, join: f64, wall: f64) 
             (h - k).abs() <= join && h.abs() > near && h.abs() <= wall && from.abs() <= join && (to - len).abs() <= join
         })
     })
+}
+
+/// Whether `text` marks a void: a floor left open to the one below.
+fn is_void(text: &str) -> bool {
+    let up = text.to_uppercase();
+    up.contains("OPEN TO BELOW")
+        || up.split(|c: char| !c.is_alphanumeric()).any(|w| w == "VOID")
+        || text.contains("فراغ")
 }
 
 /// The narrowest a room can be, on average (twice its area over its
@@ -1558,6 +1575,29 @@ mod tests {
         let found = find(&plan, &Settings::new(1.0));
         assert!(found.rooms.is_empty(), "{:?}", found.rooms.iter().map(|r| r.area_m2).collect::<Vec<_>>());
         assert_eq!(found.open_tags, vec![0]);
+    }
+
+    #[test]
+    fn a_void_is_no_room_whatever_is_written_in_it() {
+        // Two spaces side by side; the right one is open to the floor below,
+        // with that floor's room name showing through.
+        let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+        lines.push([[5.0, 0.0], [5.0, 8.0]]);
+        let labels = vec![label("G-1", 2.0, 4.0), label("Lobby", 7.0, 4.5), label("OPEN TO BELOW", 7.0, 3.5)];
+        let found = find(&Plan { lines, labels, ..Plan::default() }, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 1);
+        assert_eq!(found.rooms[0].number, "G-1");
+        assert_eq!(found.open_tags, vec![1, 2]);
+        assert!(
+            found.untagged.iter().any(|u| (u.area_m2 - 40.0).abs() < 0.5),
+            "{:?}",
+            found.untagged.iter().map(|u| u.area_m2).collect::<Vec<_>>()
+        );
+        for (text, void) in
+            [("Void", true), ("فراغ", true), ("open to below", true), ("Avoid", false), ("Lobby", false)]
+        {
+            assert_eq!(is_void(text), void, "{text}");
+        }
     }
 
     #[test]
