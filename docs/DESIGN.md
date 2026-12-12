@@ -379,6 +379,7 @@ M4 takes off floors of drawings from outside the office's main layer standard. T
   - else the layers named like AREA or ROOM anyway.
 
   On a layer not named for tags, a text is read only if it has two letters or more, or if it is a room number beside a name. Texts outside every closed space are listed as not measured only when they name a room, so plan titles and notes stay out of the table. [ADR-0005; HAX G2]
+- **Names written elsewhere** (12 Dec 2026). With the tags on layers named like AREA or ROOM, a closed space no tag names takes a room name written inside it on another layer: an office can tag the rooms it schedules and write the lobbies' names among its notes. The name is a text naming a room written as a room's title is, at least as large as the tags and at most three times (smaller notes and callouts don't count), with the lines written beside it on its layer at its size ("بهو المدخل" over "الرئيسي"). A space holding two names apart keeps none, and so does a space with a tagged room inside it, as a sheet's frame holds the plan. Such a room has no number, and these texts are never listed as not measured. [ADR-0005]
 - **Names button**, after the unit button in the Rooms header, works like the unit's:
   - "Names: A-AREA-IDEN" when found by layer name;
   - "Names: A-TEXT (guessed)" when guessed;

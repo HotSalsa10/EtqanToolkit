@@ -216,11 +216,14 @@ fn shared(plan: &Plan, rooms: &[Room]) -> Vec<Doubt> {
 
 /// Spaces enclosed by the plan's lines and `extra`, with their tags.
 fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
+    // Names written on other layers are never listed as not measured.
+    let spare = spares(plan);
+    let tags_only = || (0..plan.labels.len()).filter(|&i| !spare[i]).collect();
     if !(s.unit_m > 0.0) || plan.lines.is_empty() {
-        return Found { open_tags: (0..plan.labels.len()).collect(), ..Found::default() };
+        return Found { open_tags: tags_only(), ..Found::default() };
     }
     if crowded(&plan.lines, s.unit_m) {
-        return Found { open_tags: (0..plan.labels.len()).collect(), crowded: true, ..Found::default() };
+        return Found { open_tags: tags_only(), crowded: true, ..Found::default() };
     }
     let width = s.gap_m / s.unit_m;
     let (join, max, wall) = (s.join_m / s.unit_m, s.max_opening_m / s.unit_m, s.max_wall_m / s.unit_m);
@@ -274,7 +277,7 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         .collect();
     let mut tags_of: Vec<Vec<usize>> = vec![Vec::new(); holes.len()];
     let mut open_tags = Vec::new();
-    for (li, best) in space_of.iter().enumerate() {
+    for (li, best) in space_of.iter().enumerate().filter(|&(li, _)| !spare[li]) {
         match *best {
             Some(i) => tags_of[i].push(li),
             None => open_tags.push(li),
@@ -285,8 +288,10 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     // when it is the only number beside the name, nothing numbered beside
     // the name shares its space, that space is numbered without it, and the
     // number's room has no name of its own.
-    let numbered = |li: usize| is_room_number(plan.labels[li].text.trim());
-    let worded = |li: usize| !numbered(li) && plan.labels[li].text.chars().filter(|c| c.is_alphabetic()).count() >= 2;
+    let numbered = |li: usize| !spare[li] && is_room_number(plan.labels[li].text.trim());
+    let worded = |li: usize| {
+        !spare[li] && !numbered(li) && plan.labels[li].text.chars().filter(|c| c.is_alphabetic()).count() >= 2
+    };
     let numbers: Vec<usize> = (0..plan.labels.len()).filter(|&li| numbered(li)).collect();
     let mut moves = Vec::new();
     for li in (0..plan.labels.len()).filter(|&li| worded(li)) {
@@ -310,6 +315,22 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
             None => open_tags.retain(|&k| k != li),
         }
         tags_of[to].push(li);
+    }
+    // A space no tag names takes its name from one written in it on another
+    // layer: a single name (its lines beside each other), in a space with no
+    // tagged room standing inside it, as a sheet's frame has the plan.
+    let tagged: Vec<bool> = tags_of.iter().map(|t| !t.is_empty()).collect();
+    let mut written: Vec<Vec<usize>> = vec![Vec::new(); holes.len()];
+    for li in (0..plan.labels.len()).filter(|&li| spare[li]) {
+        if let Some(h) = space_of[li] {
+            written[h].push(li);
+        }
+    }
+    for (h, ids) in written.into_iter().enumerate() {
+        let holds_room = || holes.iter().zip(&tagged).any(|(t, &tagged)| tagged && holes[h].holds(t));
+        if !ids.is_empty() && !tagged[h] && one_name(plan, &ids) && !holds_room() {
+            tags_of[h] = ids;
+        }
     }
     let is_room: Vec<bool> = tags_of.iter().map(|t| !t.is_empty()).collect();
 
@@ -547,9 +568,13 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
         zones.iter().flat_map(|z| (0..z.len()).map(move |i| [z[i], z[(i + 1) % z.len()]])).collect();
     let m2 = s.unit_m * s.unit_m;
     let mut found = Found { closures: base.closures, doubts: base.doubts, crowded: base.crowded, ..Found::default() };
+    let spare = spares(plan);
     for (sh, outlined) in shapes.into_iter().zip(outlined) {
         let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
-        let tags: Vec<usize> = (0..plan.labels.len()).filter(|&i| within(&sh, local(&plan.tag_at(i)))).collect();
+        let mut tags: Vec<usize> = (0..plan.labels.len()).filter(|&i| within(&sh, local(&plan.tag_at(i)))).collect();
+        if tags.iter().any(|&i| !spare[i]) || !one_name(plan, &tags) {
+            tags.retain(|&i| !spare[i]);
+        }
         let perimeter: f64 = sh.iter().map(|c| perimeter(c)).sum();
         if tags.is_empty() {
             spaces.push(sh);
@@ -579,10 +604,42 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
             found.untagged.push(Space { outline: sh[0].iter().map(world).collect(), area_m2: area * m2 });
         }
     }
-    found.open_tags = (0..plan.labels.len()).filter(|i| !found.rooms.iter().any(|r| r.labels.contains(i))).collect();
+    found.open_tags =
+        (0..plan.labels.len()).filter(|&i| !spare[i] && !found.rooms.iter().any(|r| r.labels.contains(&i))).collect();
     found.rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     found.untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     found
+}
+
+/// Which of the plan's labels are names written on another layer
+/// ([`Plan::elsewhere`]).
+fn spares(plan: &Plan) -> Vec<bool> {
+    let mut spare = vec![false; plan.labels.len()];
+    for &i in &plan.elsewhere {
+        if let Some(s) = spare.get_mut(i) {
+            *s = true;
+        }
+    }
+    spare
+}
+
+/// Whether labels `ids` are one name: each written beside another of them.
+fn one_name(plan: &Plan, ids: &[usize]) -> bool {
+    let Some(&first) = ids.first() else {
+        return false;
+    };
+    let mut reached = vec![first];
+    let mut k = 0;
+    while k < reached.len() {
+        let from = &plan.labels[reached[k]];
+        for &i in ids {
+            if !reached.contains(&i) && plan::beside(from, &plan.labels[i]) {
+                reached.push(i);
+            }
+        }
+        k += 1;
+    }
+    reached.len() == ids.len()
 }
 
 /// The shape with the largest outside.
@@ -1312,6 +1369,41 @@ mod tests {
         let found = find(&plan, &Settings::new(1.0));
         let name = |n: &str| found.rooms.iter().find(|r| r.number == n).map(|r| r.name.clone());
         assert_eq!(name("G-2").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_name_written_on_another_layer_names_a_space_no_tag_names() {
+        // A tagged room and a lobby beside it, named in two lines among the
+        // other notes; a stray room word in the tagged room.
+        let mut lines = rect(0.0, 0.0, 10.0, 10.0);
+        lines.extend(rect(10.0, 0.0, 20.0, 10.0));
+        let labels = vec![
+            label("G-1", 5.0, 5.0),
+            label("قاعة", 5.0, 4.5),
+            label("بهو المدخل", 15.0, 5.0),
+            label("الخلفي", 15.0, 4.6),
+            label("مصعد", 3.0, 3.0),
+        ];
+        let plan = Plan { lines, labels, elsewhere: vec![2, 3, 4], ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
+        let read: Vec<(&str, &str, f64)> =
+            found.rooms.iter().map(|r| (r.number.as_str(), r.name.as_str(), r.area_m2.round())).collect();
+        assert_eq!(read, [("G-1", "قاعة", 100.0), ("", "بهو المدخل الخلفي", 100.0)]);
+        assert!(found.untagged.is_empty() && found.open_tags.is_empty(), "{:?}", found.open_tags);
+        // Two names apart in one space: neither is read.
+        let mut two = plan.clone();
+        two.labels[3].at = [12.0, 2.0];
+        let found = find(&two, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 1);
+        assert_eq!(found.untagged.len(), 1);
+        assert!(found.open_tags.is_empty());
+        // Nor round a tagged room: the space holding the plan.
+        let mut framed = plan.clone();
+        framed.lines.extend(rect(-10.0, -10.0, 30.0, 20.0));
+        framed.labels[2].at = [15.0, 15.0];
+        framed.labels[3].at = [15.0, 14.6];
+        let found = find(&framed, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 1, "{:?}", found.rooms.iter().map(|r| &r.name).collect::<Vec<_>>());
     }
 
     #[test]

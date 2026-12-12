@@ -393,3 +393,21 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - The hall's four copies (D01 twice, D25, D37) read with no number and "560" in their name.
   - No other name or room on the 33 drawings changes.
   - The unit test for digits in names gains the case.
+
+## Update, 12 Dec 2026 (later): a space no tag names takes a name written in it on another layer
+
+- **Why.** The picture review found two entrance lobbies of 202 and 160 m² measured only as spaces with no tag, on each of four drawings of one building (D01's ground-floor copy with no lettered numbers, D25, D37). Their names were plainly written, but on the general text layer, while every tag the tool reads is on the area layer. The office tags the rooms it schedules and writes the lobbies' names among its notes. A space with no tag can take no room type, so its floor never reaches the bill.
+- **Decision.** When the tags are on layers named for them, the plan also reads texts that name a room on the other layers. Each must be written as a room's title is: at least as large as the tags' middle size, and no more than three times it. Notes and callouts are smaller, such as "ablution area" pointing at the basins along a terrace's wall, and so are the lift labels. Sizes are the texts' own as set in the drawing; the letters' boxes differ between scripts. Each name brings along the words written beside it on its layer at its size ("بهو المدخل" over "الرئيسي"). Such a text names the space it is in only if:
+  - no tag does;
+  - it is the space's only name (its lines beside each other);
+  - no tagged room stands inside the space, as one does in a sheet's frame that holds the plan.
+  
+  The room has no number. Names not used are dropped: they are never listed as not measured. A line the engineer draws across such a room leaves the name with the piece it is written in.
+- **Evidence.**
+  - D25 and D37 gain both lobbies, 202.21 and 160.26 m², named in full.
+  - D01 gains them in the copy with no lettered numbers, and the back lobby in a lettered copy too.
+  - A first try sized names by their letters' boxes. It also named a 233 m² terrace after the small "ablution area" callout at its basins, and eleven lift shafts after their labels. Seen in a picture, the callout names a spot, not the terrace.
+  - No other room on the 33 drawings changes, and no tag moves.
+  - 206 unit tests in `etk-rooms`, 2 new:
+    - the engine: the lobby beside a tagged room, then two names apart, then the name in a frame round the plan;
+    - the plan: the lobby's two lines read, and a title and a callout left out.

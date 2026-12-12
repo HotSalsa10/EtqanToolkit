@@ -22,6 +22,10 @@ pub struct Plan {
     /// The door swings drawn: where one hangs in the walls, that is an
     /// opening, and its jambs are not a wall's face ([`crate::openings`]).
     pub swings: Vec<Swing>,
+    /// Room names written on another layer than the tags' (indexes into
+    /// `labels`): each names the space it is in only if no tag does
+    /// ([`names_elsewhere`]).
+    pub elsewhere: Vec<usize>,
 }
 
 impl Plan {
@@ -388,7 +392,59 @@ pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>, max_lines: usiz
         Names::Chosen(None) | Names::NotFound => Vec::new(),
     };
     let leads = leaders(d, area, &layers, &labels);
-    (Plan { lines, labels, leads, swings: swings_in(d, area), ..Plan::default() }, names)
+    let mut labels = labels;
+    let mut elsewhere = Vec::new();
+    if let Names::Named(_) = names {
+        let more = names_elsewhere(d, &texts);
+        elsewhere = (labels.len()..labels.len() + more.len()).collect();
+        labels.extend(more);
+    }
+    (Plan { lines, labels, leads, swings: swings_in(d, area), elsewhere, ..Plan::default() }, names)
+}
+
+/// Room names on layers not named for tags, read where the tags leave a
+/// space unnamed ([`Plan::elsewhere`]): an office can tag the rooms it
+/// schedules and write the lobbies' names among its notes. Each text naming
+/// a room ([`is_room_word`]) written as a room's title is: at least as large
+/// as the tags (and no more than three times), where notes and callouts
+/// ("ablution area", pointing at the basins) are smaller. With it, the words
+/// written beside it on its layer as large: "بهو المدخل" over "الرئيسي".
+/// Sizes are the texts' own, as set in the drawing: the letters' boxes
+/// differ from one script to another.
+fn names_elsewhere(d: &Drawing, texts: &[(usize, Label)]) -> Vec<Label> {
+    let size = |i: usize| d.texts.xf[i][2].hypot(d.texts.xf[i][3]);
+    let layer_of = |i: usize| usize::from(d.texts.layer[i]);
+    let tag = |i: usize| is_tag_layer(&d.layers[layer_of(i)].name);
+    let mut sizes: Vec<f64> =
+        texts.iter().filter(|(i, _)| tag(*i)).map(|(i, _)| size(*i)).filter(|&h| h > 0.0).collect();
+    if sizes.is_empty() {
+        return Vec::new();
+    }
+    sizes.sort_by(f64::total_cmp);
+    let middle = sizes[sizes.len() / 2];
+    let words: Vec<&(usize, Label)> =
+        texts.iter().filter(|(i, l)| !tag(*i) && letters(&l.text) >= 2 && size(*i) > 0.0).collect();
+    let mut take: Vec<bool> = words
+        .iter()
+        .map(|(i, l)| is_room_word(&l.text) && (0.95 * middle..=3.0 * middle).contains(&size(*i)))
+        .collect();
+    let alike = |a: usize, b: usize| (0.8 * size(a)..=1.25 * size(a)).contains(&size(b));
+    loop {
+        let more: Vec<usize> = (0..words.len())
+            .filter(|&k| {
+                !take[k]
+                    && (0..words.len()).any(|j| {
+                        let ((a, la), (b, lb)) = (words[j], words[k]);
+                        take[j] && layer_of(*a) == layer_of(*b) && alike(*a, *b) && beside(la, lb)
+                    })
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        more.into_iter().for_each(|k| take[k] = true);
+    }
+    words.into_iter().zip(take).filter(|(_, t)| *t).map(|((_, l), _)| l.clone()).collect()
 }
 
 /// The texts on `layer`. On a layer not named for tags, only those that
@@ -835,6 +891,38 @@ mod tests {
         // A layer this drawing doesn't have: no tags, and it says so.
         let (p, names) = plan_named(&d, area, Some("A-ANNO-IDEN"), usize::MAX);
         assert_eq!((names, p.labels.len()), (Names::Chosen(None), 0));
+    }
+
+    #[test]
+    fn names_on_another_layer_name_the_spaces_no_tag_names() {
+        let area = Rect::new([-10.0, -10.0], [20.0, 20.0]);
+        let white = [255, 255, 255];
+        let rooms: Vec<(u16, Vec<[f64; 2]>)> = [0.0, 4.0, 8.0]
+            .iter()
+            .map(|&x| (0, vec![[x, 0.0], [x + 4.0, 0.0], [x + 4.0, 4.0], [x, 4.0], [x, 0.0]]))
+            .collect();
+        let layers = [("A-WALL", white), ("A-AREA-IDEN", white), ("DOORS", white), ("NOTES", white)];
+        // A tagged kitchen; a lobby named in two lines among the notes; in
+        // the third room a title too large for a room's name, and a callout
+        // smaller than the tags.
+        let texts: [(u16, &str, [f64; 2], f64); 7] = [
+            (1, "G-1", [2.0, 2.0], 0.3),
+            (1, "KITCHEN", [2.0, 1.6], 0.3),
+            (2, "D01", [6.0, 1.0], 0.3),
+            (3, "بهو المدخل", [6.0, 2.2], 0.36),
+            (3, "الرئيسي", [6.0, 1.8], 0.36),
+            (3, "STORE", [10.0, 2.0], 1.5),
+            (3, "WASH AREA", [10.0, 1.0], 0.25),
+        ];
+        let d = Drawing::from_polylines(&layers, &rooms).with_labels(&texts);
+        let (p, names) = plan_named(&d, area, None, usize::MAX);
+        assert_eq!(names, Names::Named(vec![1]));
+        let read: Vec<&str> = p.labels.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!((read, p.elsewhere.clone()), (vec!["G-1", "KITCHEN", "بهو المدخل", "الرئيسي"], vec![2, 3]));
+        let found = crate::find(&p, &crate::Settings::new(1.0));
+        let rooms: Vec<(&str, &str)> = found.rooms.iter().map(|r| (r.number.as_str(), r.name.as_str())).collect();
+        assert_eq!(rooms, [("G-1", "KITCHEN"), ("", "بهو المدخل الرئيسي")]);
+        assert_eq!((found.untagged.len(), found.open_tags.len()), (1, 0));
     }
 
     #[test]
