@@ -16,6 +16,11 @@ pub struct Plan {
     /// Lines the engineer drew across spaces ([`crate::boq::Setup`]): they
     /// divide spaces like walls do, but are never walls themselves.
     pub splits: Vec<[[f64; 2]; 2]>,
+    /// Room boundaries drawn in the drawing where no wall stands, on a
+    /// layer of area boundaries ([`is_area_line_layer`]). They divide as
+    /// [`Plan::splits`] do, except where they would only shave a room: one
+    /// can run along a wall's face, or a step in front of a niche.
+    pub area_lines: Vec<[[f64; 2]; 2]>,
     /// Outlines the engineer drew, closed: each is one space, whatever lines
     /// run inside it. Where a drawn line runs along one, that is a wall.
     pub zones: Vec<Vec<[f64; 2]>>,
@@ -97,6 +102,17 @@ pub fn own_layer_name(name: &str) -> &str {
 }
 
 /// Room tags: names and numbers on an area or room layer.
+/// Whether lines on layer `name` are room boundaries drawn where no wall
+/// stands: a layer named for areas ("A-AREA", "A-AREA-BNDY"), not for their
+/// tags, texts or patterns.
+pub fn is_area_line_layer(name: &str) -> bool {
+    const NOT: [&str; 13] =
+        ["IDEN", "TEXT", "NOTE", "PATT", "HATCH", "HTCH", "TAG", "TAGS", "NAME", "NUMB", "DIM", "DIMS", "TITLE"];
+    let n = name.to_uppercase();
+    let words: Vec<&str> = own_layer_name(&n).split(|c: char| !c.is_alphanumeric()).collect();
+    words.contains(&"AREA") && !words.iter().any(|w| NOT.contains(w))
+}
+
 pub fn is_tag_layer(name: &str) -> bool {
     let n = name.to_uppercase();
     ["AREA", "ROOM", "SPACE", "غرف"].iter().any(|w| n.contains(w)) && !n.contains("PATT")
@@ -111,7 +127,85 @@ pub fn plan(d: &Drawing, area: Rect) -> Plan {
         texts_in(d, area).filter(|(i, _)| tag[d.texts.layer[*i] as usize]).map(|(_, l)| l).collect();
     let layers: Vec<usize> = (0..d.layers.len()).filter(|&l| tag[l]).collect();
     let leads = leaders(d, area, &layers, &labels);
-    Plan { lines: lines_in(d, area), labels, leads, swings: swings_in(d, area), ..Plan::default() }
+    Plan {
+        lines: lines_in(d, area),
+        labels,
+        leads,
+        swings: swings_in(d, area),
+        area_lines: area_lines(d, area),
+        ..Plan::default()
+    }
+}
+
+/// The lines on layers of area boundaries ([`is_area_line_layer`]) reaching
+/// into `area`, a dashed line's dashes joined back into one line: a
+/// linetype comes as a stroke for each dash. Pieces of one straight line
+/// join across a gap up to twice the shorter of them, as dashes are spaced.
+fn area_lines(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
+    let on: Vec<bool> = d.layers.iter().map(|l| is_area_line_layer(&l.name)).collect();
+    let s = &d.strokes;
+    // Each piece as its direction (to a hundredth of a degree), its offset
+    // from the origin across that direction, and where it starts and ends
+    // along it.
+    let mut pieces: Vec<(i64, [f64; 2], f64, f64, f64)> = Vec::new();
+    for i in 0..s.len() {
+        if !on[s.layer[i] as usize] || s.flags[i] & (flags::DOT | flags::HATCH) != 0 {
+            continue;
+        }
+        let pts = s.points(i);
+        let mut b = Rect::EMPTY;
+        pts.iter().for_each(|&p| b.include(p));
+        if b.is_empty() || !b.intersects(&area) {
+            continue;
+        }
+        for w in pts.windows(2) {
+            let (a, c) = (w[0], w[1]);
+            let len = (c[0] - a[0]).hypot(c[1] - a[1]);
+            if len == 0.0 {
+                continue;
+            }
+            let mut u = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
+            if u[0] < 0.0 || (u[0] == 0.0 && u[1] < 0.0) {
+                u = [-u[0], -u[1]];
+            }
+            let along = |p: [f64; 2]| u[0] * p[0] + u[1] * p[1];
+            let angle = (u[1].atan2(u[0]).to_degrees() * 100.0).round() as i64;
+            pieces.push((angle, u, u[0] * a[1] - u[1] * a[0], along(a).min(along(c)), along(a).max(along(c))));
+        }
+    }
+    pieces.sort_by(|p, q| p.0.cmp(&q.0).then(p.2.total_cmp(&q.2)));
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < pieces.len() {
+        // One straight line: the same direction, and offsets apart by
+        // less than a hundredth of a piece.
+        let mut j = k + 1;
+        while j < pieces.len()
+            && pieces[j].0 == pieces[k].0
+            && pieces[j].2 - pieces[j - 1].2
+                <= 0.01 * (pieces[j].4 - pieces[j].3).min(pieces[j - 1].4 - pieces[j - 1].3)
+        {
+            j += 1;
+        }
+        let mut line: Vec<(f64, f64)> = pieces[k..j].iter().map(|p| (p.3, p.4)).collect();
+        line.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (u, off) = (pieces[k].1, pieces[k].2);
+        let at = |t: f64| [u[0] * t - u[1] * off, u[1] * t + u[0] * off];
+        let (mut from, mut to, mut last) = (line[0].0, line[0].1, line[0].1 - line[0].0);
+        for &(a, b) in &line[1..] {
+            if a - to <= 2.0 * last.min(b - a) {
+                to = to.max(b);
+            } else {
+                out.push([at(from), at(to)]);
+                from = a;
+                to = b;
+            }
+            last = b - a;
+        }
+        out.push([at(from), at(to)]);
+        k = j;
+    }
+    out
 }
 
 /// Tags drawn away from their room, where there is no space for them, with
@@ -399,7 +493,8 @@ pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>, max_lines: usiz
         elsewhere = (labels.len()..labels.len() + more.len()).collect();
         labels.extend(more);
     }
-    (Plan { lines, labels, leads, swings: swings_in(d, area), elsewhere, ..Plan::default() }, names)
+    let area_lines = area_lines(d, area);
+    (Plan { lines, labels, leads, swings: swings_in(d, area), area_lines, elsewhere, ..Plan::default() }, names)
 }
 
 /// Room names on layers not named for tags, read where the tags leave a
@@ -891,6 +986,34 @@ mod tests {
         // A layer this drawing doesn't have: no tags, and it says so.
         let (p, names) = plan_named(&d, area, Some("A-ANNO-IDEN"), usize::MAX);
         assert_eq!((names, p.labels.len()), (Names::Chosen(None), 0));
+    }
+
+    #[test]
+    fn area_lines_are_read_whole_from_their_dashes() {
+        for yes in ["A-AREA", "A-AREA-BNDY", "AREA", "plan$0$A-AREA-OTLN"] {
+            assert!(is_area_line_layer(yes), "{yes}");
+        }
+        for no in ["A-AREA-IDEN", "A-AREA-____-IDEN", "A-AREA-PATT", "A-WALL", "AREAS"] {
+            assert!(!is_area_line_layer(no), "{no}");
+        }
+        let white = [255, 255, 255];
+        let layers = [("A-AREA", white), ("A-AREA-IDEN", white)];
+        // A dashed line from (0, 5) to (9.9, 5): dashes 0.3 long, 0.3 apart;
+        // a tag's box on the tags' layer; two solid lines in line with each
+        // other, further apart than twice the shorter.
+        let mut strokes: Vec<(u16, Vec<[f64; 2]>)> =
+            (0..17).map(|i| (0, vec![[0.6 * f64::from(i), 5.0], [0.6 * f64::from(i) + 0.3, 5.0]])).collect();
+        strokes.push((1, vec![[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0], [1.0, 1.0]]));
+        strokes.push((0, vec![[0.0, 8.0], [2.0, 8.0]]));
+        strokes.push((0, vec![[6.5, 8.0], [9.0, 8.0]]));
+        let d = Drawing::from_polylines(&layers, &strokes);
+        let mut read = plan(&d, Rect::new([-10.0, -10.0], [20.0, 20.0])).area_lines;
+        read.sort_by(|a, b| a[0][1].total_cmp(&b[0][1]).then(a[0][0].total_cmp(&b[0][0])));
+        let round = |l: &[[f64; 2]; 2]| l.map(|p| p.map(|v| (v * 1000.0).round() / 1000.0));
+        assert_eq!(
+            read.iter().map(round).collect::<Vec<_>>(),
+            [[[0.0, 5.0], [9.9, 5.0]], [[0.0, 8.0], [2.0, 8.0]], [[6.5, 8.0], [9.0, 8.0]]]
+        );
     }
 
     #[test]

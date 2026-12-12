@@ -411,3 +411,20 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - 206 unit tests in `etk-rooms`, 2 new:
     - the engine: the lobby beside a tagged room, then two names apart, then the name in a frame round the plan;
     - the plan: the lobby's two lines read, and a title and a callout left out.
+
+## Update, 12 Dec 2026 (later): lines on a layer of area boundaries divide rooms
+
+- **Why.** The picture review of D29 found entrance lobby 4 measured as 202.09 m², with no flag. It took in a corridor and a walkway, 135.66 m², that no wall or door separates from it. The drafter marks where the lobby ends with a dashed line on layer A-AREA, and draws three small rooms behind the main hall apart the same way (16, 17 and 18). Those lines were not read at all, so the lobby took in the corridor and the three rooms read as one space, flagged "18 + 16".
+- **Decision.**
+  - Lines on a layer named for areas (A-AREA, A-AREA-BNDY; not one for their tags, texts or patterns) divide rooms as the engineer's lines do (ADR-0006). They are never walls, and are not counted in wall lengths.
+  - A dashed line comes as a stroke for each dash, so pieces of one straight line are joined across gaps up to twice the shorter piece.
+  - Each line runs on 1 cm at both ends, as the engineer's do: drawn to a wall, it can stop at the face or a dash short of it, while rooms reach half a line further.
+  - A piece they cut off with no tag, too small to list (under 1 m² or under 0.5 m wide), goes back to the piece it lies against. On D29 a line runs 5 cm inside a glazed partition, and three short ones box in the steps in front of two recesses in the hall's end wall; cutting there would have lost 3.4 m². The engineer's own lines still cut where drawn: one 0.3 m from a wall takes that strip off, as the D01 bill's beam line needs.
+- **Evidence.**
+  - D29 and its copy D33: lobby 4 goes from 202.09 to 66.43 m², and the corridor is listed as a space with no tag. The "18 + 16" space becomes room 16 (4.07), room 18 (11.01) and room 17 between them (2.30). Its number is written in the wall's strip, so the number is listed as not measured and the room is named from its other line.
+  - D31 and D35 (a second sheet of the same plan): the same, but with no line between rooms 16 and 17 (6.38 together).
+  - Nothing else changes on the 33 drawings, which have no other such layer.
+  - 208 unit tests in `etk-rooms`, 2 new:
+    - dashes joined, a tag layer's box left out, solid lines far apart kept apart;
+    - a line stopping 3 mm short of a wall still divides, while a shaving line and a boxed-in step leave the room whole.
+  - Mutation checks: without the run-on or the glue-back, the second test fails.

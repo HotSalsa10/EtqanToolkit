@@ -35,8 +35,8 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use std::collections::HashMap;
 
 pub use plan::{
-    Label, Names, Plan, Swing, could_be_tag, guess_name_layer, is_boundary_layer, is_room_word, is_tag_layer,
-    name_layers, open_to_list, own_layer_name, plan, plan_named,
+    Label, Names, Plan, Swing, could_be_tag, guess_name_layer, is_area_line_layer, is_boundary_layer, is_room_word,
+    is_tag_layer, name_layers, open_to_list, own_layer_name, plan, plan_named,
 };
 
 /// How rooms are found.
@@ -191,11 +191,9 @@ impl Hole {
 /// Rooms in `plan`, measured with `s`.
 pub fn find(plan: &Plan, s: &Settings) -> Found {
     let base = detect(plan, &[], s);
-    let mut found = if (plan.splits.is_empty() && plan.zones.is_empty()) || plan.lines.is_empty() || !(s.unit_m > 0.0) {
-        base
-    } else {
-        divide(plan, s, base)
-    };
+    let lines_drawn = plan.splits.is_empty() && plan.area_lines.is_empty() && plan.zones.is_empty();
+    let mut found =
+        if lines_drawn || plan.lines.is_empty() || !(s.unit_m > 0.0) { base } else { divide(plan, s, base) };
     found.doubts.extend(shared(plan, &found.rooms));
     found
 }
@@ -480,11 +478,21 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     let local = |p: &[f64; 2]| grid.local(*p);
     let world = |p: &[f64; 2]| grid.world(*p);
     let to_local = |c: &Vec<[f64; 2]>| c.iter().map(local).collect::<Contour>();
-    let splits: Vec<Contour> = plan
-        .splits
-        .iter()
-        .filter(|l| l.iter().all(|p| grid.holds(*p)))
-        .map(|[a, b]| vec![local(a), local(b)])
+    // The drawing's area lines, then the engineer's. An area line drawn to
+    // a wall can stop at its face, or a dash short of it, while rooms reach
+    // half a line further: each runs on a centimetre, as the engineer's do
+    // ([`boq::Setup::apply`]).
+    let reach = 0.01 / s.unit_m;
+    let on = |a: [f64; 2], b: [f64; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        if len > 0.0 { [b[0] + dx / len * reach, b[1] + dy / len * reach] } else { b }
+    };
+    let ours = plan.area_lines.iter().map(|&[a, b]| [on(b, a), on(a, b)]).filter(|l| l.iter().all(|p| grid.holds(*p)));
+    let drawn = ours.clone().count();
+    let splits: Vec<Contour> = ours
+        .chain(plan.splits.iter().copied().filter(|l| l.iter().all(|p| grid.holds(*p))))
+        .map(|[a, b]| vec![local(&a), local(&b)])
         .collect();
     let zones: Vec<Contour> = plan
         .zones
@@ -503,12 +511,50 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     let mut shapes: Vec<Vec<Contour>> = Vec::new();
     // Which shapes are (what is left of) the engineer's outlines.
     let mut outlined: Vec<bool> = Vec::new();
+    // A space is listed if it is a square metre or more and half a metre
+    // wide on average (twice its area over its perimeter): less is a wall's
+    // cavity or a sliver left between lines.
+    let m2 = s.unit_m * s.unit_m;
+    let listed = |sh: &Vec<Contour>| {
+        let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
+        let p: f64 = sh.iter().map(|c| perimeter(c)).sum();
+        area * m2 >= 1.0 && p > 0.0 && 2.0 * area / p * s.unit_m >= 0.5
+    };
     for room in &base.rooms {
         let outline: Vec<Contour> = room.outline.iter().map(to_local).collect();
         if splits.is_empty() {
             shapes.push(outline);
+            continue;
+        }
+        // A piece the area lines cut off with no tag, too small to list,
+        // goes back to the piece it lies against: along a wall's face, or
+        // boxing in a step in front of a niche, they would only shave the
+        // room. The engineer's lines cut where they are drawn.
+        let tagged = |sh: &Vec<Contour>| room.labels.iter().any(|&i| within(sh, local(&plan.tag_at(i))));
+        let (mut pieces, mut slivers): (Vec<_>, Vec<_>) = if drawn > 0 {
+            grid.slice(&outline, &splits[..drawn]).into_iter().partition(|sh| tagged(sh) || listed(sh))
         } else {
-            shapes.extend(grid.slice(&outline, &splits));
+            (vec![outline], Vec::new())
+        };
+        if pieces.is_empty() {
+            pieces = std::mem::take(&mut slivers);
+        }
+        for sliver in slivers {
+            let joined = pieces.iter().enumerate().find_map(|(k, p)| {
+                let one = grid.overlay(p, &sliver, OverlayRule::Union, FillRule::EvenOdd);
+                (one.len() == 1).then_some((k, one))
+            });
+            match joined {
+                Some((k, mut one)) => pieces[k] = one.remove(0),
+                None => pieces.push(sliver),
+            }
+        }
+        for piece in pieces {
+            if splits.len() > drawn {
+                shapes.extend(grid.slice(&piece, &splits[drawn..]));
+            } else {
+                shapes.push(piece);
+            }
         }
     }
     // Untagged spaces, out to the lines' centres as rooms are.
@@ -519,7 +565,8 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     };
     let mut spaces: Vec<Vec<Contour>> = base.untagged.iter().flat_map(|u| to_centres(&u.outline)).collect();
     if !splits.is_empty() {
-        let closed = detect(plan, &plan.splits, s);
+        let extra: Vec<[[f64; 2]; 2]> = plan.area_lines.iter().chain(&plan.splits).copied().collect();
+        let closed = detect(plan, &extra, s);
         for r in closed.rooms.iter().filter(|r| r.labels.iter().all(|l| base.open_tags.contains(l))) {
             shapes.push(r.outline.iter().map(to_local).collect());
         }
@@ -563,10 +610,10 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     // Walls, doors included: no door is taken off a wall, as the office measures.
     let lines: Vec<[[f64; 2]; 2]> =
         plan.lines.iter().chain(&base.closures).map(|[a, b]| [local(a), local(b)]).collect();
-    let splits: Vec<[[f64; 2]; 2]> = plan.splits.iter().map(|[a, b]| [local(a), local(b)]).collect();
+    let splits: Vec<[[f64; 2]; 2]> =
+        plan.area_lines.iter().chain(&plan.splits).map(|[a, b]| [local(a), local(b)]).collect();
     let edges: Vec<[[f64; 2]; 2]> =
         zones.iter().flat_map(|z| (0..z.len()).map(move |i| [z[i], z[(i + 1) % z.len()]])).collect();
-    let m2 = s.unit_m * s.unit_m;
     let mut found = Found { closures: base.closures, doubts: base.doubts, crowded: base.crowded, ..Found::default() };
     let spare = spares(plan);
     for (sh, outlined) in shapes.into_iter().zip(outlined) {
@@ -597,12 +644,9 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
             labels: tags,
         });
     }
-    for sh in spaces {
+    for sh in spaces.into_iter().filter(listed) {
         let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
-        let p: f64 = sh.iter().map(|c| perimeter(c)).sum();
-        if area * m2 >= 1.0 && 2.0 * area / p * s.unit_m >= 0.5 {
-            found.untagged.push(Space { outline: sh[0].iter().map(world).collect(), area_m2: area * m2 });
-        }
+        found.untagged.push(Space { outline: sh[0].iter().map(world).collect(), area_m2: area * m2 });
     }
     found.open_tags =
         (0..plan.labels.len()).filter(|&i| !spare[i] && !found.rooms.iter().any(|r| r.labels.contains(&i))).collect();
@@ -1369,6 +1413,38 @@ mod tests {
         let found = find(&plan, &Settings::new(1.0));
         let name = |n: &str| found.rooms.iter().find(|r| r.number == n).map(|r| r.name.clone());
         assert_eq!(name("G-2").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_line_drawn_where_no_wall_stands_divides_but_never_shaves() {
+        // A lobby open to a corridor, the engineer's line across the
+        // corridor's mouth stopping a few millimetres short of its far wall;
+        // a line 5 cm inside the lobby's back wall; three short ones boxing
+        // in a step, none cutting anything alone.
+        let mut lines = rect(0.0, 0.0, 10.0, 10.0);
+        lines.retain(|l| l[0][1] != 10.0 || l[1][1] != 10.0);
+        lines.extend([[[0.0, 10.0], [8.0, 10.0]], [[8.0, 10.0], [8.0, 20.0]], [[10.0, 10.0], [10.0, 20.0]]]);
+        lines.extend([[[8.0, 20.0], [10.0, 20.0]]]);
+        let plan = Plan {
+            lines,
+            labels: vec![label("G-1", 5.0, 5.0)],
+            area_lines: vec![
+                [[8.0, 10.0], [9.997, 10.0]],
+                [[0.0, 0.05], [10.0, 0.05]],
+                [[2.0, 9.7], [4.0, 9.7]],
+                [[2.0, 9.7], [2.0, 10.0]],
+                [[4.0, 9.7], [4.0, 10.0]],
+            ],
+            ..Plan::default()
+        };
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 1);
+        assert!((found.rooms[0].area_m2 - 100.0).abs() < 0.01, "{}", found.rooms[0].area_m2);
+        let areas: Vec<f64> = found.untagged.iter().map(|u| u.area_m2.round()).collect();
+        assert_eq!(areas, [20.0], "the corridor, on its own");
+        // Without the lines, one space.
+        let found = find(&Plan { area_lines: vec![], ..plan }, &Settings::new(1.0));
+        assert!((found.rooms[0].area_m2 - 120.0).abs() < 0.01, "{}", found.rooms[0].area_m2);
     }
 
     #[test]
