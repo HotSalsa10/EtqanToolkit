@@ -127,11 +127,12 @@ pub fn plan(d: &Drawing, area: Rect) -> Plan {
         texts_in(d, area).filter(|(i, _)| tag[d.texts.layer[*i] as usize]).map(|(_, l)| l).collect();
     let layers: Vec<usize> = (0..d.layers.len()).filter(|&l| tag[l]).collect();
     let leads = leaders(d, area, &layers, &labels);
+    let swings = swings_in(d, area);
     Plan {
-        lines: lines_in(d, area),
+        lines: clear_of_doors(lines_in(d, area), &swings),
         labels,
         leads,
-        swings: swings_in(d, area),
+        swings,
         area_lines: area_lines(d, area),
         ..Plan::default()
     }
@@ -365,7 +366,10 @@ fn swings_in(d: &Drawing, area: Rect) -> Vec<Swing> {
 /// hinge to beside that end (a leaf's edge, drawn as a line or a thin box),
 /// and none to the other end, where a sill or a frame may be drawn. Lines on
 /// the layers that bound rooms (`bound`) are not a leaf: a wall's outline can
-/// run on across its door.
+/// run on across its door. Unless no other line tells it: some drawings put
+/// their doors on a layer of walls (D04 and D22, the windows' layer). Then
+/// the leaf is the line to the end that stands free in the room, and the
+/// other end, where the door shuts, has a wall's line through it: its jamb.
 fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r: f64) -> Option<usize> {
     let hits = d.strokes_in(Rect { min: [hinge[0] - r, hinge[1] - r], max: [hinge[0] + r, hinge[1] + r] });
     // An arc with this much inside it is not a door's.
@@ -389,10 +393,86 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
         }
     }
     match drawn {
-        [true, false] => Some(0),
-        [false, true] => Some(1),
-        _ => None,
+        [true, false] => return Some(0),
+        [false, true] => return Some(1),
+        [true, true] => return None,
+        [false, false] => {}
     }
+    let on_circle = |p: [f64; 2]| (crate::dist(p, hinge) - r).abs() <= near;
+    let (mut leaf, mut jamb) = ([false; 2], [false; 2]);
+    for i in d.strokes_in(Rect { min: [hinge[0] - r, hinge[1] - r], max: [hinge[0] + r, hinge[1] + r] }) {
+        if !bound[s.layer[i] as usize] || s.flags[i] & BOUNDS_NOTHING != 0 {
+            continue;
+        }
+        let pts = s.points(i);
+        let last = (s.flags[i] & flags::CLOSED != 0 && pts.len() > 2).then(|| [pts[pts.len() - 1], pts[0]]);
+        for [a, b] in pts.windows(2).map(|w| [w[0], w[1]]).chain(last) {
+            // The swing's own arc, and the short edges of a leaf drawn as a box.
+            if (on_circle(a) && on_circle(b)) || crate::dist(a, b) <= near {
+                continue;
+            }
+            for (k, e) in ends.iter().enumerate() {
+                if (close(a, hinge) && close(b, *e)) || (close(b, hinge) && close(a, *e)) {
+                    leaf[k] = true;
+                } else if !close(a, hinge) && !close(b, hinge) && seg_dist(*e, a, b) <= near {
+                    jamb[k] = true;
+                }
+            }
+        }
+    }
+    (0..2).find(|&k| leaf[k] && !leaf[1 - k] && !jamb[k] && jamb[1 - k])
+}
+
+/// The lines of the doors drawn on layers of walls taken out of `lines`: a
+/// door's swing and leaf are not walls, and would close off the floor the
+/// door sweeps. For a door with a known leaf: the pieces of its arc, the
+/// leaf's edges (from beside the hinge to beside the leaf's end, about as
+/// long as the leaf) and the short edge across the leaf's end. Nothing else
+/// in the floor it sweeps: a nib of wall beside the hinge stays.
+fn clear_of_doors(mut lines: Vec<[[f64; 2]; 2]>, swings: &[Swing]) -> Vec<[[f64; 2]; 2]> {
+    let doors: Vec<(&Swing, usize, f64)> =
+        swings.iter().filter_map(|s| Some((s, s.leaf?, crate::dist(s.hinge, s.ends[0])))).collect();
+    if doors.is_empty() {
+        return lines;
+    }
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let of_a_door = |[a, b]: [[f64; 2]; 2]| {
+        doors.iter().any(|&(s, leaf, r)| {
+            let h = s.hinge;
+            let near = 0.12 * r;
+            let close = |p: [f64; 2], q: [f64; 2]| crate::dist(p, q) <= near;
+            // On the arc: as far from the hinge as its ends, and between them,
+            // not a hair past: a jamb's end at the door's shutting edge lies on
+            // the circle too.
+            let on_arc = |p: [f64; 2]| {
+                let (u, w, v) = (
+                    [s.ends[0][0] - h[0], s.ends[0][1] - h[1]],
+                    [s.ends[1][0] - h[0], s.ends[1][1] - h[1]],
+                    [p[0] - h[0], p[1] - h[1]],
+                );
+                let turn = cross(u, w).signum();
+                (crate::dist(p, h) - r).abs() <= 0.03 * r
+                    && cross(u, v) * turn >= -1e-6 * r * r
+                    && cross(v, w) * turn >= -1e-6 * r * r
+            };
+            let len = crate::dist(a, b);
+            let end = s.ends[leaf];
+            (on_arc(a) && on_arc(b))
+                || (((close(a, h) && close(b, end)) || (close(b, h) && close(a, end)))
+                    && (0.8 * r..=1.2 * r).contains(&len))
+                || (close(a, end) && close(b, end))
+        })
+    };
+    lines.retain(|&l| !of_a_door(l));
+    lines
+}
+
+/// How far `p` lies from the segment `a`-`b`.
+fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 > 0.0 { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    crate::dist(p, [a[0] + ab[0] * t, a[1] + ab[1] * t])
 }
 
 /// The texts of `d` inside `area`, with their index: each read at the middle
@@ -450,7 +530,8 @@ pub enum Names {
 /// measures the rooms, and a caller that won't measure so many shouldn't
 /// wait for it.
 pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>, max_lines: usize) -> (Plan, Names) {
-    let lines = lines_in(d, area);
+    let swings = swings_in(d, area);
+    let lines = clear_of_doors(lines_in(d, area), &swings);
     let texts: Vec<(usize, Label)> = texts_in(d, area).collect();
     let layer_of = |i: usize| usize::from(d.texts.layer[i]);
     let (labels, names) = match chosen {
@@ -498,7 +579,7 @@ pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>, max_lines: usiz
         labels.extend(more);
     }
     let area_lines = area_lines(d, area);
-    (Plan { lines, labels, leads, swings: swings_in(d, area), area_lines, elsewhere, ..Plan::default() }, names)
+    (Plan { lines, labels, leads, swings, area_lines, elsewhere, ..Plan::default() }, names)
 }
 
 /// Room names on layers not named for tags, read where the tags leave a
@@ -1302,6 +1383,32 @@ mod tests {
         assert_eq!(plan(&door(&[]), all).swings[0].leaf, None);
         // Hinged outside the area.
         assert!(plan(&door(&[]), Rect::new([2.0, 2.0], [10.0, 10.0])).swings.is_empty());
+    }
+
+    #[test]
+    fn a_door_drawn_on_a_layer_of_walls_is_read_and_bounds_nothing() {
+        let all = Rect::new([-10.0, -10.0], [10.0, 10.0]);
+        // The leaf and the swing on the walls' layer; the wall runs on from
+        // where the door shuts.
+        let leaf = vec![[0.0, 0.0], [0.0, 1.0], [0.05, 1.0], [0.05, 0.0]];
+        let strike = vec![[1.0, 0.0], [6.0, 0.0]];
+        let on_walls = |more: &[(u16, Vec<[f64; 2]>)]| {
+            let mut d = door(more);
+            let arc = d.strokes.layer.len() - 1;
+            d.strokes.layer[arc] = 0;
+            d
+        };
+        // The jamb where it shuts, its end touching the swing's circle.
+        let jamb = vec![[1.0, 0.0], [1.0, -0.02]];
+        let p = plan(&on_walls(&[(0, leaf.clone()), (0, strike.clone()), (0, jamb)]), all);
+        assert_eq!(p.swings[0].leaf, Some(1));
+        // The walls stay; the leaf and the swing go.
+        assert_eq!(p.lines, [[[-5.0, 0.0], [0.0, 0.0]], [[1.0, 0.0], [6.0, 0.0]], [[1.0, 0.0], [1.0, -0.02]]]);
+        // A sill on the walls' layer where the door shuts and no leaf: the
+        // sill's end has the wall through it, so it is no leaf, and nothing goes.
+        let p = plan(&on_walls(&[(0, vec![[0.0, 0.0], [1.0, 0.0]]), (0, strike)]), all);
+        assert_eq!(p.swings[0].leaf, None);
+        assert_eq!(p.lines.len(), 4, "{:?}", p.lines);
     }
 
     #[test]

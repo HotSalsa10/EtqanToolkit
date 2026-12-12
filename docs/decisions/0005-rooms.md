@@ -486,3 +486,15 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - D03's cubicle block.
   Spaces holding rooms shrink by those rooms: D09's sheet frame goes from 16,539 to 12,487 m².
 - A test draws a space with a block standing in it, holding a space, and a hall with a store tagged in it and a free column. Without the rule, the ring is listed at 16 m².
+
+## Update, 12 Dec 2026 (later): a door drawn on a layer of walls
+
+- Some drawings put their doors on a layer of walls (D04 and D22 draw them on the windows' layer). A leaf on such a layer was never read as a leaf, because a wall's outline can run on across its own door. So the swing's arc and leaf stayed as walls and cut the floor the door sweeps out of the room.
+- Now, when no line on other layers tells which end the leaf is at, lines on wall layers are looked at as well. The leaf is the line from beside the hinge to the end that stands free in the room. The other end, where the door shuts, has a wall's line through it: its jamb. When both ends or neither look like that, the swing stays without a leaf, as before.
+- For a door with a known leaf, its own lines no longer count as walls:
+  - the pieces of its arc;
+  - the leaf's edges, which run from beside the hinge to beside the leaf's end and are about as long as the leaf;
+  - the short edge across the leaf's end.
+  A nib of wall beside the hinge, or a jamb's end touching the swing's circle, stays.
+- Results on 33 drawings: two rooms change. D04's entrance goes from 11.15 to 11.93 m², and a D22 bedroom (three copies on each of three sheets) from 30.52 to 31.02 m². Both were checked by picture. Openings to check and spaces with no tag are unchanged.
+- A test draws a door on the walls' layer with a jamb where it shuts. The leaf is read, and only the leaf and the swing leave the walls. A sill drawn on the walls' layer where a door shuts leaves the swing without a leaf and changes nothing.
