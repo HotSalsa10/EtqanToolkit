@@ -404,7 +404,11 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
 
     // Untagged spaces outside every room, and those with a door inside one
     // (they were taken off): not a column's inside, not the slivers within
-    // walls and frames.
+    // walls and frames. What stands in a space and holds rooms or spaces of
+    // its own, with their walls, is not its floor: they are measured apart.
+    // Without it, D03's wall strips round a block of two cubicles read as a
+    // space of 8 m², the cubicles counted in it and on their own. A column
+    // standing in a space is floor, as it is in a room.
     let rooms_holes: Vec<&Hole> = holes.iter().enumerate().filter(|&(i, _)| is_room[i]).map(|(_, h)| h).collect();
     let mut untagged = Vec::new();
     for (qi, q) in holes.iter().enumerate() {
@@ -412,8 +416,35 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         if is_room[qi] || !is_space(q, half, s.unit_m) || (inside && !entered(q, &closed, width, join, wall)) {
             continue;
         }
-        let area_m2 = (q.area + half * perimeter(&q.contour)) * m2;
-        untagged.push(Space { outline: q.contour.iter().map(world).collect(), area_m2 });
+        let mut islands: Vec<usize> = holes
+            .iter()
+            .enumerate()
+            .filter(|&(ri, r)| {
+                ri != qi && r.shape != q.shape && q.holds(r) && (is_room[ri] || is_space(r, half, s.unit_m))
+            })
+            .map(|(_, r)| r.shape)
+            .collect();
+        islands.sort_unstable();
+        islands.dedup();
+        let outer = |si: usize| &shapes[si][0];
+        let (mut area, mut around) = (q.area, perimeter(&q.contour));
+        for &si in &islands {
+            // Not an island standing in another one's space: that one's walls take it in.
+            let within = islands.iter().any(|&sj| {
+                sj != si
+                    && signed_area(outer(sj)).abs() > signed_area(outer(si)).abs()
+                    && contains(outer(sj), outer(si)[0])
+            });
+            if !within && contains(&q.contour, outer(si)[0]) {
+                area -= signed_area(outer(si)).abs();
+                around += perimeter(outer(si));
+            }
+        }
+        let floor = area + half * around;
+        if floor * m2 < 1.0 || 2.0 * floor / around * s.unit_m < 0.5 {
+            continue;
+        }
+        untagged.push(Space { outline: q.contour.iter().map(world).collect(), area_m2: floor * m2 });
     }
     rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
     untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
@@ -1365,6 +1396,26 @@ mod tests {
             assert!((found.rooms[0].area_m2 - 80.0).abs() < 0.02, "{closed}: {}", found.rooms[0].area_m2);
             assert!(found.untagged.is_empty(), "{closed}: {:?}", found.untagged);
         }
+    }
+
+    #[test]
+    fn what_stands_in_a_space_with_rooms_or_spaces_of_its_own_is_not_its_floor() {
+        // A space 4 by 4 m with no tag; in it, 0.2 m off its walls all round,
+        // a block 3.6 m square holding one space: the strip round the block is
+        // a wall's cavity, no space.
+        let mut lines = rect(0.0, 0.0, 4.0, 4.0);
+        lines.extend(rect(0.2, 0.2, 3.8, 3.8));
+        let found = find(&Plan { lines, ..Plan::default() }, &Settings::new(1.0));
+        let areas: Vec<f64> = found.untagged.iter().map(|u| (u.area_m2 * 100.0).round() / 100.0).collect();
+        assert_eq!(areas, [12.96], "{areas:?}");
+        // A hall 10 by 8 m with no tag, a store 3 by 3 m tagged in it, and a
+        // column 0.8 m square: the hall is 71 m² (the column is floor).
+        let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+        lines.extend(rect(2.0, 2.0, 5.0, 5.0));
+        lines.extend(rect(7.0, 5.0, 7.8, 5.8));
+        let found = find(&Plan { lines, labels: vec![label("G-2", 3.5, 3.5)], ..Plan::default() }, &Settings::new(1.0));
+        let areas: Vec<f64> = found.untagged.iter().map(|u| (u.area_m2 * 100.0).round() / 100.0).collect();
+        assert_eq!(areas, [71.0], "{areas:?}");
     }
 
     #[test]

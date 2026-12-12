@@ -471,3 +471,18 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - A single line stopping short, such as a step's edge, is left as drawn.
 - Result: D29's two cubicles are listed, 1.59 m² each. No room changes on any of the 33 drawings, and nothing else in the named-mode report changes.
 - A test draws the partition stopping short, open and capped, and checks four cases are left alone: a single line, a wall stopping 15 cm short, a door's leaf, and a face too short to be a wall's. Without the rule, the test fails.
+
+## Update, 12 Dec 2026 (later): what stands in a space and holds rooms of its own is not its floor
+
+- Found by: the picture review of D03. A ring of wall strips round a block of two cubicles was listed as a space with no tag, 8.15 m². The two cubicles were listed on their own too, so their area was counted twice.
+- Cause: a space with no tag was measured by its outer outline. Anything standing inside it (an island of lines not joined to its walls) counted as its floor.
+- Rule: islands standing in a space with no tag that hold a room or a listed space are taken off it, with their walls. The size test then runs on what is left: at least 1 m² and 0.5 m across on average.
+  - A ring of wall strips or a parapet's inside is narrower than that, so it is no longer listed.
+  - A column standing in a space is floor still, as it is in a room.
+- Results on 11 drawings: rooms and openings to check are unchanged everywhere. Some 230 listed spaces go, every one a ring counted round what was already listed inside it:
+  - a roof drawn as two nested outlines (D01, 145 m² ×2);
+  - a parapet's inside round the roof terraces (D04, 130 m² ×2);
+  - panels drawn as nested rectangles (D04);
+  - D03's cubicle block.
+  Spaces holding rooms shrink by those rooms: D09's sheet frame goes from 16,539 to 12,487 m².
+- A test draws a space with a block standing in it, holding a space, and a hall with a store tagged in it and a free column. Without the rule, the ring is listed at 16 m².
