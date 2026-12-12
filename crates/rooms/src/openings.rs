@@ -468,6 +468,22 @@ fn opening(
             let [a, b] = lines[i];
             let len = super::dist(a, b);
             let off = seg_dist(x, a, b);
+            // A wall's face taking up again from beside the door's end, with
+            // no end drawn across it (D08: a glass panel beside the door,
+            // drawn as lines along the wall): a jamb too.
+            let resumes = [(a, b), (b, a)].iter().any(|&(e, o)| {
+                let (v, r) = ([e[0] - x[0], e[1] - x[1]], [o[0] - e[0], o[1] - e[1]]);
+                let across = (v[0] * d[1] - v[1] * d[0]).abs();
+                len > tol
+                    && (r[0] * d[1] - r[1] * d[0]).abs() <= 0.05 * len
+                    && (v[0] * away[0] + v[1] * away[1]).abs() <= frame
+                    && across <= wall
+                    && r[0] * away[0] + r[1] * away[1] > 0.0
+            });
+            if resumes {
+                jamb = true;
+                continue;
+            }
             if len <= tol || ((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0]).abs() / len <= 0.5 || off > frame {
                 continue;
             }
@@ -483,7 +499,12 @@ fn opening(
             return None;
         }
         let Some((_, corners)) = end else { continue };
-        let reach = corners.map(|(e, back)| grid.ray(lines, e, [-back[0], -back[1]], w + 2.0 * frame, tol));
+        let reach = corners.map(|(e, back)| {
+            let way = [-back[0], -back[1]];
+            let across = grid.ray(lines, e, way, w + 2.0 * frame, tol);
+            let face = grid.resumes(lines, e, way, w + 2.0 * frame, tol);
+            across.into_iter().chain(face).min_by(f64::total_cmp)
+        });
         if reach.iter().flatten().any(|t| *t < 0.5 * w) {
             return None;
         }
@@ -991,6 +1012,24 @@ impl Grid {
                 let ap = [a[0] - p[0], a[1] - p[1]];
                 let (t, s) = (cross(ap, ab) / den, cross(ap, e) / den * len);
                 (t > tol && t <= max && s >= -tol && s <= len + tol).then_some(t)
+            })
+            .min_by(f64::total_cmp)
+    }
+
+    /// How far from `p` along `e`, no further than `max`, a line drawn in
+    /// line with the way starts: where a wall's face takes up again.
+    fn resumes(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], e: [f64; 2], max: f64, tol: f64) -> Option<f64> {
+        let q = [p[0] + e[0] * max, p[1] + e[1] * max];
+        self.near([p[0].min(q[0]) - tol, p[1].min(q[1]) - tol], [p[0].max(q[0]) + tol, p[1].max(q[1]) + tol])
+            .filter_map(|i| {
+                let [a, b] = lines[i];
+                let at = |x: [f64; 2]| {
+                    let v = [x[0] - p[0], x[1] - p[1]];
+                    (v[0] * e[0] + v[1] * e[1], (v[0] * e[1] - v[1] * e[0]).abs())
+                };
+                let ((ta, oa), (tb, ob)) = (at(a), at(b));
+                let t = ta.min(tb);
+                (oa <= tol && ob <= tol && t > tol && t <= max).then_some(t)
             })
             .min_by(f64::total_cmp)
     }
@@ -1534,6 +1573,29 @@ mod tests {
     /// The closing lines with the doors read, in metres.
     fn closed(lines: &[[[f64; 2]; 2]], swings: &[Swing]) -> Vec<[[f64; 2]; 2]> {
         at_doors(lines, swings, close(lines, 0.005, 0.1, 6.0, 1.0), [0.005, 0.1, 6.0, 1.0, 1.0])
+    }
+
+    #[test]
+    fn a_door_beside_a_glass_panel_is_closed_where_the_panel_starts() {
+        // A wall 0.2 thick, ended at x = 0; a door 1.1 wide; then a glass
+        // panel 0.2 wide drawn as lines along the wall, with nothing drawn
+        // across its end at x = 1.2; then the wall again from x = 1.4.
+        let mut lines = vec![
+            [[-3.0, 0.0], [0.0, 0.0]],
+            [[-3.0, 0.2], [0.0, 0.2]],
+            [[0.0, 0.0], [0.0, 0.2]],
+            [[1.4, 0.0], [1.4, 0.2]],
+            [[1.4, 0.0], [4.0, 0.0]],
+            [[1.4, 0.2], [4.0, 0.2]],
+        ];
+        lines.extend([0.0, 0.05, 0.1, 0.2].map(|y| [[1.2, y], [1.4, y]]));
+        let door = swing([0.05, 0.1], [1.15, 0.1], [0.05, -1.0]);
+        let out = closed(&lines, &[door]);
+        for y in [0.0, 0.2] {
+            assert!(out.iter().any(|&c| near(c, [[0.0, y], [1.2, y]])), "{out:?}");
+        }
+        // With no door drawn, the panel's end is no jamb: the gap stays open.
+        assert!(!closed(&lines, &[]).iter().any(|&c| near(c, [[0.0, 0.0], [1.2, 0.0]])));
     }
 
     fn has(found: &[[[f64; 2]; 2]], line: [[f64; 2]; 2]) -> bool {

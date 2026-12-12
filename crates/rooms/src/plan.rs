@@ -394,6 +394,11 @@ fn swings_in(d: &Drawing, area: Rect) -> Vec<Swing> {
 /// their doors on a layer of walls (D04 and D22, the windows' layer). Then
 /// the leaf is the line to the end that stands free in the room, and the
 /// other end, where the door shuts, has a wall's line through it: its jamb.
+///
+/// A leaf drawn open further than its swing (D08: the leaf square to the
+/// wall, the arc stopping two thirds of the way) runs from beside the hinge
+/// to the circle a little past one end, in the way the door swings: that
+/// end is the leaf's.
 fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r: f64) -> Option<usize> {
     let hits = d.strokes_in(Rect { min: [hinge[0] - r, hinge[1] - r], max: [hinge[0] + r, hinge[1] + r] });
     // An arc with this much inside it is not a door's.
@@ -404,6 +409,18 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
     let near = 0.12 * r;
     let close = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= near;
     let mut drawn = [false; 2];
+    let mut past = [false; 2];
+    let angle = |p: [f64; 2]| (p[1] - hinge[1]).atan2(p[0] - hinge[0]);
+    let turn = |a: f64| (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+    let sweep = turn(angle(ends[1]) - angle(ends[0]));
+    let beyond = |p: [f64; 2], k: usize| {
+        let by = turn(angle(p) - angle(ends[k]));
+        let way = if k == 1 { sweep.signum() } else { -sweep.signum() };
+        (crate::dist(p, hinge) - r).abs() <= near
+            && by * way > 0.0
+            && by.abs() <= 50f64.to_radians()
+            && !close(p, ends[k])
+    };
     for i in hits {
         if bound[s.layer[i] as usize] || s.flags[i] & BOUNDS_NOTHING != 0 {
             continue;
@@ -413,6 +430,7 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
         for [a, b] in pts.windows(2).map(|w| [w[0], w[1]]).chain(last) {
             for (k, e) in ends.iter().enumerate() {
                 drawn[k] |= (close(a, hinge) && close(b, *e)) || (close(b, hinge) && close(a, *e));
+                past[k] |= (close(a, hinge) && beyond(b, k)) || (close(b, hinge) && beyond(a, k));
             }
         }
     }
@@ -421,6 +439,11 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
         [false, true] => return Some(1),
         [true, true] => return None,
         [false, false] => {}
+    }
+    match past {
+        [true, false] => return Some(0),
+        [false, true] => return Some(1),
+        _ => {}
     }
     let on_circle = |p: [f64; 2]| (crate::dist(p, hinge) - r).abs() <= near;
     let (mut leaf, mut jamb) = ([false; 2], [false; 2]);
@@ -1404,6 +1427,16 @@ mod tests {
         // A sill drawn where the door shuts: either end could be the leaf.
         let p = plan(&door(&[(2, leaf), (1, vec![[0.0, 0.0], [1.0, 0.0]])]), all);
         assert_eq!(p.swings[0].leaf, None);
+        // The leaf drawn square to the wall, open further than the arc,
+        // which stops at 64°.
+        let mut d = door(&[(2, vec![[0.0, 0.0], [-0.02, 0.98]])]);
+        let stop = 64f64.to_radians();
+        let n = d.strokes.points.len();
+        d.strokes.points[n - 1] = [stop.cos(), stop.sin()];
+        if let Some(Seg::Arc { sweep, .. }) = d.strokes.segs.last_mut() {
+            *sweep = stop;
+        }
+        assert_eq!(plan(&d, all).swings[0].leaf, Some(1));
         // No leaf drawn.
         assert_eq!(plan(&door(&[]), all).swings[0].leaf, None);
         // Hinged outside the area.

@@ -510,3 +510,13 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - These closures go through the same check as any other: with no door drawn and a space on each side, they are flagged.
 - Results on 33 drawings: one room changes. D04's living space goes from 64.57 to 40.36 m², and the sitting room is listed at 23.92 m², checked by picture. Its doorway is flagged. D03 gains closures between piers under a beam outside the building, and nothing measured changes there.
 - A test draws the D04 doorway. Without header lines, with them along one face or under half the way, or with the end not drawn across, nothing is closed. Nor is anything closed where the wall carries on under its header lines.
+
+## Update, 12 Dec 2026 (later): a leaf drawn open past its arc, and a glass panel beside a door
+
+- D08 draws its doors with the leaf square to the wall and the arc stopping about two thirds of the way. The leaf's end stood beside neither end of the arc, so it was never read. Its exterior doors then stayed open, and the hall inside, about 90 m², was counted with the outside as one 26,663 m² "room", unflagged. Now a line from beside the hinge to the swing's circle, a little past one end of the arc (in the way the door swings, no more than 50° past), is that end's leaf.
+- Beside one of those doors stands a glass panel, drawn as lines along the wall with nothing drawn across its end. A door's opening needs a jamb at each end, and a jamb was only a line drawn across the wall, so the door still hung in no opening. Now a wall's face taking up again from beside the door's end counts as a jamb too. The line closing the opening then stops where the face takes up again, if that comes before any line across its way.
+- Results on 33 drawings:
+  - D08 (and D23, the same building): the hall is measured at 89.79 m², and the outside drops to the leftover frame. Two doors there now carry the "door at a wall, not closed" flag, because the same space lies on both sides of each: the hall reaches round through a gap the drawing leaves. That is for the next review.
+  - D03: a bath and the wash space in front of it, one room of 6.10 m² before, are 2.61 and 2.63 m², with the door between them closed. Checked by picture.
+  - Nothing else changes.
+- Tests: a leaf drawn square to the wall with the arc stopping at 64° is read. A door beside a glass panel is closed on both faces up to the panel, and the same gap with no door stays open.
