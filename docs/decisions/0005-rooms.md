@@ -374,3 +374,13 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - Seven door and window tags on D07 and D09 no longer make rooms of 0.02–0.15 m².
   - No room appears or grows on the 33 drawings.
   - 203 unit tests in `etk-rooms`, 1 new: a cavity wall between two rooms, alone and inside a frame.
+
+## Update, 12 Dec 2026 (later): posts in a row stand with open gaps between them
+
+- **Why.** The picture review of D01 found two halls, mirror units side by side, each losing a strip 5.05 by 0.8 m (4.04 m²) to two closing lines. In each hall a column 0.2 by 0.8 m stands free beside the stair, level with a column set in the outer wall. The rule above (a column standing on its own is no wall's end) let it pair all the same. The four column ends in that line, 5 m apart, read as posts in a row, and the party wall between the halls was not taken into account.
+- **Decision.** A post is one of a row only if the gap beyond it is open: no line drawn as a wall runs across it. A screen's posts stand with open gaps between them; columns with a wall between them are in two rooms.
+- **Evidence.**
+  - The two halls go from 34.60 to 38.80 m² and from 34.50 to 38.71 m², on all three copies of each. Six fewer openings are listed to check.
+  - On the house drawing D07 (not yet read reliably), two spaces named by window tags grow by 0.25 and 0.64 m².
+  - Nothing else on the 33 drawings changes.
+  - 204 unit tests in `etk-rooms`, 1 new: two rooms with a party wall between their free columns. Without the check it fails.

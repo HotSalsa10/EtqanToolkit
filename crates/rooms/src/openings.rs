@@ -426,7 +426,8 @@ type Span = (f64, f64, f64, [f64; 2], [f64; 2]);
 
 /// A gap in a straight line: its offset, from and to along, the longer of
 /// the two pieces of the line beside it, the pieces' ends either side, and
-/// whether each piece has another gap beyond it (one of a row of posts).
+/// whether each piece has another gap beyond it, open (one of a row of
+/// posts).
 type Gap = (f64, f64, f64, f64, [[f64; 2]; 2], [bool; 2]);
 
 fn close_parallel(
@@ -478,9 +479,18 @@ fn close_parallel(
         }
         solid.extend(pieces.iter().map(|p| (offset, p.0, p.1)));
         let gap_after = |k: usize| k + 1 < pieces.len() && pieces[k + 1].0 - pieces[k].1 <= max;
+        // A gap a wall runs across is no gap between the posts of a screen:
+        // a party wall between two columns, one in each room.
+        let at = |t: f64| [d[0] * t + n[0] * offset, d[1] * t + n[1] * offset];
+        let open = |k: usize| {
+            let (p, q) = (at(pieces[k].1), at(pieces[k + 1].0));
+            let (lo, hi) = ([p[0].min(q[0]), p[1].min(q[1])], [p[0].max(q[0]), p[1].max(q[1])]);
+            !grid.near(lo, hi).any(|i| proper_cross(p, q, lines[i][0], lines[i][1]))
+        };
+        let posts = |k: usize| gap_after(k) && open(k);
         for (k, w) in pieces.windows(2).enumerate() {
             if gap_after(k) {
-                let row = [k > 0 && gap_after(k - 1), gap_after(k + 1)];
+                let row = [k > 0 && posts(k - 1), posts(k + 1)];
                 gaps.push((offset, w[0].1, w[1].0, (w[0].1 - w[0].0).max(w[1].1 - w[1].0), [w[0].3, w[1].2], row));
             }
         }
@@ -1177,6 +1187,25 @@ mod tests {
             let to = if x == 0.0 { 1.0 } else { x + 0.95 };
             assert!(out.iter().any(|&l| near(l, [[x, 0.0], [to, 0.0]])), "{x}: {out:?}");
         }
+    }
+
+    #[test]
+    fn columns_either_side_of_a_party_wall_are_no_row_of_posts() {
+        // Two rooms side by side, a party wall between them at x = 7.5. In
+        // each a column 0.2 by 0.8 m stands free, level with a column set in
+        // its outer wall: four column ends in a line, 5 m apart.
+        let mut lines = Vec::new();
+        for (wall, face) in [(-0.2, 0.0), (15.4, 15.2)] {
+            lines.extend([[[wall, -5.0], [wall, 5.0]], [[face, -5.0], [face, 0.0]], [[face, 0.8], [face, 5.0]]]);
+        }
+        for x in [-0.2, 5.0, 10.0, 15.2] {
+            lines.extend([[[x, 0.0], [x + 0.2, 0.0]], [[x, 0.8], [x + 0.2, 0.8]]]);
+            lines.extend([[[x, 0.0], [x, 0.8]], [[x + 0.2, 0.0], [x + 0.2, 0.8]]]);
+        }
+        lines.extend([[[7.5, -5.0], [7.5, 5.0]], [[7.7, -5.0], [7.7, 5.0]]]);
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        let across = |l: &[[f64; 2]; 2]| (l[0][1] - l[1][1]).abs() < 1e-9 && (l[0][0] - l[1][0]).abs() > 1.0;
+        assert!(!out.iter().any(across), "{out:?}");
     }
 
     #[test]
