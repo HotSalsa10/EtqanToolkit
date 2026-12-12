@@ -442,3 +442,20 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - D01's bedroom 32: 15.47 to 15.46 m² in all three copies. Its 0.76 m opening is now closed at the wall face, not 20 mm in.
   - Elsewhere the rule closes openings already closed at the wall's other face. On D02, D07 and D09 every room, space with no tag and flag is unchanged.
   - 209 unit tests in `etk-rooms`, 1 new: one jamb drawn in full and one from 0.4 in, the rest drawn in; and a line in line with the end but out in the room is no jamb. Without the rule the test fails.
+
+## Update, 12 Dec 2026 (later): a dimension bounds nothing, whatever its layer
+
+- **Why.** The picture review of D09 found strips cut off some 25 rooms with no flag: baths, bedrooms, dressing rooms, a cinema, two control rooms. In each, an edge of the room ran on a dimension line, up to 0.6 m inside the wall face. D09 draws its dimensions on the wall layer, so their lines were read as walls. Copies of one room came out at different sizes, as each copy's dimensions fall differently.
+- **Decision.**
+  - The drawing reader marks every line of a dimension. That means the lines of the picture AutoCAD keeps in the dimension's block, drawn through the dimension. Rooms skip them as they skip a hatch's pattern, on any layer.
+  - A dimension saved with no picture is drawn from what it measures, and acadrust keeps no trace of the dimension in those lines. Those are still read; AutoCAD always saves the picture.
+- **Evidence.**
+  - D09: the copies agree where they did not:
+    - the bedrooms are 13.60 ×4 and 15.76 ×5;
+    - the baths are 2.56 ×3 and 3.60 ×2;
+    - the master bedrooms are 18.62 ×4;
+    - the control rooms are 5.50 ×2, and the dressing rooms 7.19–7.20 (the review's own sums are 5.50 and 7.20);
+    - the cinema is 19.75 (was 16.13).
+  - D09 changes in other ways too. Doors left open fall from 4 to 0. Openings with no door to check go from 4 to 9: alcoves that a dimension had closed off, now open to their room.
+  - D04: two roof terraces gain 7.14 m² each. D07: a 0.24 m² sliver cut by a dimension is gone. Nothing else changes on the 33 drawings.
+  - A test writes a drawing with a wall and a dimension, both on the wall layer, with the dimension's picture in its block. Every line of the dimension is marked, and the wall is not. Without the block check, the test fails.

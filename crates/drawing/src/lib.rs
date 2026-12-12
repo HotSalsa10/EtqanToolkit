@@ -164,6 +164,9 @@ pub mod flags {
     pub const STAND_IN: u8 = 8;
     /// A line of a hatch's pattern: drawn like any line, but it bounds nothing.
     pub const HATCH: u8 = 16;
+    /// A line of a dimension (its own, or its picture's): drawn like any
+    /// line, but it bounds nothing, whatever layer it is on.
+    pub const DIM: u8 = 32;
 }
 
 /// Where an item came from: the entity handle and the chain of block inserts
@@ -610,15 +613,30 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     }
     drop(owners);
     let text_layers: Vec<String> = scene.glyphs.iter().map(|g| drawn_layer(&doc, &g.source)).collect();
-    // Which strokes are a hatch's pattern. An entity's strokes come together.
-    let mut last = (acadrust::types::Handle::NULL, false);
-    let hatch_lines: Vec<bool> = scene
+    // Which strokes are a hatch's pattern, and which a dimension's: drawn
+    // from the picture of it AutoCAD keeps in a block, reached through the
+    // dimension. (One saved with no picture is drawn from what it measures,
+    // in lines that keep no trace of it.) An entity's strokes come together.
+    use acadrust::entities::EntityType;
+    let is_dim = |h| matches!(doc.get_entity(h), Some(EntityType::Dimension(_)));
+    let mut last = (acadrust::types::Handle::NULL, 0u8);
+    let mut last_path: &[acadrust::types::Handle] = &[];
+    let kinds: Vec<u8> = scene
         .strokes
         .iter()
         .map(|st| {
-            if st.source.handle != last.0 {
-                let hatch = matches!(doc.get_entity(st.source.handle), Some(acadrust::entities::EntityType::Hatch(_)));
-                last = (st.source.handle, hatch);
+            if st.source.handle != last.0 || st.source.insert_path.as_slice() != last_path {
+                let entity = doc.get_entity(st.source.handle);
+                let mut kind = 0;
+                if matches!(entity, Some(EntityType::Hatch(_))) {
+                    kind |= flags::HATCH;
+                }
+                if matches!(entity, Some(EntityType::Dimension(_))) || st.source.insert_path.iter().any(|&h| is_dim(h))
+                {
+                    kind |= flags::DIM;
+                }
+                last = (st.source.handle, kind);
+                last_path = &st.source.insert_path;
             }
             last.1
         })
@@ -690,7 +708,7 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
     strokes.pt_off.push(0);
     strokes.seg_off.push(0);
     let mut infinite_lines = 0usize;
-    for (st, &hatch) in scene.strokes.iter().zip(&hatch_lines) {
+    for (st, &kind) in scene.strokes.iter().zip(&kinds) {
         if st.path == DrawPath::Infinite {
             infinite_lines += 1;
             continue;
@@ -752,9 +770,7 @@ pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> anyhow::Result<Drawin
         if st.path == DrawPath::Fallback {
             fl |= flags::STAND_IN;
         }
-        if hatch {
-            fl |= flags::HATCH;
-        }
+        fl |= kind;
         strokes.layer.push(li);
         strokes.rgba.push(rgba(st.style.rgb, st.style.opacity));
         strokes.flags.push(fl);

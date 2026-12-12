@@ -149,7 +149,7 @@ fn area_lines(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
     // along it.
     let mut pieces: Vec<(i64, [f64; 2], f64, f64, f64)> = Vec::new();
     for i in 0..s.len() {
-        if !on[s.layer[i] as usize] || s.flags[i] & (flags::DOT | flags::HATCH) != 0 {
+        if !on[s.layer[i] as usize] || s.flags[i] & BOUNDS_NOTHING != 0 {
             continue;
         }
         let pts = s.points(i);
@@ -251,7 +251,7 @@ fn leaders(d: &Drawing, area: Rect, layers: &[usize], labels: &[Label]) -> Vec<(
     let s = &d.strokes;
     let mut pointed: Vec<(usize, [f64; 2])> = Vec::new();
     for i in 0..s.len() {
-        if !on(s.layer[i]) || s.flags[i] & (flags::DOT | flags::HATCH) != 0 {
+        if !on(s.layer[i]) || s.flags[i] & BOUNDS_NOTHING != 0 {
             continue;
         }
         let pts = &s.points[s.pt_off[i] as usize..s.pt_off[i + 1] as usize];
@@ -305,7 +305,7 @@ fn lines_in(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
         // Not a hatch's pattern: columns are often hatched on their own
         // layer, and two of them a room apart have lines of one pattern in
         // line with each other, which read as a wall's face with an opening.
-        if !bound[s.layer[i] as usize] || s.flags[i] & (flags::DOT | flags::HATCH) != 0 {
+        if !bound[s.layer[i] as usize] || s.flags[i] & BOUNDS_NOTHING != 0 {
             continue;
         }
         let pts = s.points(i);
@@ -325,6 +325,10 @@ fn lines_in(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
     lines
 }
 
+/// Strokes that bound nothing whatever their layer: a linetype's dots, a
+/// hatch's pattern, a dimension's lines.
+const BOUNDS_NOTHING: u8 = flags::DOT | flags::HATCH | flags::DIM;
+
 /// A door's swing turns this far, in degrees: a quarter of the way round, or
 /// less where the door is drawn half open.
 const SWING_DEG: [f64; 2] = [25.0, 100.0];
@@ -339,7 +343,7 @@ fn swings_in(d: &Drawing, area: Rect) -> Vec<Swing> {
     let bound: Vec<bool> = d.layers.iter().map(|l| is_boundary_layer(&l.name)).collect();
     let mut out = Vec::new();
     for i in 0..s.len() {
-        if s.flags[i] & (flags::DOT | flags::HATCH) != 0 {
+        if s.flags[i] & BOUNDS_NOTHING != 0 {
             continue;
         }
         for seg in s.segs(i) {
@@ -373,7 +377,7 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
     let close = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= near;
     let mut drawn = [false; 2];
     for i in hits {
-        if bound[s.layer[i] as usize] || s.flags[i] & (flags::DOT | flags::HATCH) != 0 {
+        if bound[s.layer[i] as usize] || s.flags[i] & BOUNDS_NOTHING != 0 {
             continue;
         }
         let pts = s.points(i);
@@ -1235,12 +1239,16 @@ mod tests {
     }
 
     #[test]
-    fn a_hatch_pattern_on_a_wall_layer_bounds_nothing() {
+    fn a_hatch_pattern_or_a_dimension_on_a_wall_layer_bounds_nothing() {
         let mut d = Drawing::from_polylines(
             &[("S-COLS", [255, 255, 255])],
             &[(0, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]), (0, vec![[0.0, 0.2], [0.8, 1.0]])],
         );
         d.strokes.flags[1] |= flags::HATCH;
+        let p = plan(&d, Rect::new([-1.0, -1.0], [20.0, 20.0]));
+        assert_eq!(p.lines, vec![[[0.0, 0.0], [1.0, 0.0]], [[1.0, 0.0], [1.0, 1.0]]]);
+        // Nor does a dimension drawn on it.
+        d.strokes.flags[1] = flags::DIM;
         let p = plan(&d, Rect::new([-1.0, -1.0], [20.0, 20.0]));
         assert_eq!(p.lines, vec![[[0.0, 0.0], [1.0, 0.0]], [[1.0, 0.0], [1.0, 1.0]]]);
     }
