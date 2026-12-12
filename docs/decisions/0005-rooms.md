@@ -520,3 +520,14 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - D03: a bath and the wash space in front of it, one room of 6.10 m² before, are 2.61 and 2.63 m², with the door between them closed. Checked by picture.
   - Nothing else changes.
 - Tests: a leaf drawn square to the wall with the arc stopping at 64° is read. A door beside a glass panel is closed on both faces up to the panel, and the same gap with no door stays open.
+
+## Update, 12 Dec 2026 (later): a construction line left on a wall layer
+
+- One D08 sheet has a single line on the walls' layer running corner to corner across the whole sheet, about 310 m long. It cut seven rooms of one plan into pieces, unflagged. The plan's twin on the next sheet, without the line, was right.
+- Now a wall line is dropped when all three of these hold:
+  - it is long, a tenth of everything in view across or more;
+  - it runs straight through six lines or more, past their ends;
+  - no other line of a fiftieth of its length or more runs parallel to it.
+- A wall's other face, or any wall in line with it, runs beside a real wall line. A curtain wall's glass line is crossed by its mullions, but its other face runs beside it.
+- Results on 33 drawings: that D08 sheet's plan now matches its twin room for room (the sitting room 38.71, the hall 50.12, the kitchen 12.60, the baths 3.60 and 3.24 m²). One other drawing loses one line in four islands with no rooms. Nothing else changes.
+- A test draws two rooms with a line across both. The line goes; a tilted wall with its other face stays; a line crossing a few walls stays.

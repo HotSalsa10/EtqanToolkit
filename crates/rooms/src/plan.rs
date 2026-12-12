@@ -313,7 +313,59 @@ fn leaders(d: &Drawing, area: Rect, layers: &[usize], labels: &[Label]) -> Vec<(
 /// The boundary lines of `d` reaching into `area`.
 fn lines_in(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
     let bound: Vec<bool> = d.layers.iter().map(|l| is_boundary_layer(&l.name)).collect();
-    lines_on(d, area, &bound)
+    without_strays(lines_on(d, area, &bound))
+}
+
+/// `lines` without the construction lines left on a wall layer (D08: one
+/// line corner to corner across a whole sheet, cutting rooms). Such a line
+/// is long, a tenth of everything in view across or more; it runs straight
+/// through six lines or more, past their ends; and no other line runs
+/// beside it, as a wall's other face or any wall in line with it would.
+/// A curtain wall's glass line is crossed by its mullions, but its other
+/// face runs beside it.
+fn without_strays(mut lines: Vec<[[f64; 2]; 2]>) -> Vec<[[f64; 2]; 2]> {
+    let mut b = Rect::EMPTY;
+    lines.iter().flatten().for_each(|&p| b.include(p));
+    if lines.len() < 8 || b.is_empty() {
+        return lines;
+    }
+    let size = crate::dist(b.min, b.max);
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let stray = |i: usize| {
+        let [a, e] = lines[i];
+        let len = crate::dist(a, e);
+        if len < 0.1 * size {
+            return false;
+        }
+        let u = [(e[0] - a[0]) / len, (e[1] - a[1]) / len];
+        let mut through = 0;
+        for (j, &[c, f]) in lines.iter().enumerate() {
+            let v = [f[0] - c[0], f[1] - c[1]];
+            let l = v[0].hypot(v[1]);
+            if j == i || l <= 0.0 {
+                continue;
+            }
+            let den = cross(u, v);
+            // Parallel, to a fifth of a degree: beside it, if not short.
+            if den.abs() <= 0.0035 * l {
+                if l >= 0.02 * len {
+                    return false;
+                }
+                continue;
+            }
+            let ac = [c[0] - a[0], c[1] - a[1]];
+            let (t, s) = (cross(ac, v) / den, cross(ac, u) / den);
+            if t > 0.001 * len && t < 0.999 * len && s > 0.02 && s < 0.98 {
+                through += 1;
+            }
+        }
+        through >= 6
+    };
+    let strays: Vec<usize> = (0..lines.len()).filter(|&i| stray(i)).collect();
+    for i in strays.into_iter().rev() {
+        lines.swap_remove(i);
+    }
+    lines
 }
 
 /// The lines on layers of hidden and overhead lines reaching into `area`.
@@ -1441,6 +1493,31 @@ mod tests {
         assert_eq!(plan(&door(&[]), all).swings[0].leaf, None);
         // Hinged outside the area.
         assert!(plan(&door(&[]), Rect::new([2.0, 2.0], [10.0, 10.0])).swings.is_empty());
+    }
+
+    #[test]
+    fn a_construction_line_across_the_sheet_is_no_wall() {
+        // Two rooms side by side, 4 x 4 each, walls 0.2 thick.
+        let mut lines: Vec<[[f64; 2]; 2]> = Vec::new();
+        for y in [0.0, 0.2, 4.2, 4.4] {
+            lines.push([[0.0, y], [8.6, y]]);
+        }
+        for x in [0.0, 0.2, 4.2, 4.4, 8.4, 8.6] {
+            lines.push([[x, 0.0], [x, 4.4]]);
+        }
+        // A line left corner to corner across it all.
+        let stray = [[-1.0, -0.5], [9.6, 4.9]];
+        let mut with = lines.clone();
+        with.push(stray);
+        assert_eq!(without_strays(with), lines);
+        // A tilted wall: its other face runs beside it.
+        let mut tilted = lines.clone();
+        tilted.extend([stray, [[-1.0, -0.3], [9.6, 5.1]]]);
+        assert_eq!(without_strays(tilted.clone()), tilted);
+        // A line crossing a few lines is left as drawn.
+        let mut short = lines.clone();
+        short.push([[-1.0, 1.0], [5.0, 1.0 + 6.0 * 0.05]]);
+        assert_eq!(without_strays(short.clone()), short);
     }
 
     #[test]
