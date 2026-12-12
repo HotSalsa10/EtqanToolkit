@@ -251,7 +251,14 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         .flat_map(|(si, shape)| shape.iter().skip(1).map(move |c| Hole::new(si, c.clone())))
         .collect();
 
-    // Each tag goes to the smallest space it is in.
+    // Each tag goes to the smallest space it is in, unless that is a sliver:
+    // a tag written across a wall can have its middle in the wall's cavity
+    // or a window's reveal, and no room is that narrow. Nor is the tag the
+    // space's round the wall: that can be the sheet's frame.
+    let roomy = |h: &Hole| {
+        let p = perimeter(&h.contour);
+        2.0 * (h.area + width / 2.0 * p) / p * s.unit_m >= NARROWEST_M
+    };
     let space_of: Vec<Option<usize>> = (0..plan.labels.len())
         .map(|li| {
             let at = plan.tag_at(li);
@@ -261,6 +268,7 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
                 .enumerate()
                 .filter(|(_, h)| grid.holds(at) && h.boxes_overlap(p, p) && contains(&h.contour, p))
                 .min_by(|a, b| a.1.area.total_cmp(&b.1.area))
+                .filter(|(_, h)| roomy(h))
                 .map(|(i, _)| i)
         })
         .collect();
@@ -655,6 +663,10 @@ fn entered(q: &Hole, closed: &[[[f64; 2]; 2]], near: f64, join: f64, wall: f64) 
         })
     })
 }
+
+/// The narrowest a room can be, on average (twice its area over its
+/// perimeter), in metres. A wall's cavity or a window's reveal is narrower.
+const NARROWEST_M: f64 = 0.15;
 
 /// A hole big enough to be a space: at least 1 m² and 0.5 m across, not a
 /// sliver inside a wall, a partition, glazing or a column.
@@ -1291,6 +1303,25 @@ mod tests {
         let found = find(&plan, &Settings::new(1.0));
         let name = |n: &str| found.rooms.iter().find(|r| r.number == n).map(|r| r.name.clone());
         assert_eq!(name("G-2").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_tag_whose_middle_falls_in_a_walls_cavity_names_no_room() {
+        // Two rooms either side of a cavity wall: faces 0.075 m apart, closed
+        // at the ends. A tag written across the wall has its middle in the
+        // cavity; one written in a room goes to the room.
+        let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+        lines.extend(rect(0.0, 4.0, 10.0, 4.075));
+        let mut plan = Plan { lines, labels: vec![label("G-1", 5.0, 4.04)], ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
+        assert!(found.rooms.is_empty(), "{:?}", found.rooms.iter().map(|r| r.area_m2).collect::<Vec<_>>());
+        assert_eq!(found.open_tags, vec![0]);
+
+        // Nor the space round it: here a frame 2 m out, as a sheet's.
+        plan.lines.extend(rect(-2.0, -2.0, 12.0, 10.0));
+        let found = find(&plan, &Settings::new(1.0));
+        assert!(found.rooms.is_empty(), "{:?}", found.rooms.iter().map(|r| r.area_m2).collect::<Vec<_>>());
+        assert_eq!(found.open_tags, vec![0]);
     }
 
     #[test]

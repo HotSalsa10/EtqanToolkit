@@ -364,3 +364,13 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - No other name or room on the 33 drawings changes.
   - The traced take-off test now finds a room inside a tracing by where its number is, not by any line of its tag. The niche's name stands inside the engineer's outline round the hall's block, its number outside.
   - 202 unit tests in `etk-rooms`, 1 new.
+
+## Update, 12 Dec 2026: a tag in a sliver names no room
+
+- **Why.** The picture check found room 17 on D29 measured as 0.26 m², a strip 75 mm wide. Its tag box was written across the outer wall, and the middle of the text fell between the wall's face and a window's reveal line. Each tag went to the smallest space it was in, however narrow.
+- **Decision.** A tag whose smallest space is narrower than 0.15 m on average (twice its area over its perimeter, measured to the line centres) names no room. It is listed with the tags not in an enclosed space, for the user to see. It does not fall through to the space round the sliver: on D09 that sent a window tag on a wall into the sheet frame's space, a room of 29,000 m², and on D07 one into a 14 m² space round the building.
+- **Evidence.**
+  - Room 17 goes from D29, D31, D33 and D35 (0.26 m²), and its tag is listed instead.
+  - Seven door and window tags on D07 and D09 no longer make rooms of 0.02–0.15 m².
+  - No room appears or grows on the 33 drawings.
+  - 203 unit tests in `etk-rooms`, 1 new: a cavity wall between two rooms, alone and inside a frame.
