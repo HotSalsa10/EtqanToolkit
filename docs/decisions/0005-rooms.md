@@ -428,3 +428,17 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
     - dashes joined, a tag layer's box left out, solid lines far apart kept apart;
     - a line stopping 3 mm short of a wall still divides, while a shaving line and a boxed-in step leave the room whole.
   - Mutation checks: without the run-on or the glue-back, the second test fails.
+
+## Update, 12 Dec 2026 (later): a jamb drawn part of the way still ends an opening
+
+- **Why.** The picture review found D25's main hall at 1013.13 m² with no flag. It took in two side rooms behind the niche in its end wall, and the steps between them, through two openings 1.8 m wide with no door leaf drawn. Two copies of the same plan in D01 do the same. Three other copies in D01 close both openings and list the side rooms apart (19.09 m², flagged as two rooms in one space).
+  - The difference is in the drawing. In the copies that go wrong, the column at each opening's end has its side drawn from 0.4 m in (0.52 m for the other), of 0.7. The hatch runs up to where the line should be. At the face's end no line turns off it, so the opening had no jamb there and was left open.
+- **Decision.**
+  - At an opening's end with no line turning off the face, a wall line in line with the end, between the face and the wall's other face, is the jamb drawn short. It must be longer than two line widths and not parallel to the face.
+  - The rest of the jamb, from the face to where the line starts, is drawn in as a closing line, so the room doesn't run on into the column.
+  - A line in line with the end but out in the room is no jamb.
+- **Evidence.**
+  - D25, its copy D37 and D01's two copies: the hall goes from 1013.13 to 989.00 m², as in the other copies (989.00 and 989.12). The side rooms and steps are listed as a space with no tag, 19.00 m². The niche is listed as its own space (2.03 m²), no longer inside the hall. Each copy gains 3 openings to check: the two side openings (no leaf drawn) and the niche's mouth.
+  - D01's bedroom 32: 15.47 to 15.46 m² in all three copies. Its 0.76 m opening is now closed at the wall face, not 20 mm in.
+  - Elsewhere the rule closes openings already closed at the wall's other face. On D02, D07 and D09 every room, space with no tag and flag is unchanged.
+  - 209 unit tests in `etk-rooms`, 1 new: one jamb drawn in full and one from 0.4 in, the rest drawn in; and a line in line with the end but out in the room is no jamb. Without the rule the test fails.

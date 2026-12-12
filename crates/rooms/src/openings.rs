@@ -6,6 +6,8 @@
 //! wider than the widest opening, the parallel face has a gap in the same
 //! place, each end meets a line that turns off it (the jamb, or a wall), and
 //! nothing crosses the gap, the gap is an opening: a line is added across it.
+//! A jamb drawn only part of the way across the wall, in line with the end,
+//! is a jamb still, and the rest of it is drawn in.
 //! Not when the pieces beside it are no longer than the thickest wall and the
 //! lines at its two ends run off opposite ways, each further than that: the
 //! pieces are the edges of a jamb or a column in each of two walls, and the
@@ -514,7 +516,7 @@ fn close_parallel(
             .filter_map(|i| grid.standing_free(lines, ends[i], wall, tol))
             .map(|pts| pts.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &p| (lo.min(dot(p, n)), hi.max(dot(p, n)))))
             .collect();
-        let paired = gaps.iter().enumerate().any(|(m, &(o, f, t, _, _, _))| {
+        let paired = gaps.iter().enumerate().filter(|&(m, &(o, f, t, _, _, _))| {
             let apart = (o - offset).abs();
             let overlap = to.min(t) - from.max(f);
             m != k
@@ -530,7 +532,9 @@ fn close_parallel(
                     [piece, apart, wall, join, tol],
                 )
         });
-        if !paired {
+        // The wall's other face: the nearest one with a gap there.
+        let other = paired.map(|(_, g)| g.0).min_by(|a, b| (a - offset).abs().total_cmp(&(b - offset).abs()));
+        let Some(other) = other else {
             // A face with a hole and no jamb at either end, and the wall's
             // other face drawn solid behind it: the line was cut where
             // something is drawn over the wall (D01: a stair's handrail,
@@ -548,10 +552,22 @@ fn close_parallel(
                 out.push([p, q]);
             }
             continue;
-        }
+        };
         let [p, q] = ends;
-        if grid.turns_off(lines, p, d, tol) && grid.turns_off(lines, q, d, tol) && !grid.crosses(lines, p, q, tol) {
+        let toward = [n[0] * (other - offset).signum(), n[1] * (other - offset).signum()];
+        // Each end's jamb: none to draw in, the part to draw in, or no jamb.
+        let jamb = |e: [f64; 2]| {
+            if grid.turns_off(lines, e, d, tol) {
+                Some(None)
+            } else {
+                grid.jamb_part_way(lines, e, d, toward, (other - offset).abs(), tol).map(|m| Some([e, m]))
+            }
+        };
+        if let (Some(at_p), Some(at_q)) = (jamb(p), jamb(q))
+            && !grid.crosses(lines, p, q, tol)
+        {
             out.push([p, q]);
+            out.extend(at_p.into_iter().chain(at_q));
         }
     }
 }
@@ -688,6 +704,40 @@ impl Grid {
             k += 1;
         }
         Some(seen.iter().flat_map(|&i| lines[i]).collect())
+    }
+
+    /// Where a jamb drawn only part of the way across the wall from `p`
+    /// starts: a line not parallel to `d`, in line with `p`, and between the
+    /// face and the other face, `depth` away `toward` it. D25, and two copies of the same plan in
+    /// D01, draw the sides of the two columns beside an opening from 0.4 and
+    /// 0.52 m in, of 0.7; D01's other copies draw them in full.
+    fn jamb_part_way(
+        &self,
+        lines: &[[[f64; 2]; 2]],
+        p: [f64; 2],
+        d: [f64; 2],
+        toward: [f64; 2],
+        depth: f64,
+        tol: f64,
+    ) -> Option<[f64; 2]> {
+        // A jamb at 30° to the face reaches less than twice the wall's depth along it.
+        let r = 2.0 * depth + tol;
+        let into = |e: [f64; 2]| (e[0] - p[0]) * toward[0] + (e[1] - p[1]) * toward[1];
+        self.near([p[0] - r, p[1] - r], [p[0] + r, p[1] + r])
+            .filter_map(|i| {
+                let [a, b] = lines[i];
+                let len = super::dist(a, b);
+                if len <= 2.0 * tol {
+                    return None;
+                }
+                let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+                let in_line = ((p[0] - a[0]) * u[1] - (p[1] - a[1]) * u[0]).abs() <= tol;
+                let start = if into(a) <= into(b) { a } else { b };
+                let (from, to) = (into(start), into(a).max(into(b)));
+                ((u[0] * d[1] - u[1] * d[0]).abs() > 0.5 && in_line && to.min(depth) - from.max(0.0) > 2.0 * tol)
+                    .then_some(start)
+            })
+            .min_by(|a, b| into(*a).total_cmp(&into(*b)))
     }
 
     /// A line not parallel to `d` passes within `tol` of `p`: a jamb or a wall.
@@ -1139,6 +1189,30 @@ mod tests {
         // The end of a wall 0.8 thick: an opening 3.8 wide, closed.
         let out = close(&column_level_with_a_wall_column(false), 0.002, 0.1, 6.0, 1.0);
         assert!(across(&out), "{out:?}");
+    }
+
+    #[test]
+    fn a_jamb_drawn_part_of_the_way_still_ends_an_opening() {
+        // A wall 0.7 thick along y = 0 to -0.7 with an opening from x = 0
+        // to 1.8. The jamb at x = 1.8 is drawn in full, the one at x = 0
+        // from 0.4 in.
+        let wall = |jamb: [[f64; 2]; 2]| {
+            vec![
+                [[-5.0, 0.0], [0.0, 0.0]],
+                [[1.8, 0.0], [6.0, 0.0]],
+                [[-5.0, -0.7], [0.0, -0.7]],
+                [[1.8, -0.7], [6.0, -0.7]],
+                [[1.8, 0.0], [1.8, -0.7]],
+                jamb,
+            ]
+        };
+        let out = close(&wall([[0.0, -0.4], [0.0, -0.7]]), 0.002, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[0.0, 0.0], [1.8, 0.0]])), "{out:?}");
+        // The rest of the jamb is drawn in: the wall is closed.
+        assert!(out.iter().any(|&l| near(l, [[0.0, 0.0], [0.0, -0.4]])), "{out:?}");
+        // A line in line with the end but out in the room is no jamb.
+        let out = close(&wall([[0.0, 0.4], [0.0, 1.0]]), 0.002, 0.1, 6.0, 1.0);
+        assert!(!out.iter().any(|&l| near(l, [[0.0, 0.0], [1.8, 0.0]])), "{out:?}");
     }
 
     #[test]
