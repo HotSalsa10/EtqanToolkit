@@ -272,6 +272,8 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
 
     let half = width / 2.0;
     let fill = (s.fill_m / 2.0 + FILL_SPARE_M) / s.unit_m;
+    let closed: Vec<[[f64; 2]; 2]> =
+        closures.iter().filter(|l| l.iter().all(|p| grid.holds(*p))).map(|[a, b]| [local(*a), local(*b)]).collect();
     let m2 = s.unit_m * s.unit_m;
     let mut rooms = Vec::new();
     // Shapes are measured on the lines' centres, as AutoCAD measures a
@@ -290,17 +292,18 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         // to `fill_m` thick, and back.
         let filled = grid.outline(&offset(&reversed(&room.contour), half + fill).concat(), -fill);
 
-        // Take off rooms standing inside this one (to the centres of their
-        // outer walls), and any other room or space the filling reached
-        // into. Not the slivers inside walls and partitions: those are what
-        // filling is for.
+        // Take off rooms standing inside this one, and spaces with a door
+        // (to the centres of their outer walls: a lift shaft goes with its
+        // walls), and any other room or space the filling reached into. Not
+        // the slivers inside walls and partitions: those are what filling is
+        // for.
         let mut cut: Vec<Contour> = Vec::new();
         for (qi, q) in holes.iter().enumerate() {
             if qi == ri || q.holds(room) {
                 continue;
             }
             if room.holds(q) {
-                if is_room[qi] {
+                if is_room[qi] || (is_space(q, half, s.unit_m) && entered(q, &closed, width, join, wall)) {
                     cut.extend(offset(&shapes[q.shape][0], -half).into_iter().flatten());
                 }
             } else if (is_room[qi] || is_space(q, half, s.unit_m))
@@ -337,12 +340,14 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         });
     }
 
-    // Untagged spaces outside every room: not a column's inside, not the
-    // slivers within walls and frames.
+    // Untagged spaces outside every room, and those with a door inside one
+    // (they were taken off): not a column's inside, not the slivers within
+    // walls and frames.
     let rooms_holes: Vec<&Hole> = holes.iter().enumerate().filter(|&(i, _)| is_room[i]).map(|(_, h)| h).collect();
     let mut untagged = Vec::new();
     for (qi, q) in holes.iter().enumerate() {
-        if is_room[qi] || rooms_holes.iter().any(|r| r.holds(q)) || !is_space(q, half, s.unit_m) {
+        let inside = rooms_holes.iter().any(|r| r.holds(q));
+        if is_room[qi] || !is_space(q, half, s.unit_m) || (inside && !entered(q, &closed, width, join, wall)) {
             continue;
         }
         let area_m2 = (q.area + half * perimeter(&q.contour)) * m2;
@@ -586,6 +591,34 @@ fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// `p` is inside `shape`: in its outside contour and in none of its holes.
 fn within(shape: &[Contour], p: [f64; 2]) -> bool {
     contains(&shape[0], p) && !shape[1..].iter().any(|h| contains(h, p))
+}
+
+/// The space `q` has a door: an opening through a wall, closed on both its
+/// faces (lines in `closed`), one of them on the space's outline (within
+/// `near`). The other is as long and level with it, up to `wall` away; its
+/// ends can differ by `join`. A space you go into through a door is one of
+/// its own, as a lift shaft standing in a stair hall is. A niche is not, nor
+/// the inside of a column: a niche's mouth is open, or closed on one line.
+fn entered(q: &Hole, closed: &[[[f64; 2]; 2]], near: f64, join: f64, wall: f64) -> bool {
+    let n = q.contour.len();
+    let on = |m: [f64; 2]| {
+        (0..2).all(|k| m[k] >= q.min[k] - near && m[k] <= q.max[k] + near)
+            && (0..n).any(|i| segment_distance(m, q.contour[i], q.contour[(i + 1) % n]) <= near)
+    };
+    closed.iter().any(|&[a, b]| {
+        let len = dist(a, b);
+        if len == 0.0 || !on([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]) {
+            return false;
+        }
+        let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+        let along = |p: [f64; 2]| (p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1];
+        let across = |p: [f64; 2]| (p[1] - a[1]) * u[0] - (p[0] - a[0]) * u[1];
+        closed.iter().any(|&[c, d]| {
+            let (from, to) = (along(c).min(along(d)), along(c).max(along(d)));
+            let (h, k) = (across(c), across(d));
+            (h - k).abs() <= join && h.abs() > near && h.abs() <= wall && from.abs() <= join && (to - len).abs() <= join
+        })
+    })
 }
 
 /// A hole big enough to be a space: at least 1 m² and 0.5 m across, not a
@@ -1135,6 +1168,64 @@ mod tests {
         assert!((found.rooms[0].area_m2 - 200.0).abs() < 0.02, "{}", found.rooms[0].area_m2);
         // The column's inside is part of the room, not a space of its own.
         assert!(found.untagged.is_empty(), "{:?}", found.untagged);
+    }
+
+    #[test]
+    fn a_lift_standing_in_a_room_is_taken_off_with_its_walls() {
+        // A stair hall 10 by 8 m with a lift shaft 2 by 2 m inside walls
+        // 0.2 m thick standing in it, its door 0.9 m wide.
+        let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+        for (lo, hi) in [(4.0, 6.4), (4.2, 6.2)] {
+            let (b, t) = (lo - 2.0, hi - 2.0);
+            lines.extend([[[lo, b], [hi, b]], [[lo, b], [lo, t]], [[lo, t], [hi, t]]]);
+            lines.extend([[[hi, b], [hi, 2.75]], [[hi, 3.65], [hi, t]]]);
+        }
+        lines.extend([[[6.2, 2.75], [6.4, 2.75]], [[6.2, 3.65], [6.4, 3.65]]]);
+        let plan = Plan { lines, labels: vec![label("G-1", 2.0, 6.0)], ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 1);
+        assert!((found.rooms[0].area_m2 - (80.0 - 2.4 * 2.4)).abs() < 0.01, "{}", found.rooms[0].area_m2);
+        // The shaft is listed, so it can be named and measured.
+        assert_eq!(found.untagged.len(), 1, "{:?}", found.untagged);
+        assert!((found.untagged[0].area_m2 - 4.0).abs() < 0.01, "{}", found.untagged[0].area_m2);
+    }
+
+    #[test]
+    fn a_niche_open_to_the_room_past_its_face_line_stays_in_it() {
+        // A block 2.4 by 1.5 m standing in the hall, with a niche 2 m wide
+        // and 1.3 m deep: its mouth open, or drawn closed on the block's face.
+        for closed in [false, true] {
+            let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+            lines.extend([[[4.2, 4.5], [4.0, 4.5]], [[4.0, 4.5], [4.0, 3.0]], [[4.0, 3.0], [6.4, 3.0]]]);
+            lines.extend([[[6.4, 3.0], [6.4, 4.5]], [[6.4, 4.5], [6.2, 4.5]]]);
+            lines.extend([[[4.2, 4.5], [4.2, 3.2]], [[4.2, 3.2], [6.2, 3.2]], [[6.2, 3.2], [6.2, 4.5]]]);
+            if closed {
+                lines.push([[4.2, 4.5], [6.2, 4.5]]);
+            }
+            let plan = Plan { lines, labels: vec![label("G-1", 2.0, 6.0)], ..Plan::default() };
+            let found = find(&plan, &Settings::new(1.0));
+            assert_eq!(found.rooms.len(), 1, "{closed}");
+            assert!((found.rooms[0].area_m2 - 80.0).abs() < 0.02, "{closed}: {}", found.rooms[0].area_m2);
+            assert!(found.untagged.is_empty(), "{closed}: {:?}", found.untagged);
+        }
+    }
+
+    #[test]
+    fn a_door_into_a_space_is_an_opening_closed_on_both_faces() {
+        // A space 2 by 2 m; a door 0.9 m wide in its wall 0.2 m thick.
+        let q = Hole::new(0, vec![[0.0, 0.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0]]);
+        let (inner, outer) = ([[2.0, 0.5], [2.0, 1.4]], [[2.2, 1.4], [2.2, 0.5]]);
+        let door = |closed: &[[[f64; 2]; 2]]| entered(&q, closed, 0.005, 0.1, 1.0);
+        assert!(door(&[inner, outer]));
+        assert!(door(&[outer, [[2.0, 0.45], [2.0, 1.43]]]), "jambs a few centimetres apart");
+        // A niche's mouth closed on one line; one face of another opening.
+        assert!(!door(&[inner]));
+        assert!(!door(&[outer]));
+        // Lines beyond that are no other face of this opening.
+        assert!(!door(&[inner, [[2.2, 0.0], [2.2, 2.0]]]));
+        assert!(!door(&[inner, [[2.2, 0.5], [2.2, 1.0]]]));
+        assert!(!door(&[inner, [[3.5, 0.5], [3.5, 1.4]]]));
+        assert!(!door(&[inner, [[2.0, 1.6], [2.0, 2.5]]]));
     }
 
     #[test]

@@ -332,3 +332,20 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - The traced take-off: the engineer's outline round the whole ground-floor block (1916.04 m²) is now met by 1876.36, up from 1873.14.
   - 198 unit tests in `etk-rooms`, 3 new. One old test's drawing had a wall stub standing in the air; it now stands on the wall below it.
 - **Known gap.** Two free columns in a row, level with a column in a wall, are read as posts of a screen, and the gaps between them stay closed.
+
+## Update, 12 Dec 2026: a space with a door, standing in a room, is taken off it
+
+- **Why.** The picture check found a stair hall on D03 measured with the lift shaft standing in it: 48.12 m², the shaft and its walls (6.4 m²) included. Decision 4 took off only tagged rooms standing in a room, so an untagged space inside one counted as the room's floor, and was not listed either.
+- **Decision.** A space of at least 1 m² standing in a room is taken off with its walls, to the centres of their outer faces, and listed with the spaces that have no tag, when it has a door. A door here is an opening through a wall, closed on both faces: one closing line on the space's outline, the other as long and level with it, no further away than the thickest wall, its ends within 0.1 m. A space you go into through a door is one of its own. Spaces without one stay in the room, as before. That covers the inside of a column, and a niche, whose mouth is open, drawn shut, or closed on one line.
+- **Tried first.**
+  - Taking off every space standing in a room took off a column drawn with a frame round it.
+  - Asking for walls round the space, measured as area per length of outline, also took off a niche: a block standing in D01's main hall with a niche in it, 3.56 m². Its mouth is closed on one line, and is listed as an opening to check.
+  - Asking for walls all round missed D03's own shaft. The inner face of its left wall is not drawn, so the shaft runs out to the outer face, as a niche runs out to its mouth.
+  - Asking only for a closing line on the outline still took off the niche. Its one line closes it, and it is the pair of lines that tells a door through a wall.
+- **Evidence.**
+  - Nine copies of that stair across D01, D03 and D30–D36 go from 48.12 to 41.73 m². The shaft is listed as a space (5.2 m² on D03: its left wall's strip with it, as the face is missing), and its door, closed with no door drawn, is listed as an opening to check.
+  - No other room on the 33 drawings changes.
+  - 201 unit tests in `etk-rooms`, 3 new: a shaft with a door, a niche open or drawn shut, and the door rule itself.
+- **Known gaps.**
+  - A shaft drawn without its door stays in the room, as does a duct.
+  - Two outlines with nothing joining them read as a column in a frame.
