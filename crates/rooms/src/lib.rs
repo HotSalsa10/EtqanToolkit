@@ -343,6 +343,46 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
             open_tags.append(tags);
         }
     }
+    // A space bounded by a lone line, with no wall's thickness, on three
+    // sides or all four, that holds two or more plans with rooms of their
+    // own is the sheet they are drawn on: its frame drawn on a layer of
+    // walls (D08, D09). A tag in it is one whose room was never closed; it
+    // is listed as not measured, and the sheet as a space. A wall's inner
+    // face drawn as a closed line of its own has its outer face round it,
+    // a wall's thickness off: a hall round blocks of rooms.
+    let has_room: Vec<bool> = tags_of.iter().map(|t| !t.is_empty()).collect();
+    let sheets: Vec<usize> = (holes.iter().enumerate())
+        .filter(|&(qi, q)| {
+            let ring = &shapes[q.shape][0];
+            let lo = ring.iter().fold([f64::INFINITY; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+            let hi = ring.iter().fold([f64::NEG_INFINITY; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
+            let lone = [q.min[0] - lo[0], q.min[1] - lo[1], hi[0] - q.max[0], hi[1] - q.max[1]];
+            if !has_room[qi] || lone.iter().filter(|&&d| d <= 2.0 * width).count() < 3 {
+                return false;
+            }
+            let faced = holes.iter().any(|h| {
+                let off = [lo[0] - h.min[0], lo[1] - h.min[1], h.max[0] - hi[0], h.max[1] - hi[1]];
+                h.shape != q.shape
+                    && off.iter().all(|&d| d >= 0.0)
+                    && off.iter().filter(|&&d| d <= wall).count() >= 3
+                    && contains(&h.contour, ring[0])
+            });
+            if faced {
+                return false;
+            }
+            let mut plans: Vec<usize> = (holes.iter().enumerate())
+                .filter(|&(ri, r)| has_room[ri] && r.shape != q.shape && q.holds(r))
+                .map(|(_, r)| r.shape)
+                .collect();
+            plans.sort_unstable();
+            plans.dedup();
+            plans.len() >= 2
+        })
+        .map(|(qi, _)| qi)
+        .collect();
+    for qi in sheets {
+        open_tags.append(&mut tags_of[qi]);
+    }
     open_tags.sort_unstable();
     let is_room: Vec<bool> = tags_of.iter().map(|t| !t.is_empty()).collect();
 
@@ -1575,6 +1615,29 @@ mod tests {
         let found = find(&plan, &Settings::new(1.0));
         assert!(found.rooms.is_empty(), "{:?}", found.rooms.iter().map(|r| r.area_m2).collect::<Vec<_>>());
         assert_eq!(found.open_tags, vec![0]);
+    }
+
+    #[test]
+    fn a_sheets_frame_round_two_plans_is_no_room() {
+        // Two plans side by side, a room in each, in a frame drawn as one
+        // line, with a tag written in the frame beside a plan (its room's
+        // walls on a layer not read).
+        let mut lines = rect(0.0, 0.0, 10.0, 8.0);
+        lines.extend(rect(20.0, 0.0, 30.0, 8.0));
+        let frame = rect(-10.0, -10.0, 40.0, 20.0);
+        let labels = vec![label("G-1", 5.0, 4.0), label("F-1", 25.0, 4.0), label("G-2", 12.0, 4.0)];
+        let plan = Plan { lines: [lines.clone(), frame].concat(), labels: labels.clone(), ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
+        let numbers: Vec<&str> = found.rooms.iter().map(|r| r.number.as_str()).collect();
+        assert_eq!(numbers.len(), 2, "{numbers:?}");
+        assert!(!numbers.contains(&"G-2"));
+        assert_eq!(found.open_tags, vec![2]);
+        // A wall round them, two faces 0.2 apart, is a room's: a hall round
+        // two blocks of rooms.
+        let walls = [rect(-10.0, -10.0, 40.0, 20.0), rect(-10.2, -10.2, 40.2, 20.2)].concat();
+        let found = find(&Plan { lines: [lines, walls].concat(), labels, ..Plan::default() }, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 3, "{:?}", found.rooms.iter().map(|r| &r.number).collect::<Vec<_>>());
+        assert!(found.open_tags.is_empty());
     }
 
     #[test]
