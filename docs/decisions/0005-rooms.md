@@ -319,3 +319,16 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - Listed on the clean drawings: D01's "7 + 4" (a stair open to a living room, three copies) and "G-16 + G-18" (two rooms joined round the steps under a niche, three copies), the same pair on D02, D03 and D29/D31/D33/D35. Before the name fix (9f21db5) D29's sheets would have listed five more rooms whose second number was a digit in a name.
   - D07 and D09, read with their window and door tags as room tags, list every space holding two of those.
   - 195 unit tests in `etk-rooms`, 1 new; 1 new UI test (the count reads "Opening 1 of 1: two room numbers in one space").
+
+## Update, 12 Dec 2026: a column standing on its own is no wall's end
+
+- **Why.** The picture check found a stair hall on D02 cut by two closing lines across its landing, with a strip of 3.06 m² left as a space with no tag. A column 0.2 by 0.8 m stands free in the hall, level with a column set in the hall's side wall. The gap rule read the two as the ends of a wall 0.8 m thick with an opening 3.8 m wide. The spot was listed, but a false wall is still a false wall.
+- **Decision.** A gap does not pair when, at one of its ends, a column stands on its own and reaches from the one face to the other. "On its own" means the lines there, with every line that meets or crosses them, make an outline no more than the thickest wall across either way (`Grid::standing_free`). Two limits keep it from reading walls as columns.
+  - Posts in a row still pair. If a post has another gap beyond it in the same line, it is one of a screen's or a colonnade's posts, and the gaps between them are openings. D02's glass screen between its two halls is drawn as posts 50 by 150 mm; without this limit the two halls ran together.
+  - The column must reach both faces. A box drawn inside a wall's mass, clear of the wall's lines, with its side in line with one face, is a column within the wall. D01's basin rooms have one beside their doorway; without this limit the doorway's floor joined the room.
+- **Evidence.**
+  - The stair hall gets its landing back on all 14 copies across D01, D02, D03, D25 and D29–D37 (41.43 to 44.65 m², or 41.23 and 41.53 to 44.45), and one spot fewer is listed on each.
+  - No other room on the 33 drawings changes.
+  - The traced take-off: the engineer's outline round the whole ground-floor block (1916.04 m²) is now met by 1876.36, up from 1873.14.
+  - 198 unit tests in `etk-rooms`, 3 new. One old test's drawing had a wall stub standing in the air; it now stands on the wall below it.
+- **Known gap.** Two free columns in a row, level with a column in a wall, are read as posts of a screen, and the gaps between them stay closed.

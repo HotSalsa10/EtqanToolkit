@@ -425,8 +425,9 @@ const OPEN: f64 = 2.0 / 3.0;
 type Span = (f64, f64, f64, [f64; 2], [f64; 2]);
 
 /// A gap in a straight line: its offset, from and to along, the longer of
-/// the two pieces of the line beside it, and the pieces' ends either side.
-type Gap = (f64, f64, f64, f64, [[f64; 2]; 2]);
+/// the two pieces of the line beside it, the pieces' ends either side, and
+/// whether each piece has another gap beyond it (one of a row of posts).
+type Gap = (f64, f64, f64, f64, [[f64; 2]; 2], [bool; 2]);
 
 fn close_parallel(
     lines: &[[[f64; 2]; 2]],
@@ -476,28 +477,41 @@ fn close_parallel(
             }
         }
         solid.extend(pieces.iter().map(|p| (offset, p.0, p.1)));
-        for w in pieces.windows(2) {
-            if w[1].0 - w[0].1 <= max {
-                gaps.push((offset, w[0].1, w[1].0, (w[0].1 - w[0].0).max(w[1].1 - w[1].0), [w[0].3, w[1].2]));
+        let gap_after = |k: usize| k + 1 < pieces.len() && pieces[k + 1].0 - pieces[k].1 <= max;
+        for (k, w) in pieces.windows(2).enumerate() {
+            if gap_after(k) {
+                let row = [k > 0 && gap_after(k - 1), gap_after(k + 1)];
+                gaps.push((offset, w[0].1, w[1].0, (w[0].1 - w[0].0).max(w[1].1 - w[1].0), [w[0].3, w[1].2], row));
             }
         }
         i = j;
     }
 
     // Gaps sorted by offset, so a wall's other face is a short search away.
-    for (k, &(offset, from, to, piece, ends)) in gaps.iter().enumerate() {
+    for (k, &(offset, from, to, piece, ends, row)) in gaps.iter().enumerate() {
         let width = to - from;
         if width <= join {
             out.push(ends);
             continue;
         }
-        let paired = gaps.iter().enumerate().any(|(m, &(o, f, t, _, _))| {
+        // A column standing on its own, from one face to the other, is no
+        // wall's end: lined up with a column in a wall, it leaves no opening
+        // between (D02's stair landing). Posts in a row are a screen's or a
+        // colonnade's, and the gaps between them are openings still (D02's
+        // glass screen). How far across each such column reaches:
+        let free: Vec<(f64, f64)> = (0..2)
+            .filter(|&i| !row[i])
+            .filter_map(|i| grid.standing_free(lines, ends[i], wall, tol))
+            .map(|pts| pts.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &p| (lo.min(dot(p, n)), hi.max(dot(p, n)))))
+            .collect();
+        let paired = gaps.iter().enumerate().any(|(m, &(o, f, t, _, _, _))| {
             let apart = (o - offset).abs();
             let overlap = to.min(t) - from.max(f);
             m != k
                 && apart > 2.0 * tol
                 && apart <= wall
                 && overlap >= OPEN * width
+                && !free.iter().any(|&(lo, hi)| lo <= offset.min(o) + join && hi >= offset.max(o) - join)
                 && !across_a_room(
                     grid,
                     lines,
@@ -627,6 +641,43 @@ impl Grid {
     /// in the next cell, when `p` is on a cell's edge.
     fn around(&self, p: [f64; 2], tol: f64) -> impl Iterator<Item = usize> + '_ {
         self.near([p[0] - tol, p[1] - tol], [p[0] + tol, p[1] + tol])
+    }
+
+    /// The ends of the lines at `p`, when they, with every line that meets
+    /// or crosses them and so on, make an outline no more than `size` across
+    /// either way: a column standing on its own, where a wall's end would run
+    /// on into the wall.
+    fn standing_free(&self, lines: &[[[f64; 2]; 2]], p: [f64; 2], size: f64, tol: f64) -> Option<Vec<[f64; 2]>> {
+        let mut seen: Vec<usize> =
+            self.around(p, tol).filter(|&i| seg_dist(p, lines[i][0], lines[i][1]) <= tol).collect();
+        if seen.is_empty() {
+            return None;
+        }
+        let (mut lo, mut hi) = (p, p);
+        let mut k = 0;
+        while k < seen.len() {
+            let [a, b] = lines[seen[k]];
+            for e in [a, b] {
+                (lo, hi) = ([lo[0].min(e[0]), lo[1].min(e[1])], [hi[0].max(e[0]), hi[1].max(e[1])]);
+            }
+            if hi[0] - lo[0] > size || hi[1] - lo[1] > size || seen.len() > 64 {
+                return None;
+            }
+            let meets = |[c, e]: [[f64; 2]; 2]| {
+                seg_dist(c, a, b) <= tol
+                    || seg_dist(e, a, b) <= tol
+                    || seg_dist(a, c, e) <= tol
+                    || seg_dist(b, c, e) <= tol
+            };
+            let box_ = ([a[0].min(b[0]) - tol, a[1].min(b[1]) - tol], [a[0].max(b[0]) + tol, a[1].max(b[1]) + tol]);
+            for j in self.near(box_.0, box_.1) {
+                if !seen.contains(&j) && (meets(lines[j]) || proper_cross(a, b, lines[j][0], lines[j][1])) {
+                    seen.push(j);
+                }
+            }
+            k += 1;
+        }
+        Some(seen.iter().flat_map(|&i| lines[i]).collect())
     }
 
     /// A line not parallel to `d` passes within `tol` of `p`: a jamb or a wall.
@@ -895,6 +946,8 @@ mod tests {
             // The wall leaving the right wall's back.
             [[4.2, 2.7], [8.0, 2.7]],
             [[4.2, 2.9], [8.0, 2.9]],
+            // The bottom wall's face, which the side walls stand on.
+            [[-0.2, 0.0], [4.2, 0.0]],
         ];
         // Jambs.
         for y in [2.0, 2.7] {
@@ -1045,6 +1098,85 @@ mod tests {
         // corridor: closed, as before.
         let out = close(&corridor_across_a_joint(0.2), 0.005, 0.1, 6.0, 1.0);
         assert!(out.iter().any(|&l| near(l, [[5.0, 0.0], [5.0, 2.4]])), "{out:?}");
+    }
+
+    /// A room's side wall 0.2 thick at x = 4 with a column flush in it from
+    /// y = 0 to 0.8, and a column 0.2 by 0.8 at x = 0 level with it: standing
+    /// free, or as the end of a wall 0.8 thick that runs on to the left.
+    fn column_level_with_a_wall_column(free: bool) -> Vec<[[f64; 2]; 2]> {
+        let mut lines = vec![
+            [[4.0, -5.0], [4.0, 5.0]],
+            [[4.2, -5.0], [4.2, 5.0]],
+            [[4.0, 0.0], [4.2, 0.0]],
+            [[4.0, 0.8], [4.2, 0.8]],
+            [[0.2, 0.0], [0.2, 0.8]],
+        ];
+        if free {
+            lines.extend([[[0.0, 0.0], [0.2, 0.0]], [[0.0, 0.8], [0.2, 0.8]], [[0.0, 0.0], [0.0, 0.8]]]);
+        } else {
+            lines.extend([[[-5.0, 0.0], [0.2, 0.0]], [[-5.0, 0.8], [0.2, 0.8]]]);
+        }
+        lines
+    }
+
+    #[test]
+    fn a_column_standing_free_is_no_end_of_a_wall() {
+        let across = |out: &[[[f64; 2]; 2]]| {
+            out.iter().any(|l| (l[0][1] - l[1][1]).abs() < 1e-9 && (l[0][0] - l[1][0]).abs() > 3.0)
+        };
+        let out = close(&column_level_with_a_wall_column(true), 0.002, 0.1, 6.0, 1.0);
+        assert!(!across(&out), "{out:?}");
+        // The end of a wall 0.8 thick: an opening 3.8 wide, closed.
+        let out = close(&column_level_with_a_wall_column(false), 0.002, 0.1, 6.0, 1.0);
+        assert!(across(&out), "{out:?}");
+    }
+
+    #[test]
+    fn a_column_inside_a_walls_end_keeps_its_opening() {
+        // A wall 0.15 thick at x = 0 with an opening from y = 1 to 2. Below
+        // it the wall turns along y = 1, and a column drawn clear of the
+        // wall's lines stands in its mass, its side in line with the face.
+        let lines = vec![
+            [[0.0, -3.0], [0.0, 1.0]],
+            [[0.0, 2.0], [0.0, 5.0]],
+            [[0.15, 2.0], [0.15, 5.0]],
+            [[0.0, 2.0], [0.15, 2.0]],
+            [[0.0, 1.0], [0.15, 1.0]],
+            [[0.15, 1.0], [3.0, 1.0]],
+            [[0.15, 0.0], [0.15, 0.9]],
+            [[0.15, 0.9], [0.4, 0.9]],
+            [[0.4, 0.9], [0.4, 0.0]],
+            [[0.4, 0.0], [0.15, 0.0]],
+        ];
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert!(out.iter().any(|&l| near(l, [[0.15, 0.9], [0.15, 2.0]])), "{out:?}");
+    }
+
+    #[test]
+    fn posts_in_a_row_are_a_screen_with_openings() {
+        // A screen 0.15 thick between two walls' ends: posts 0.05 wide at
+        // x = 1, 2 and 3, each standing free, a metre apart.
+        let mut lines = vec![
+            [[-5.0, 0.0], [0.0, 0.0]],
+            [[-5.0, 0.15], [0.0, 0.15]],
+            [[0.0, 0.0], [0.0, 0.15]],
+            [[4.0, 0.0], [9.0, 0.0]],
+            [[4.0, 0.15], [9.0, 0.15]],
+            [[4.0, 0.0], [4.0, 0.15]],
+        ];
+        for x in [1.0, 2.0, 3.0] {
+            lines.extend([
+                [[x, 0.0], [x + 0.05, 0.0]],
+                [[x, 0.15], [x + 0.05, 0.15]],
+                [[x, 0.0], [x, 0.15]],
+                [[x + 0.05, 0.0], [x + 0.05, 0.15]],
+            ]);
+        }
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        for x in [0.0, 1.05, 2.05, 3.05] {
+            let to = if x == 0.0 { 1.0 } else { x + 0.95 };
+            assert!(out.iter().any(|&l| near(l, [[x, 0.0], [to, 0.0]])), "{x}: {out:?}");
+        }
     }
 
     #[test]
