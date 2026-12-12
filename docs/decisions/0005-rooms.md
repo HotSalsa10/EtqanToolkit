@@ -300,3 +300,13 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - A toilet block's tag measures only its lobby. Each cubicle is a closed space of its own with no tag.
   - A setup saved before this change types rooms by their old numbers ("G-9 + G-12 + G-2"), so those rooms come out untyped until typed again.
   - A leader that ends in an arrowhead instead of a dot, or bends more than twice, is not followed.
+
+## Update, 12 Dec 2026: a digit in a name is not a room number
+
+- **Why.** The picture check found D29's rooms numbered "1 + 23", "4 + 29" and "560 + 2". These are one room each. "غرفة" and its "1" are written as two texts on one line, with the room's number in a box below, and the hall's name carries its capacity, "560". With no lettered number ("G-2") in the tag, every bare number counted as a room number. The same sheets draw every tag twice, one copy on the other, so names read "دورة دورة مياه مياه".
+- **Decision.** A bare number on a line with words is part of the name when another bare number stands on a line of its own. With none standing alone, the old rule holds, and the bare number is the room's number. A line drawn twice on one spot (same text, within a quarter of its height) is read once.
+- **Evidence.**
+  - D29–D36, eight sheets of one drawing: 44 rooms take their right number ("23", name "غرفة 1"; "2", the hall, its capacity "560" back in its name; "03", name "سلم - 1"), and the names of 120 more lose their doubled words.
+  - "18 + 16" stays two numbers: two rooms in one space, split only by a line on the tags' layer.
+  - The other 25 drawings: no number or name changes.
+  - 194 unit tests in `etk-rooms`, 1 new. One old test drew 30 identical texts at random and two landed on one spot; it now draws distinct texts.

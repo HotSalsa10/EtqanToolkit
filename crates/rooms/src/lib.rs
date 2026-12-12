@@ -579,12 +579,19 @@ fn is_space(h: &Hole, half: f64, unit_m: f64) -> bool {
 /// one space, each name line goes with the nearest number.
 fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
     let label = |i: usize| &plan.labels[i];
+    // A tag drawn twice, one copy on the other, is read once.
+    let same_spot = |i: usize, j: usize| {
+        label(i).text.trim() == label(j).text.trim()
+            && dist(label(i).at, label(j).at) <= 0.25 * label(i).height.max(label(j).height)
+    };
+    let ids: Vec<usize> =
+        ids.iter().enumerate().filter(|&(k, &i)| !ids[..k].iter().any(|&j| same_spot(i, j))).map(|(_, &i)| i).collect();
     // Reading order: rows from the top, each read right to left. A line joins
     // the row whose top line it is level with (no further apart than half the
     // taller). Rows are formed first: "level with" doesn't chain, so as a sort
     // comparison it isn't an order, and sorting more than 20 lines with it
     // panics.
-    let mut by_height = ids.to_vec();
+    let mut by_height = ids.clone();
     by_height.sort_by(|&a, &b| label(b).at[1].total_cmp(&label(a).at[1]));
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for i in by_height {
@@ -595,6 +602,15 @@ fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
             _ => rows.push(vec![i]),
         }
     }
+    // Lines on a row with words: "غرفة 1", "قاعة - 560".
+    let worded: Vec<usize> = rows
+        .iter()
+        .filter(|row| {
+            row.iter().any(|&i| !is_room_number(&label(i).text) && label(i).text.chars().any(char::is_alphabetic))
+        })
+        .flatten()
+        .copied()
+        .collect();
     let ids: Vec<usize> = rows
         .into_iter()
         .flat_map(|mut row| {
@@ -603,14 +619,25 @@ fn names(plan: &Plan, ids: &[usize]) -> (String, String) {
         })
         .collect();
     // "G-2" is the number; a bare "40" beside it is part of the name (a
-    // capacity), and is the number only when nothing else is.
+    // capacity), and is the number only when nothing else is. So is a bare
+    // "1" on a row with words ("غرفة 1") when a number stands on a row of its
+    // own (the "23" in its box).
     let lettered = |i: usize| {
         let t = label(i).text.trim();
         is_room_number(t) && t.starts_with(|c: char| c.is_ascii_alphabetic())
     };
+    let alone = |i: usize| is_room_number(&label(i).text) && !worded.contains(&i);
     let any_lettered = ids.iter().any(|&i| lettered(i));
-    let (numbers, rest): (Vec<usize>, Vec<usize>) =
-        ids.iter().partition(|&&i| if any_lettered { lettered(i) } else { is_room_number(&label(i).text) });
+    let any_alone = ids.iter().any(|&i| alone(i));
+    let (numbers, rest): (Vec<usize>, Vec<usize>) = ids.iter().partition(|&&i| {
+        if any_lettered {
+            lettered(i)
+        } else if any_alone {
+            alone(i)
+        } else {
+            is_room_number(&label(i).text)
+        }
+    });
     let text = |i: usize| label(i).text.trim().to_string();
     let words = |ids: &[usize]| ids.iter().map(|&i| text(i)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
     if numbers.len() <= 1 {
@@ -997,7 +1024,11 @@ mod tests {
         };
         for _ in 0..50 {
             let labels: Vec<Label> = (0..30)
-                .map(|_| Label { text: "word".into(), at: [1.0 + 8.0 * rnd(), 1.0 + 3.0 * rnd()], height: 0.2 + rnd() })
+                .map(|k| Label {
+                    text: format!("word{k}"),
+                    at: [1.0 + 8.0 * rnd(), 1.0 + 3.0 * rnd()],
+                    height: 0.2 + rnd(),
+                })
                 .collect();
             let plan = Plan { lines: rect(0.0, 0.0, 10.0, 10.0), labels, ..Plan::default() };
             let (_, name) = names(&plan, &(0..30).collect::<Vec<_>>());
@@ -1185,6 +1216,23 @@ mod tests {
         };
         let room = &find(&beside, &Settings::new(1.0)).rooms[0];
         assert_eq!((room.number.as_str(), room.name.as_str()), ("16", "MASTER BED ROOM Master bedroom"));
+    }
+
+    #[test]
+    fn a_number_on_a_row_with_words_is_part_of_the_name() {
+        // "غرفة 1" over the number in its box, the tag drawn twice.
+        let tag = [label("1", 6.0, 6.05), label("غرفة", 4.5, 6.0), label("23", 5.0, 4.5)];
+        let plan = Plan {
+            lines: rect(0.0, 0.0, 10.0, 10.0),
+            labels: tag.iter().chain(&tag).cloned().collect(),
+            ..Plan::default()
+        };
+        let room = &find(&plan, &Settings::new(1.0)).rooms[0];
+        assert_eq!((room.number.as_str(), room.name.as_str()), ("23", "1 غرفة"));
+        // With no number on a row of its own, the bare one is the number.
+        let plan = Plan { labels: tag[..2].to_vec(), ..plan };
+        let room = &find(&plan, &Settings::new(1.0)).rooms[0];
+        assert_eq!((room.number.as_str(), room.name.as_str()), ("1", "غرفة"));
     }
 
     #[test]
