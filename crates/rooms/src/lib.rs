@@ -226,8 +226,9 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
     let width = s.gap_m / s.unit_m;
     let (join, max, wall) = (s.join_m / s.unit_m, s.max_opening_m / s.unit_m, s.max_wall_m / s.unit_m);
     let limits = [width, join, max, wall, 1.0 / s.unit_m];
-    let closures =
-        openings::at_doors(&plan.lines, &plan.swings, openings::close(&plan.lines, width, join, max, wall), limits);
+    let mut gaps = openings::close(&plan.lines, width, join, max, wall);
+    gaps.extend(openings::headed(&plan.lines, &plan.headers, [width, join, max, wall]));
+    let closures = openings::at_doors(&plan.lines, &plan.swings, gaps, limits);
 
     // One grid for every step, whatever else is in view; work near the
     // plan, as drawings can sit a million units from their origin.

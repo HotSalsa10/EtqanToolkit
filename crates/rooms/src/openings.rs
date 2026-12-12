@@ -67,6 +67,122 @@ pub(crate) fn close(lines: &[[[f64; 2]; 2]], tol: f64, join: f64, max: f64, wall
     out
 }
 
+/// Lines across the openings that header lines mark between a wall's end
+/// and the face of a wall across from it, where no jamb stands to pair the
+/// end with (D04: a doorway from a wall's end down to the face of a wall
+/// turning off). Header lines run along both the end's faces, from the end
+/// to that face, dashed or not; most of the way, as dashes leave gaps. A
+/// line goes from each face's end to the face across. Limits as for
+/// [`close`].
+pub(crate) fn headed(
+    lines: &[[[f64; 2]; 2]],
+    headers: &[[[f64; 2]; 2]],
+    [tol, join, max, wall]: [f64; 4],
+) -> Vec<[[f64; 2]; 2]> {
+    if headers.is_empty() || lines.is_empty() {
+        return Vec::new();
+    }
+    let grid = Grid::new(lines, max.max(tol * 10.0));
+    let heads = Grid::new(headers, max.max(tol * 10.0));
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    // The parts of the way from `p` along `u`, `h` long, that header lines
+    // run along, each from where along the way to where.
+    let along = |p: [f64; 2], u: [f64; 2], h: f64| {
+        let q = [p[0] + u[0] * h, p[1] + u[1] * h];
+        let n = [-u[1], u[0]];
+        let lo = [p[0].min(q[0]) - tol, p[1].min(q[1]) - tol];
+        let hi = [p[0].max(q[0]) + tol, p[1].max(q[1]) + tol];
+        let mut runs: Vec<(f64, f64)> = heads
+            .near(lo, hi)
+            .filter_map(|i| {
+                let [a, b] = headers[i];
+                let (ra, rb) = ([a[0] - p[0], a[1] - p[1]], [b[0] - p[0], b[1] - p[1]]);
+                if dot(ra, n).abs() > 2.0 * tol || dot(rb, n).abs() > 2.0 * tol {
+                    return None;
+                }
+                let (s, e) = (dot(ra, u).min(dot(rb, u)).max(0.0), dot(ra, u).max(dot(rb, u)).min(h));
+                (e > s + tol).then_some((s, e))
+            })
+            .collect();
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        runs
+    };
+    // The longest stretch of the way header lines run along, a dashed
+    // line's dashes joined across gaps up to twice the shorter dash.
+    let marked = |p: [f64; 2], u: [f64; 2], h: f64| {
+        let mut best: f64 = 0.0;
+        let mut run: Option<(f64, f64, f64)> = None;
+        for (s, e) in along(p, u, h) {
+            run = match run {
+                Some((rs, re, last)) if s - re <= tol.max(2.0 * last.min(e - s)) => Some((rs, re.max(e), e - s)),
+                _ => Some((s, e, e - s)),
+            };
+            best = best.max(run.map_or(0.0, |(rs, re, _)| re - rs));
+        }
+        best
+    };
+    // Each end of a line that header lines run on from, as far as the first
+    // wall across their way: the end, its way and how far.
+    let mut ends: Vec<([f64; 2], [f64; 2], f64)> = Vec::new();
+    for &[a, b] in lines {
+        let len = super::dist(a, b);
+        if len <= tol {
+            continue;
+        }
+        for (p, q) in [(b, a), (a, b)] {
+            let u = [(p[0] - q[0]) / len, (p[1] - q[1]) / len];
+            // Header lines are few: look for one setting off from here first.
+            if along(p, u, wall).is_empty() {
+                continue;
+            }
+            // A line carrying on from here: the wall does too.
+            let n = [-u[1], u[0]];
+            let carries_on = grid.around(p, tol).any(|i| {
+                let [rc, re] = lines[i].map(|x| [x[0] - p[0], x[1] - p[1]]);
+                dot(rc, n).abs() <= tol
+                    && dot(re, n).abs() <= tol
+                    && dot(rc, u).min(dot(re, u)) <= tol
+                    && dot(rc, u).max(dot(re, u)) > tol
+            });
+            if carries_on {
+                continue;
+            }
+            if let Some(h) = grid.ray(lines, p, u, max, tol)
+                && h > join
+                && marked(p, u, h) >= 0.75 * h
+            {
+                ends.push((p, u, h));
+            }
+        }
+    }
+    // Both faces of a wall's end: level, a wall's thickness apart, header
+    // lines along each as far, and the end drawn across from one to the
+    // other. A wall stepping back turns at a corner: no end.
+    let mut out = Vec::new();
+    for (k, &(p, u, h)) in ends.iter().enumerate() {
+        let n = [-u[1], u[0]];
+        let paired = ends.iter().enumerate().any(|(m, &(q, v, g))| {
+            let r = [q[0] - p[0], q[1] - p[1]];
+            let apart = dot(r, n).abs();
+            m != k
+                && dot(u, v) > 1.0 - 1e-6
+                && apart > 2.0 * tol
+                && apart <= wall
+                && dot(r, u).abs() <= join
+                && (g - h).abs() <= join
+                && grid.around(p, tol).any(|i| {
+                    let [c, e] = lines[i];
+                    let at = |x: [f64; 2], y: [f64; 2]| super::dist(x, y) <= tol;
+                    (at(c, p) && at(e, q)) || (at(e, p) && at(c, q))
+                })
+        });
+        if paired {
+            out.push([p, [p[0] + u[0] * h, p[1] + u[1] * h]]);
+        }
+    }
+    out
+}
+
 /// Lines whose directions differ by less than this (radians) are parallel.
 const SAME_ANGLE: f64 = 1e-4;
 
@@ -1666,6 +1782,52 @@ mod tests {
     fn near_tol(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
         let same = |p: [f64; 2], q: [f64; 2]| super::super::dist(p, q) < 1e-6;
         (same(a[0], b[0]) && same(a[1], b[1])) || (same(a[0], b[1]) && same(a[1], b[0]))
+    }
+
+    #[test]
+    fn header_lines_from_a_walls_end_to_a_face_across_close_a_doorway() {
+        // A wall 0.15 thick ends 1.15 above the face of a wall turning off,
+        // with no jamb across from it; dashed header lines run along both its
+        // faces down to that face.
+        let walls = vec![
+            [[0.0, 1.15], [0.0, 4.0]],
+            [[0.15, 1.15], [0.15, 4.0]],
+            [[0.0, 1.15], [0.15, 1.15]],
+            [[-3.0, 0.0], [0.15, 0.0]],
+            [[0.15, 0.0], [0.15, -0.15]],
+            [[-3.0, -0.15], [0.15, -0.15]],
+        ];
+        let dashes = |x: f64, to: f64| {
+            let mut out = Vec::new();
+            let mut y = 0.0;
+            while y < to {
+                out.push([[x, y], [x, (y + 0.38).min(to)]]);
+                y += 0.57;
+            }
+            out
+        };
+        let limits = [0.005, 0.1, 6.0, 1.0];
+        let both = [dashes(0.0, 0.96), dashes(0.15, 0.96)].concat();
+        let out = headed(&walls, &both, limits);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().any(|&c| near(c, [[0.0, 1.15], [0.0, 0.0]])));
+        assert!(out.iter().any(|&c| near(c, [[0.15, 1.15], [0.15, 0.0]])));
+        // No header lines, or along one face only, or only part of the way:
+        // the gap is left as drawn.
+        assert!(headed(&walls, &[], limits).is_empty());
+        // The faces with nothing drawn across their ends: no wall's end.
+        let open: Vec<_> = walls.iter().copied().filter(|l| *l != [[0.0, 1.15], [0.15, 1.15]]).collect();
+        assert!(headed(&open, &both, limits).is_empty());
+        assert!(headed(&walls, &dashes(0.0, 0.96), limits).is_empty());
+        assert!(headed(&walls, &[dashes(0.0, 0.4), dashes(0.15, 0.4)].concat(), limits).is_empty());
+        // Header lines running on along a wall that carries on are no opening.
+        let on = vec![[[0.0, 4.0], [0.0, 6.0]], [[0.15, 4.0], [0.15, 6.0]]];
+        let along_wall = [dashes(0.0, 6.0), dashes(0.15, 6.0)].concat();
+        let mut longer = walls.clone();
+        longer.retain(|l| *l != [[0.0, 1.15], [0.15, 1.15]]);
+        longer.extend([[[0.0, 1.15], [0.0, 0.0]], [[0.15, 1.15], [0.15, 0.0]]]);
+        longer.extend(on);
+        assert!(headed(&longer, &along_wall, limits).is_empty(), "{:?}", headed(&longer, &along_wall, limits));
     }
 
     #[test]

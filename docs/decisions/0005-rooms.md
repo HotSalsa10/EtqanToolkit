@@ -498,3 +498,15 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   A nib of wall beside the hinge, or a jamb's end touching the swing's circle, stays.
 - Results on 33 drawings: two rooms change. D04's entrance goes from 11.15 to 11.93 m², and a D22 bedroom (three copies on each of three sheets) from 30.52 to 31.02 m². Both were checked by picture. Openings to check and spaces with no tag are unchanged.
 - A test draws a door on the walls' layer with a jamb where it shuts. The leaf is read, and only the leaf and the swing leave the walls. A sill drawn on the walls' layer where a door shuts leaves the swing without a leaf and changes nothing.
+
+## Update, 12 Dec 2026 (later): header lines mark an opening from a wall's end to a face
+
+- D04 has a doorway from a wall's end down to the face of a wall turning off, 1.15 m below, with no jamb across from the end. Openings are paired jamb to jamb, so this one was never closed, and a sitting room of 24 m² was counted in the living space next to it, unflagged.
+- The drawing marks it: dashed header lines on a layer of hidden lines run along both the end's faces, from the end to the face across. Now lines on layers of hidden and overhead lines are read too ("hidden", "A-DETL-HDLN", "A-OVHD"), never as walls. A wall's end is closed to the first wall across its way when all of these hold:
+  - the header lines run along both its faces, at least three quarters of the way (dashes joined);
+  - the faces are a wall's thickness apart and end level;
+  - the end is drawn across from one face to the other.
+  A wall that steps back turns at a corner, with nothing drawn across, so it is no end.
+- These closures go through the same check as any other: with no door drawn and a space on each side, they are flagged.
+- Results on 33 drawings: one room changes. D04's living space goes from 64.57 to 40.36 m², and the sitting room is listed at 23.92 m², checked by picture. Its doorway is flagged. D03 gains closures between piers under a beam outside the building, and nothing measured changes there.
+- A test draws the D04 doorway. Without header lines, with them along one face or under half the way, or with the end not drawn across, nothing is closed. Nor is anything closed where the wall carries on under its header lines.

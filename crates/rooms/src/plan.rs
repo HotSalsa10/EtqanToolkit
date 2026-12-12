@@ -31,6 +31,10 @@ pub struct Plan {
     /// `labels`): each names the space it is in only if no tag does
     /// ([`names_elsewhere`]).
     pub elsewhere: Vec<usize>,
+    /// Lines on layers of hidden and overhead lines ([`is_header_layer`]):
+    /// drawn along a wall's faces across an opening, they mark its header
+    /// ([`crate::openings::headed`]).
+    pub headers: Vec<[[f64; 2]; 2]>,
 }
 
 impl Plan {
@@ -113,6 +117,14 @@ pub fn is_area_line_layer(name: &str) -> bool {
     words.contains(&"AREA") && !words.iter().any(|w| NOT.contains(w))
 }
 
+/// Whether lines on layer `name` are hidden or overhead lines ("hidden",
+/// "A-DETL-HDLN", "A-OVHD"): what stands above the cut, a door's header
+/// among them.
+pub fn is_header_layer(name: &str) -> bool {
+    let n = name.to_uppercase();
+    ["HIDDEN", "HDLN", "OVHD", "OVERHEAD", "LINTEL", "HEADER"].iter().any(|w| n.contains(w))
+}
+
 pub fn is_tag_layer(name: &str) -> bool {
     let n = name.to_uppercase();
     ["AREA", "ROOM", "SPACE", "غرف"].iter().any(|w| n.contains(w)) && !n.contains("PATT")
@@ -129,6 +141,7 @@ pub fn plan(d: &Drawing, area: Rect) -> Plan {
     let leads = leaders(d, area, &layers, &labels);
     let swings = swings_in(d, area);
     Plan {
+        headers: headers_in(d, area),
         lines: clear_of_doors(lines_in(d, area), &swings),
         labels,
         leads,
@@ -300,6 +313,17 @@ fn leaders(d: &Drawing, area: Rect, layers: &[usize], labels: &[Label]) -> Vec<(
 /// The boundary lines of `d` reaching into `area`.
 fn lines_in(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
     let bound: Vec<bool> = d.layers.iter().map(|l| is_boundary_layer(&l.name)).collect();
+    lines_on(d, area, &bound)
+}
+
+/// The lines on layers of hidden and overhead lines reaching into `area`.
+fn headers_in(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
+    let on: Vec<bool> = d.layers.iter().map(|l| is_header_layer(&l.name) && !is_boundary_layer(&l.name)).collect();
+    lines_on(d, area, &on)
+}
+
+/// The lines of `d` on the layers `bound` marks, reaching into `area`.
+fn lines_on(d: &Drawing, area: Rect, bound: &[bool]) -> Vec<[[f64; 2]; 2]> {
     let mut lines = Vec::new();
     let s = &d.strokes;
     for i in 0..s.len() {
@@ -579,7 +603,8 @@ pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>, max_lines: usiz
         labels.extend(more);
     }
     let area_lines = area_lines(d, area);
-    (Plan { lines, labels, leads, swings, area_lines, elsewhere, ..Plan::default() }, names)
+    let headers = headers_in(d, area);
+    (Plan { lines, labels, leads, swings, area_lines, elsewhere, headers, ..Plan::default() }, names)
 }
 
 /// Room names on layers not named for tags, read where the tags leave a
