@@ -3492,7 +3492,7 @@ fn two_room_numbers_in_one_space_are_an_opening_to_check(cx: &mut TestAppContext
     cx.update_window(handle, |_, window, cx| window.click("rooms-checks", cx)).unwrap();
     settle(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(label_of(window, "rooms-checks"), "Opening 1 of 1: two room numbers in one space");
+        assert_eq!(label_of(window, "rooms-checks"), "Opening 1 of 1: two rooms in one space");
     })
     .unwrap();
 }

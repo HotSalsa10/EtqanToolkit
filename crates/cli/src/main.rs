@@ -308,7 +308,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
     for (kind, what) in [
         (etk_rooms::DoubtKind::NoDoor, "closed with no door drawn, a space on each side"),
         (etk_rooms::DoubtKind::DoorOpen, "a door at a wall, not closed"),
-        (etk_rooms::DoubtKind::Shared, "two room numbers in one space"),
+        (etk_rooms::DoubtKind::Shared, "two rooms in one space"),
     ] {
         let at: Vec<String> = found
             .doubts

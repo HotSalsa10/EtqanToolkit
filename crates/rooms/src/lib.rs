@@ -121,9 +121,9 @@ pub enum DoubtKind {
     /// A door is drawn with the same space on both sides of it: its opening
     /// was not closed, and two rooms may be measured as one.
     DoorOpen,
-    /// One space holds two room numbers or more: an opening between their
-    /// rooms was not closed, or no wall is drawn there, and they are
-    /// measured as one.
+    /// One space holds two rooms: two room numbers or more, or a balcony's,
+    /// terrace's or roof's name with a room's. An opening between them was
+    /// not closed, or no wall is drawn there, and they are measured as one.
     Shared,
 }
 
@@ -198,18 +198,34 @@ pub fn find(plan: &Plan, s: &Settings) -> Found {
     found
 }
 
-/// The rooms that hold two room numbers or more, each at the line from its
-/// first number to its second ([`DoubtKind::Shared`]). Taken from the rooms
-/// as divided, so a line the engineer draws between the numbers clears it.
+/// The rooms that hold two rooms ([`DoubtKind::Shared`]): two room numbers
+/// or more, at the line from the first number to the second; or a name of
+/// a space open to the sky (a balcony, a terrace, a roof) with a room's
+/// name, at the line from the one to the other (D22: a bedroom and its
+/// balcony, the glazed wall between them not closed). Taken from the rooms
+/// as divided, so a line the engineer draws between the two clears it.
 fn shared(plan: &Plan, rooms: &[Room]) -> Vec<Doubt> {
     let at = |r: &Room, n: &str| r.labels.iter().find(|&&i| plan.labels[i].text.trim() == n).map(|&i| plan.tag_at(i));
+    let text = |i: &usize| plan.labels[*i].text.as_str();
     rooms
         .iter()
         .filter_map(|r| match r.number.split(" + ").collect::<Vec<_>>()[..] {
             [a, b, ..] => Some(Doubt { kind: DoubtKind::Shared, at: [at(r, a)?, at(r, b)?] }),
-            _ => None,
+            _ => {
+                let open = r.labels.iter().find(|i| is_open_air(text(i)))?;
+                let room = r.labels.iter().find(|i| is_room_word(text(i)) && !is_open_air(text(i)))?;
+                Some(Doubt { kind: DoubtKind::Shared, at: [plan.tag_at(*open), plan.tag_at(*room)] })
+            }
         })
         .collect()
+}
+
+/// Whether `text` names a space open to the sky: a balcony, a terrace or a
+/// roof.
+fn is_open_air(text: &str) -> bool {
+    let up = text.to_uppercase();
+    ["BALCON", "TERRACE", "ROOF"].iter().any(|w| up.contains(w))
+        || ["شرفة", "بلكونة", "تراس", "سطح"].iter().any(|w| text.contains(w))
 }
 
 /// Spaces enclosed by the plan's lines and `extra`, with their tags.
@@ -1878,6 +1894,22 @@ mod tests {
         let split = Plan { splits: vec![[[5.0, -1.0], [5.0, 5.0]]], ..plan };
         let found = find(&split, &Settings::new(1.0));
         assert_eq!((found.rooms.len(), found.doubts.len()), (2, 0), "{:?}", found.doubts);
+    }
+
+    #[test]
+    fn a_balcony_and_a_room_in_one_space_are_a_spot_to_check() {
+        let plan = Plan {
+            lines: rect(0.0, 0.0, 10.0, 4.0),
+            labels: vec![label("BED ROOM", 2.0, 2.0), label("BALCONY", 8.0, 2.0)],
+            ..Plan::default()
+        };
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!(found.doubts, [Doubt { kind: DoubtKind::Shared, at: [[8.0, 2.0], [2.0, 2.0]] }]);
+        // A roof named twice, or a room alone: nothing to check.
+        for names in [["ROOF", "ROOF"], ["BED ROOM", "F.F.L +4.95"]] {
+            let one = Plan { labels: vec![label(names[0], 2.0, 2.0), label(names[1], 8.0, 2.0)], ..plan.clone() };
+            assert!(find(&one, &Settings::new(1.0)).doubts.is_empty(), "{names:?}");
+        }
     }
 
     #[test]

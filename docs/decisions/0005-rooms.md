@@ -579,3 +579,9 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Both faces matter: a doorway in one face only (a partition drawn across a trimmed wall) is no opening through the wall, and stays closed. So do small enclosures whose mouth is in line with a door's jamb only (D09).
 - Results on 33 drawings: only D04's lift changes in the rooms (3.20 m²). One of two twin lines across a small lobby's mouth beside it goes; the other still closes it (1.30 → 1.43 m², untagged).
 - A test draws the shaft with its door's jambs level with a column's edges across it: no line across the shaft, and the door is closed.
+
+## Update, 12 Dec 2026 (night): a balcony and a room in one space are a spot to check
+
+- D22's first-floor electrical copies: the master bedroom's glazed wall to its balcony (window lines between piers, a slat screen on a layer of elevations) is not closed there, and bedroom, dressing room, living room and balcony are one space of 73.10 m², unflagged (×3). Closing such a gap from wall lines alone was weighed and refused: D04 has the same lines at an open corridor whose floor tiles run straight through.
+- The spot is now listed with the openings to check, as a space holding two room numbers was: a room whose tags hold a name of a space open to the sky (balcony, terrace, roof; شرفة, بلكونة, تراس, سطح) and a room's name, at the line from the one to the other. "Two room numbers in one space" now reads "two rooms in one space" in the app and the command line, and DESIGN.md §5.2g says which.
+- Results: D22's three copies are listed; no other view of D01–D09, D22 or D25–D30 gains one. A roof named twice, or a room alone, is nothing to check.
