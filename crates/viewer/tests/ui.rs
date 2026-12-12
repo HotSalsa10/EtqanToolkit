@@ -3465,6 +3465,39 @@ fn archway_plan() -> Drawing {
 }
 
 #[gpui_kit::test]
+fn two_room_numbers_in_one_space_are_an_opening_to_check(cx: &mut TestAppContext) {
+    let rooms = Menu::new("Rooms").items([MenuItem::action("Next opening to check", etk_viewer::NextRoomCheck)]);
+    let (handle, ws) = open_with_menus(cx, vec![rooms.owned()]);
+    // One room, no wall between its two numbers.
+    let mut drawing = Drawing::from_polylines(
+        &[("A-WALL", [255, 255, 255]), ("A-AREA-IDEN", [255, 255, 255])],
+        &[(0, vec![[0.0, 0.0], [10_000.0, 0.0], [10_000.0, 3_000.0], [0.0, 3_000.0], [0.0, 0.0]])],
+    )
+    .with_labels(&[(1, "G-1", [2_500.0, 1_500.0], 300.0), (1, "G-2", [7_500.0, 1_500.0], 300.0)]);
+    drawing.path = std::env::temp_dir().join("etk-ui-test-moved-away").join("shared.dwg");
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_drawing(drawing, window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-r", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "the rooms", |window| !label_of(window, "rooms-summary").is_empty());
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(label_of(window, "rooms-summary"), "1 room  30.00 m²");
+        assert_eq!(label_of(window, "rooms-checks"), "1 opening to check");
+    })
+    .unwrap();
+    // The count goes to it and says why it is listed.
+    cx.update_window(handle, |_, window, cx| window.click("rooms-checks", cx)).unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(label_of(window, "rooms-checks"), "Opening 1 of 1: two room numbers in one space");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn openings_to_check_are_counted_and_gone_to(cx: &mut TestAppContext) {
     let rooms = Menu::new("Rooms").items([MenuItem::action("Next opening to check", etk_viewer::NextRoomCheck)]);
     let (handle, ws) = open_with_menus(cx, vec![rooms.owned()]);

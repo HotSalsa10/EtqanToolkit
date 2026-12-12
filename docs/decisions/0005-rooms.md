@@ -310,3 +310,12 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
   - "18 + 16" stays two numbers: two rooms in one space, split only by a line on the tags' layer.
   - The other 25 drawings: no number or name changes.
   - 194 unit tests in `etk-rooms`, 1 new. One old test drew 30 identical texts at random and two landed on one spot; it now draws distinct texts.
+
+## Update, 12 Dec 2026: two room numbers in one space are a spot to check
+
+- **Why.** The done test asks that every spot still uncertain be one the app lists by itself. A space holding two room numbers is one: an opening between the two rooms was not closed, or no wall is drawn there, so the two are measured as one. Until now only its row said so ("G-16 + G-18"), and the picture check found such rooms that nobody had looked at.
+- **Decision.** Each room holding two room numbers or more is listed with the openings to check (`DoubtKind::Shared`), at the line from its first number to its second. It is worked out from the rooms as divided, so a line the engineer draws between the numbers clears it. A number written twice is one room tagged twice and is not listed.
+- **Evidence.**
+  - Listed on the clean drawings: D01's "7 + 4" (a stair open to a living room, three copies) and "G-16 + G-18" (two rooms joined round the steps under a niche, three copies), the same pair on D02, D03 and D29/D31/D33/D35. Before the name fix (9f21db5) D29's sheets would have listed five more rooms whose second number was a digit in a name.
+  - D07 and D09, read with their window and door tags as room tags, list every space holding two of those.
+  - 195 unit tests in `etk-rooms`, 1 new; 1 new UI test (the count reads "Opening 1 of 1: two room numbers in one space").

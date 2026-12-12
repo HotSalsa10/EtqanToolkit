@@ -308,6 +308,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
     for (kind, what) in [
         (etk_rooms::DoubtKind::NoDoor, "closed with no door drawn, a space on each side"),
         (etk_rooms::DoubtKind::DoorOpen, "a door at a wall, not closed"),
+        (etk_rooms::DoubtKind::Shared, "two room numbers in one space"),
     ] {
         let at: Vec<String> = found
             .doubts
@@ -355,6 +356,7 @@ fn rooms(args: &[String]) -> anyhow::Result<()> {
                 let kind = match d.kind {
                     etk_rooms::DoubtKind::NoDoor => "no_door",
                     etk_rooms::DoubtKind::DoorOpen => "door_open",
+                    etk_rooms::DoubtKind::Shared => "shared",
                 };
                 serde_json::json!({ "kind": kind, "at": d.at })
             })

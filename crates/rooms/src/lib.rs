@@ -107,7 +107,8 @@ pub struct Space {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Doubt {
     pub kind: DoubtKind,
-    /// A line at the spot, in drawing units: the closing line, or the door.
+    /// A line at the spot, in drawing units: the closing line, the door, or
+    /// from one room number to the next.
     pub at: [[f64; 2]; 2],
 }
 
@@ -120,6 +121,10 @@ pub enum DoubtKind {
     /// A door is drawn with the same space on both sides of it: its opening
     /// was not closed, and two rooms may be measured as one.
     DoorOpen,
+    /// One space holds two room numbers or more: an opening between their
+    /// rooms was not closed, or no wall is drawn there, and they are
+    /// measured as one.
+    Shared,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -186,10 +191,27 @@ impl Hole {
 /// Rooms in `plan`, measured with `s`.
 pub fn find(plan: &Plan, s: &Settings) -> Found {
     let base = detect(plan, &[], s);
-    if (plan.splits.is_empty() && plan.zones.is_empty()) || plan.lines.is_empty() || !(s.unit_m > 0.0) {
-        return base;
-    }
-    divide(plan, s, base)
+    let mut found = if (plan.splits.is_empty() && plan.zones.is_empty()) || plan.lines.is_empty() || !(s.unit_m > 0.0) {
+        base
+    } else {
+        divide(plan, s, base)
+    };
+    found.doubts.extend(shared(plan, &found.rooms));
+    found
+}
+
+/// The rooms that hold two room numbers or more, each at the line from its
+/// first number to its second ([`DoubtKind::Shared`]). Taken from the rooms
+/// as divided, so a line the engineer draws between the numbers clears it.
+fn shared(plan: &Plan, rooms: &[Room]) -> Vec<Doubt> {
+    let at = |r: &Room, n: &str| r.labels.iter().find(|&&i| plan.labels[i].text.trim() == n).map(|&i| plan.tag_at(i));
+    rooms
+        .iter()
+        .filter_map(|r| match r.number.split(" + ").collect::<Vec<_>>()[..] {
+            [a, b, ..] => Some(Doubt { kind: DoubtKind::Shared, at: [at(r, a)?, at(r, b)?] }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Spaces enclosed by the plan's lines and `extra`, with their tags.
@@ -1216,6 +1238,25 @@ mod tests {
         };
         let room = &find(&beside, &Settings::new(1.0)).rooms[0];
         assert_eq!((room.number.as_str(), room.name.as_str()), ("16", "MASTER BED ROOM Master bedroom"));
+    }
+
+    #[test]
+    fn two_room_numbers_in_one_space_are_a_spot_to_check() {
+        let plan = Plan {
+            lines: rect(0.0, 0.0, 10.0, 4.0),
+            labels: vec![label("G-16", 2.0, 2.0), label("G-18", 8.0, 2.0)],
+            ..Plan::default()
+        };
+        let found = find(&plan, &Settings::new(1.0));
+        assert_eq!(found.rooms[0].number, "G-18 + G-16");
+        assert_eq!(found.doubts, [Doubt { kind: DoubtKind::Shared, at: [[8.0, 2.0], [2.0, 2.0]] }]);
+        // A number written twice is one room tagged twice: nothing to check.
+        let twice = Plan { labels: vec![label("G-16", 2.0, 2.0), label("G-16", 8.0, 2.0)], ..plan.clone() };
+        assert!(find(&twice, &Settings::new(1.0)).doubts.is_empty());
+        // The engineer's line between them makes two rooms, and clears it.
+        let split = Plan { splits: vec![[[5.0, -1.0], [5.0, 5.0]]], ..plan };
+        let found = find(&split, &Settings::new(1.0));
+        assert_eq!((found.rooms.len(), found.doubts.len()), (2, 0), "{:?}", found.doubts);
     }
 
     #[test]

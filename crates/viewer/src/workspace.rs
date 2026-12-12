@@ -2443,6 +2443,7 @@ impl Workspace {
                     let what = match checks[i].kind {
                         etk_rooms::DoubtKind::NoDoor => "closed with no door drawn",
                         etk_rooms::DoubtKind::DoorOpen => "a door not closed",
+                        etk_rooms::DoubtKind::Shared => "two room numbers in one space",
                     };
                     format!("Opening {} of {}: {what}", i + 1, checks.len()).into()
                 }
@@ -2456,7 +2457,8 @@ impl Workspace {
                     .label(text)
                     .tooltip(
                         "Next opening to check (F8). Closed with no door drawn: see that no room is cut in two. \
-                         A door not closed: see that two rooms are not measured as one. Draw boundary corrects either.",
+                         A door not closed, or two room numbers in one space: see that two rooms are not measured \
+                         as one. Draw boundary corrects any of them.",
                     )
                     .on_click(cx.listener(|ws, _, _, cx| ws.next_room_check(cx))),
             );
