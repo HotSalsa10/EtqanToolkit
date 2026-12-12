@@ -180,8 +180,22 @@ fn room_areas_match_the_engineers_traced_take_off() {
             }
             for lp in &loops {
                 let lp: Vec<[f64; 2]> = lp.iter().map(|p| [p[0] - dx, p[1] - dy]).collect();
-                let rooms: Vec<&etk_rooms::Room> =
-                    found.rooms.iter().filter(|r| r.labels.iter().any(|&i| contains(&lp, plan.tag_at(i)))).collect();
+                // A room is where its number is: a name can sit just across
+                // a line from it.
+                let rooms: Vec<&etk_rooms::Room> = found
+                    .rooms
+                    .iter()
+                    .filter(|r| {
+                        let numbers: Vec<usize> = r
+                            .labels
+                            .iter()
+                            .copied()
+                            .filter(|&i| etk_rooms::is_room_number(plan.labels[i].text.trim()))
+                            .collect();
+                        let tags = if numbers.is_empty() { &r.labels } else { &numbers };
+                        tags.iter().any(|&i| contains(&lp, plan.tag_at(i)))
+                    })
+                    .collect();
                 if rooms.is_empty() {
                     continue;
                 }

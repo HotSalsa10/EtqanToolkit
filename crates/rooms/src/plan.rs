@@ -423,7 +423,7 @@ fn number_like(text: &str) -> bool {
 
 /// Whether `number` is written beside `name`: their boxes no further apart
 /// than one and a half lines, each box's width guessed from its length.
-fn beside(name: &Label, number: &Label) -> bool {
+pub(crate) fn beside(name: &Label, number: &Label) -> bool {
     let half_width = |l: &Label| 0.4 * l.height * l.text.trim().chars().count() as f64;
     let dx = ((number.at[0] - name.at[0]).abs() - half_width(name) - half_width(number)).max(0.0);
     let dy = ((number.at[1] - name.at[1]).abs() - (name.height + number.height) / 2.0).max(0.0);

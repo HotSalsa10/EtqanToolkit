@@ -349,3 +349,18 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - **Known gaps.**
   - A shaft drawn without its door stays in the room, as does a duct.
   - Two outlines with nothing joining them read as a column in a frame.
+
+## Update, 12 Dec 2026: a tag is read whole
+
+- **Why.** The picture check found a niche tagged as a room of its own on D02, with its number inside the niche and its name written just above the line across its mouth. Each line of a tag went to the space it stands in, so the hall took the niche's name ("the hall's name, then the niche's") and the niche had none.
+- **Decision.** A name written beside a room's number, as [`beside`](../../crates/rooms/src/plan.rs) reads it, goes with that number when all of these hold:
+  - that number is the only one beside the name;
+  - no number beside the name stands in the name's own space;
+  - that space is numbered without the name (or the name stands in no space);
+  - the number's room has no name of its own.
+  When the hall is numbered only beside the name, or the niche has a name of its own, nothing moves.
+- **Evidence.**
+  - The niche gets its name, and the hall loses it, on all six copies across D01–D03.
+  - No other name or room on the 33 drawings changes.
+  - The traced take-off test now finds a room inside a tracing by where its number is, not by any line of its tag. The niche's name stands inside the engineer's outline round the hall's block, its number outside.
+  - 202 unit tests in `etk-rooms`, 1 new.
