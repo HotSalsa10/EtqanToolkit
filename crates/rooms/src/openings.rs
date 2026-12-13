@@ -636,10 +636,13 @@ fn close_parallel(
         }
         let gap_after = |k: usize| k + 1 < pieces.len() && pieces[k + 1].0 - pieces[k].1 <= max;
         // A gap a wall runs across is no gap between the posts of a screen:
-        // a party wall between two columns, one in each room.
+        // a party wall between two columns, one in each room. A line that
+        // only meets the gap's end, a post's own edge drawn a hair past the
+        // face (D07: 0.4 mm on one copy of a floor, short on the other),
+        // runs across nothing.
         let at = |t: f64| [d[0] * t + n[0] * offset, d[1] * t + n[1] * offset];
         let open = |k: usize| {
-            let (p, q) = (at(pieces[k].1), at(pieces[k + 1].0));
+            let (p, q) = (at(pieces[k].1 + tol), at(pieces[k + 1].0 - tol));
             let (lo, hi) = ([p[0].min(q[0]), p[1].min(q[1])], [p[0].max(q[0]), p[1].max(q[1])]);
             !grid.near(lo, hi).any(|i| proper_cross(p, q, lines[i][0], lines[i][1]))
         };
@@ -1550,6 +1553,32 @@ mod tests {
         let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
         let across = |l: &[[f64; 2]; 2]| (l[0][1] - l[1][1]).abs() < 1e-9 && (l[0][0] - l[1][0]).abs() > 1.0;
         assert!(!out.iter().any(across), "{out:?}");
+    }
+
+    #[test]
+    fn a_posts_edge_drawn_a_hair_past_the_face_runs_across_no_gap() {
+        // A wall 0.25 thick with a door 1 m wide, then a pier 0.7 long that
+        // stands out 0.1 behind the wall, then an opening 4 m wide. The
+        // pier's edge facing the opening is drawn 0.4 mm past the wall's face,
+        // a hair off square, so it meets the face just inside the opening.
+        let lines = vec![
+            [[0.0, -3.1], [0.0, 0.0]],
+            [[0.0, 0.0], [0.25, 0.0]],
+            [[0.25, -1.3], [0.25, 0.0]],
+            [[0.0, 1.0], [0.25, 1.0]],
+            [[0.0, 1.0], [0.0, 1.7]],
+            [[0.25, 1.0], [0.25, 1.5]],
+            [[0.25, 1.5], [0.35, 1.5]],
+            [[0.35, 1.5], [0.35, 1.7]],
+            [[0.35, 1.7], [-0.0004, 1.700001]],
+            [[0.0, 5.7], [0.0, 6.4]],
+            [[0.25, 5.7], [0.25, 6.4]],
+            [[0.0, 5.7], [0.25, 5.7]],
+        ];
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        // The door is closed: the pier is one of a row of posts, not a
+        // column standing alone in front of nothing.
+        assert!(has(&out, [[0.0, 0.0], [0.0, 1.0]]), "{out:?}");
     }
 
     #[test]
