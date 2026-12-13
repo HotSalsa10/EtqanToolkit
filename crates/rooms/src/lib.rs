@@ -660,6 +660,7 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         islands.dedup();
         let outer = |si: usize| &shapes[si][0];
         let (mut area, mut around) = (q.area, perimeter(&q.contour));
+        let mut stand: Vec<Contour> = Vec::new();
         for &si in &islands {
             // Not an island standing in another one's space: that one's walls take it in.
             let within = islands.iter().any(|&sj| {
@@ -670,17 +671,19 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
             if !within && contains(&q.contour, outer(si)[0]) {
                 area -= signed_area(outer(si)).abs();
                 around += perimeter(outer(si));
+                stand.push(outer(si).iter().map(world).collect());
             }
         }
         let floor = area + half * around;
         if floor * m2 < 1.0 || 2.0 * floor / around * s.unit_m < 0.5 {
             continue;
         }
-        untagged.push(Space { outline: q.contour.iter().map(world).collect(), area_m2: floor * m2 });
+        untagged.push((Space { outline: q.contour.iter().map(world).collect(), area_m2: floor * m2 }, stand));
     }
     rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
-    untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
-    let spaces = Spaces::new(&rooms, &untagged, 4.0 / s.unit_m);
+    untagged.sort_by(|a, b| b.0.area_m2.total_cmp(&a.0.area_m2));
+    let (untagged, islands): (Vec<Space>, Vec<Vec<Contour>>) = untagged.into_iter().unzip();
+    let spaces = Spaces::new(&rooms, (&untagged, &islands), 4.0 / s.unit_m);
     let [no_door, door_open] =
         openings::doubts(&plan.lines, &plan.swings, &closures, (|p| spaces.at(p), rooms.len()), limits);
     let doubts = (no_door.into_iter().map(|at| Doubt { kind: DoubtKind::NoDoor, at }))
@@ -694,12 +697,16 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
 struct Spaces<'a> {
     rooms: &'a [Room],
     untagged: &'a [Space],
+    /// What stands in each untagged space, measured apart: a plan in a
+    /// sheet's frame or in its plot's yard, with its walls. A point inside
+    /// it is not in the space round it.
+    islands: &'a [Vec<Contour>],
     cell: f64,
     cells: HashMap<(i64, i64), Vec<u32>>,
 }
 
 impl<'a> Spaces<'a> {
-    fn new(rooms: &'a [Room], untagged: &'a [Space], cell: f64) -> Self {
+    fn new(rooms: &'a [Room], (untagged, islands): (&'a [Space], &'a [Vec<Contour>]), cell: f64) -> Self {
         let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
         let outer = |r: &'a Room| r.outline.first().map_or(&[][..], |o| &o[..]);
         for (i, outline) in rooms.iter().map(outer).chain(untagged.iter().map(|u| &u.outline[..])).enumerate() {
@@ -720,14 +727,17 @@ impl<'a> Spaces<'a> {
                 }
             }
         }
-        Spaces { rooms, untagged, cell, cells }
+        Spaces { rooms, untagged, islands, cell, cells }
     }
 
     fn at(&self, p: [f64; 2]) -> Option<usize> {
         let ids = self.cells.get(&((p[0] / self.cell).floor() as i64, (p[1] / self.cell).floor() as i64))?;
         ids.iter().map(|&i| i as usize).find(|&i| match self.rooms.get(i) {
             Some(r) => contains(&r.outline[0], p) && !r.outline[1..].iter().any(|hole| contains(hole, p)),
-            None => contains(&self.untagged[i - self.rooms.len()].outline, p),
+            None => {
+                let k = i - self.rooms.len();
+                contains(&self.untagged[k].outline, p) && !self.islands[k].iter().any(|ring| contains(ring, p))
+            }
         })
     }
 }
@@ -1962,6 +1972,24 @@ mod tests {
         long.labels[0].at = turn(long.labels[0].at);
         let found = find(&long, &Settings::new(1.0));
         assert!(found.rooms.len() == 1 && (found.rooms[0].area_m2 - 12.2).abs() < 0.05, "{:?}", found.rooms);
+    }
+
+    #[test]
+    fn a_wide_door_in_a_thick_wall_is_read_inside_a_sheets_frame() {
+        // Two rooms either side of a wall 0.35 thick, its opening 1 m wide;
+        // a door 1.3 wide hinged by one face at one jamb, shutting past the
+        // other. The plan stands in a sheet's frame drawn on a wall layer.
+        let mut lines = rect(0.0, 0.0, 10.0, 3.0);
+        for x in [5.0, 5.35] {
+            lines.extend([[[x, 0.0], [x, 1.0]], [[x, 2.0], [x, 3.0]]]);
+        }
+        lines.extend([[[5.0, 1.0], [5.35, 1.0]], [[5.0, 2.0], [5.35, 2.0]]]);
+        lines.extend(rect(-2.0, -2.0, 12.0, 5.0));
+        let swings = vec![Swing { hinge: [5.05, 1.05], ends: [[5.05, 2.35], [3.75, 1.05]], leaf: Some(1) }];
+        let labels = vec![label("G-1", 2.5, 1.5), label("G-2", 7.5, 1.5)];
+        let found = find(&Plan { lines, labels, swings, ..Plan::default() }, &Settings::new(1.0));
+        assert_eq!(found.rooms.len(), 2, "{:?}", found.rooms);
+        assert!(found.doubts.is_empty(), "{:?}", found.doubts);
     }
 
     #[test]

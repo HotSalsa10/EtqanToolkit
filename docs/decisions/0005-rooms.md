@@ -670,3 +670,10 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now the tag is the name's line and every line of the room reached from it line by line, as a name over several lines is written (as names are read elsewhere); only lines outside it are another room's. And a number led by letters joins only where a room of the plan is numbered with the same letters. Numbers of digits only, as D29's, join as before.
 - Results on 33 drawings: no change.
 - Tests: a name over three lines with the number under it joins; a door's tag beside a nameless WC stays out, and joins where another room is numbered with its letters.
+
+## Update, 13 Dec 2026: a point inside a plan is not in the frame round it
+
+- The review of the wide-door rule above found its test "no space between the closing line and the hinge" never passes where the plan stands in a sheet's frame or a plot's yard drawn on a wall layer. Such a frame is an untagged space, and the lookup of spaces tested an untagged space against its outer ring only: every point inside the plan's walls was "in" the frame. A wide door's face further than a frame's depth from its hinge stayed listed as closed with no door. The same lookup tells what lies either side of every closing line; inside a wall, it named the frame.
+- Now the lookup leaves out what stands in an untagged space and is measured apart (a plan with its walls, as the space's floor already leaves it out), as it leaves out a room's holes.
+- Results on 33 drawings: no change.
+- Test: two rooms either side of a wall 0.35 thick, a door 1.3 wide in its 1 m opening hinged by one face, the plan in a sheet's frame: nothing listed.
