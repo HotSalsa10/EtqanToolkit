@@ -206,8 +206,93 @@ pub fn find(plan: &Plan, s: &Settings) -> Found {
     let lines_drawn = plan.splits.is_empty() && plan.area_lines.is_empty() && plan.zones.is_empty();
     let mut found =
         if lines_drawn || plan.lines.is_empty() || !(s.unit_m > 0.0) { base } else { divide(plan, s, base) };
+    let more = numbers_beside_names(plan, &mut found);
     found.doubts.extend(shared(plan, &found.rooms));
+    found.doubts.extend(more);
     found
+}
+
+/// Room numbers outside every space whose name is written beside them in a
+/// room: a tag written across the room's edge, its number fallen in a
+/// strip too narrow to be a space (D29: a "17" in the 70 mm between a
+/// wall's closing line and a curtain wall). Such a number joins the room
+/// its name is in, when that room holds no other number nor another name.
+/// Where it holds one, two rooms share the space: the number stays out,
+/// and the spot is one to look at ([`DoubtKind::Shared`], from the number
+/// to the other one or the other name). Only a number with no leader (its
+/// dot decides), with one name beside it (copies drawn on each other count
+/// once) and beside no other number, written about as large as that name
+/// and within one line of the room's edge.
+fn numbers_beside_names(plan: &Plan, found: &mut Found) -> Vec<Doubt> {
+    let spare = spares(plan);
+    let label = |i: usize| &plan.labels[i];
+    let text = |i: usize| label(i).text.trim();
+    let number = |i: usize| !spare[i] && is_room_number(text(i));
+    let word =
+        |i: usize| !spare[i] && !is_room_number(text(i)) && text(i).chars().filter(|c| c.is_alphabetic()).count() >= 2;
+    let same_spot = |i: usize, j: usize| {
+        text(i) == text(j) && dist(label(i).at, label(j).at) <= 0.25 * label(i).height.max(label(j).height)
+    };
+    let edge_off = |p: [f64; 2], ring: &[[f64; 2]]| {
+        (0..ring.len())
+            .map(|k| {
+                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                let ab = [b[0] - a[0], b[1] - a[1]];
+                let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+                let t = if len2 > 0.0 {
+                    (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                dist(p, [a[0] + ab[0] * t, a[1] + ab[1] * t])
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut doubts = Vec::new();
+    let mut doubted: Vec<&str> = Vec::new();
+    for n in found.open_tags.clone() {
+        if !number(n) || plan.leads.iter().any(|(j, _)| *j == n) {
+            continue;
+        }
+        let mut beside_n: Vec<usize> = Vec::new();
+        for m in (0..plan.labels.len()).filter(|&m| word(m) && plan::beside(label(m), label(n))) {
+            if !beside_n.iter().any(|&k| same_spot(k, m)) {
+                beside_n.push(m);
+            }
+        }
+        let [m] = beside_n[..] else { continue };
+        let ratio = label(n).height / label(m).height;
+        let others = |k: usize| number(k) && text(k) != text(n);
+        if !(0.67..=1.5).contains(&ratio)
+            || (0..plan.labels.len()).any(|k| others(k) && plan::beside(label(m), label(k)))
+        {
+            continue;
+        }
+        let Some(r) = found.rooms.iter().position(|r| r.labels.contains(&m)) else { continue };
+        let room = &found.rooms[r];
+        if edge_off(label(n).at, &room.outline[0]) > label(n).height {
+            continue;
+        }
+        let in_room = |is: &dyn Fn(usize) -> bool| room.labels.iter().copied().find(|&k| is(k));
+        let other =
+            in_room(&others).or_else(|| in_room(&|k| word(k) && !same_spot(k, m) && !plan::beside(label(m), label(k))));
+        match other {
+            Some(k) => {
+                if !doubted.contains(&text(n)) {
+                    doubted.push(text(n));
+                    doubts.push(Doubt { kind: DoubtKind::Shared, at: [plan.tag_at(n), plan.tag_at(k)] });
+                }
+            }
+            None => {
+                let room = &mut found.rooms[r];
+                room.labels.push(n);
+                room.labels.sort_unstable();
+                (room.number, room.name) = names(plan, &room.labels);
+                found.open_tags.retain(|&k| k != n);
+            }
+        }
+    }
+    doubts
 }
 
 /// The rooms that hold two rooms ([`DoubtKind::Shared`]): two room numbers
@@ -1668,6 +1753,49 @@ mod tests {
         framed.labels[3].at = [15.0, 14.6];
         let found = find(&framed, &Settings::new(1.0));
         assert_eq!(found.rooms.len(), 1, "{:?}", found.rooms.iter().map(|r| &r.name).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_number_fallen_in_a_strip_under_its_room_joins_its_name() {
+        // A room over a strip 75 mm deep (between a wall's closing line and
+        // a curtain wall), its tag written across the edge: the number's
+        // middle falls in the strip, the name's in the room. Both are drawn
+        // twice, one copy on the other.
+        let mut lines = rect(0.0, 0.0, 4.0, 3.0);
+        lines.extend(rect(0.0, -0.075, 4.0, 0.0));
+        let labels =
+            vec![label("Room", 2.0, 0.6), label("17", 2.0, -0.04), label("Room", 2.0, 0.6), label("17", 2.001, -0.04)];
+        let mut plan = Plan { lines, labels, ..Plan::default() };
+        let read = |plan: &Plan| {
+            let found = find(plan, &Settings::new(1.0));
+            let rooms: Vec<(String, String)> = found.rooms.iter().map(|r| (r.number.clone(), r.name.clone())).collect();
+            (rooms, found.open_tags, found.doubts.len())
+        };
+        let one = (vec![("17".to_string(), "Room".to_string())], vec![], 0);
+        assert_eq!(read(&plan), one);
+        // The same where the rooms are divided by lines drawn on an area layer.
+        plan.area_lines = vec![[[-2.0, 5.0], [6.0, 5.0]]];
+        assert_eq!(read(&plan), one);
+        // Not a number written much smaller (a door's tag, a note).
+        plan.labels = vec![label("Room", 2.0, 0.6), Label { text: "17".into(), at: [2.0, -0.04], height: 0.12 }];
+        assert_eq!(read(&plan), (vec![(String::new(), "Room".to_string())], vec![1], 0));
+        // Nor one standing off past the room's other wall, more than a line
+        // from its edge: a tag written across the edge has its number on it.
+        plan.labels = vec![label("Room", 2.0, 2.7), label("17", 2.0, 3.35)];
+        assert_eq!(read(&plan), (vec![(String::new(), "Room".to_string())], vec![1], 0));
+
+        // A room with its own number and name in the same space: the strip's
+        // number stays out, and the two rooms in one space are a spot to check.
+        let mut lines = rect(0.0, 0.0, 8.0, 3.0);
+        lines.extend(rect(0.0, -0.075, 8.0, 0.0));
+        let labels =
+            vec![label("Room", 2.0, 0.6), label("17", 2.0, -0.04), label("Store", 6.0, 1.6), label("16", 6.0, 1.0)];
+        let found = find(&Plan { lines, labels, ..Plan::default() }, &Settings::new(1.0));
+        assert!(found.rooms.len() == 1 && found.rooms[0].number == "16", "{:?}", found.rooms);
+        assert_eq!(found.open_tags, vec![1]);
+        assert_eq!(found.doubts.len(), 1);
+        assert_eq!(found.doubts[0].kind, DoubtKind::Shared);
+        assert_eq!(found.doubts[0].at, [[2.0, -0.04], [6.0, 1.0]]);
     }
 
     #[test]
