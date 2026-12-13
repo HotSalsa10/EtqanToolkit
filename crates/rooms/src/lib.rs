@@ -223,7 +223,11 @@ pub fn find(plan: &Plan, s: &Settings) -> Found {
 /// to the other one or the other name). Only a number with no leader (its
 /// dot decides), with one name beside it (copies drawn on each other count
 /// once) and beside no other number, written about as large as that name
-/// and within one line of the room's edge.
+/// and within one line of the room's edge. The tag is the name's line and
+/// every line of the room reached from it line by line, as a name over
+/// several lines is written. A number led by letters ("D3", "W12": a door's
+/// or a window's tag looks so) only where a room of the plan is numbered
+/// with the same letters.
 fn numbers_beside_names(plan: &Plan, found: &mut Found) -> Vec<Doubt> {
     let spare = spares(plan);
     let label = |i: usize| &plan.labels[i];
@@ -249,10 +253,15 @@ fn numbers_beside_names(plan: &Plan, found: &mut Found) -> Vec<Doubt> {
             })
             .fold(f64::INFINITY, f64::min)
     };
+    let letters = |t: &str| t.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_uppercase();
     let mut doubts = Vec::new();
     let mut doubted: Vec<&str> = Vec::new();
     for n in found.open_tags.clone() {
         if !number(n) || plan.leads.iter().any(|(j, _)| *j == n) {
+            continue;
+        }
+        let lead = letters(text(n));
+        if !lead.is_empty() && !found.rooms.iter().any(|r| !r.number.is_empty() && letters(&r.number) == lead) {
             continue;
         }
         let mut beside_n: Vec<usize> = Vec::new();
@@ -274,9 +283,20 @@ fn numbers_beside_names(plan: &Plan, found: &mut Found) -> Vec<Doubt> {
         if edge_off(label(n).at, &room.outline[0]) > label(n).height {
             continue;
         }
+        let mut tag = vec![m];
+        let mut i = 0;
+        while i < tag.len() {
+            let from = label(tag[i]);
+            for &k in &room.labels {
+                if !tag.contains(&k) && plan::beside(from, label(k)) {
+                    tag.push(k);
+                }
+            }
+            i += 1;
+        }
         let in_room = |is: &dyn Fn(usize) -> bool| room.labels.iter().copied().find(|&k| is(k));
         let other =
-            in_room(&others).or_else(|| in_room(&|k| word(k) && !same_spot(k, m) && !plan::beside(label(m), label(k))));
+            in_room(&others).or_else(|| in_room(&|k| word(k) && !tag.iter().any(|&t| t == k || same_spot(k, t))));
         match other {
             Some(k) => {
                 if !doubted.contains(&text(n)) {
@@ -1784,6 +1804,28 @@ mod tests {
         // from its edge: a tag written across the edge has its number on it.
         plan.labels = vec![label("Room", 2.0, 2.7), label("17", 2.0, 3.35)];
         assert_eq!(read(&plan), (vec![(String::new(), "Room".to_string())], vec![1], 0));
+        // A name over three lines, the number under the last: one tag.
+        plan.labels = vec![
+            label("Manager", 2.0, 1.46),
+            label("Office", 2.0, 0.96),
+            label("A=12.50 m2", 2.0, 0.46),
+            label("17", 2.0, -0.04),
+        ];
+        let tagged = vec![("17".to_string(), "Manager Office A=12.50 m2".to_string())];
+        assert_eq!(read(&plan), (tagged, vec![], 0));
+
+        // A door's tag in a wall beside a room's name, where the plan numbers
+        // no room with its letters: no number of the room's.
+        let mut lines = rect(0.0, 0.0, 1.5, 1.2);
+        lines.extend(rect(0.0, 1.2, 1.5, 1.4));
+        let door_tag = Label { text: "D3".into(), at: [0.75, 1.3], height: 0.25 };
+        let mut wc = Plan { lines, labels: vec![label("WC", 0.75, 0.6), door_tag], ..Plan::default() };
+        assert_eq!(read(&wc), (vec![(String::new(), "WC".to_string())], vec![1], 0));
+        // Where the plan numbers its rooms so, it is the room's.
+        wc.lines.extend(rect(3.0, 0.0, 6.0, 3.0));
+        wc.labels.extend([label("D-01", 4.5, 2.0), label("Office", 4.5, 1.5)]);
+        let found = find(&wc, &Settings::new(1.0));
+        assert!(found.rooms.iter().any(|r| r.number == "D3" && r.name == "WC"), "{:?}", found.rooms);
 
         // A room with its own number and name in the same space: the strip's
         // number stays out, and the two rooms in one space are a spot to check.

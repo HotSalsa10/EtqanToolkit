@@ -663,3 +663,10 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now lines found only by the wider search (outside the swing's own square) count for the end where the door shuts, never against the leaf's end. Inside the square, as before.
 - Results on 33 drawings: no change.
 - Test: the door with its jamb just past the swing, and a wall facing its open leaf 5 cm past it: read.
+
+## Update, 13 Dec 2026: a tag over several lines, and a door's tag beside a name
+
+- The review of the room-number pass above found two wrong results. A name over three lines with the number under the last: the first line is not beside the last, so it was read as another room's name, the number stayed out, and the room was flagged as holding two rooms. And a door's or window's tag ("D3") written in a wall beside the name of a room with no number became that room's number: it is a room number to the reading, and written about as large.
+- Now the tag is the name's line and every line of the room reached from it line by line, as a name over several lines is written (as names are read elsewhere); only lines outside it are another room's. And a number led by letters joins only where a room of the plan is numbered with the same letters. Numbers of digits only, as D29's, join as before.
+- Results on 33 drawings: no change.
+- Tests: a name over three lines with the number under it joins; a door's tag beside a nameless WC stays out, and joins where another room is numbered with its letters.
