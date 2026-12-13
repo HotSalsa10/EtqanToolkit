@@ -589,7 +589,7 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 ## Update, 13 Dec 2026: a line that only meets a gap's end runs across nothing
 
 - D07 draws one floor twice. On one copy the dining room and the guests' wash room behind a 1 m doorway came out as one space of 78.34 m², unflagged; the other copy closed the doorway and listed it. The doorway stands between a wall and a pier, and past the pier is a 4 m opening. The pier counts as one of a row of posts (not a column standing alone) only while the opening beyond it is open, with no wall line running across it (12 Dec, the party walls). On the merged copy the pier's edge facing the opening was drawn 0.4 mm past the wall's face and a hair off square, so it met the face just inside the opening and read as a wall running across it; on the other copy it stopped 0.2 mm short.
-- Now a line counts as running across a gap only where it crosses more than the joining tolerance from both its ends: a post's own edge meets the gap's end and runs across nothing.
+- Now a line counts as running across a gap only where it crosses more than the line tolerance (`tol`, 5 mm) from both its ends: a post's own edge meets the gap's end and runs across nothing.
 - Results on 33 drawings: D07's copy splits again (DINING 64.25 + GUESTS WASH 13.41 m², as its twin); D09's front yard closes its gates on the plot wall's inner face like its twin (232.36 → 231.32 m² on two copies, the gates' wall thickness out); nothing else in the rooms changes.
 - A test draws a door beside a pier, the pier's edge facing an opening drawn 0.4 mm past the face and off square: the door is closed.
 
