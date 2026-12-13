@@ -528,10 +528,13 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
         _ => {}
     }
     let on_circle = |p: [f64; 2]| (crate::dist(p, hinge) - r).abs() <= near;
-    let (mut leaf, mut jamb) = ([false; 2], [false; 2]);
+    let (mut leaf, mut jamb, mut jamb_past) = ([false; 2], [false; 2], [false; 2]);
     // As far as a jamb is looked for: a jamb standing just past the swing,
     // a frame's depth off, starts outside the swing's own square (D03: a
-    // door's block 2.4 cm short of the partition it hangs in).
+    // door's block 2.4 cm short of the partition it hangs in). Lines found
+    // only that far out count for where the door shuts, never against the
+    // leaf's end: a wall facing the open leaf a little past it is no jamb.
+    let square = Rect { min: [hinge[0] - r, hinge[1] - r], max: [hinge[0] + r, hinge[1] + r] };
     let reach = r + near;
     for i in d.strokes_in(Rect { min: [hinge[0] - reach, hinge[1] - reach], max: [hinge[0] + reach, hinge[1] + reach] })
     {
@@ -539,6 +542,9 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
             continue;
         }
         let pts = s.points(i);
+        let mut b = Rect::EMPTY;
+        pts.iter().for_each(|&p| b.include(p));
+        let past = !b.intersects(&square);
         let last = (s.flags[i] & flags::CLOSED != 0 && pts.len() > 2).then(|| [pts[pts.len() - 1], pts[0]]);
         for [a, b] in pts.windows(2).map(|w| [w[0], w[1]]).chain(last) {
             // The swing's own arc, and the short edges of a leaf drawn as a box.
@@ -549,12 +555,16 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
                 if (close(a, hinge) && close(b, *e)) || (close(b, hinge) && close(a, *e)) {
                     leaf[k] = true;
                 } else if !close(a, hinge) && !close(b, hinge) && seg_dist(*e, a, b) <= near {
-                    jamb[k] = true;
+                    if past {
+                        jamb_past[k] = true;
+                    } else {
+                        jamb[k] = true;
+                    }
                 }
             }
         }
     }
-    (0..2).find(|&k| leaf[k] && !leaf[1 - k] && !jamb[k] && jamb[1 - k])
+    (0..2).find(|&k| leaf[k] && !leaf[1 - k] && !jamb[k] && (jamb[1 - k] || jamb_past[1 - k]))
 }
 
 /// The lines of the doors drawn on layers of walls taken out of `lines`: a
@@ -1561,17 +1571,24 @@ mod tests {
         let all = Rect::new([-10.0, -10.0], [10.0, 10.0]);
         // The leaf and the swing on the walls' layer, a frame's piece where
         // it shuts; the partition it hangs in starts 4 cm past the swing.
-        let mut d = door(&[
-            (0, vec![[0.0, 0.0], [0.0, 1.0], [0.05, 1.0], [0.05, 0.0]]),
-            (0, vec![[1.0, 0.0], [1.04, 0.0]]),
-            (0, vec![[1.04, -0.04], [6.0, -0.04]]),
-            (0, vec![[1.04, 0.11], [6.0, 0.11]]),
-            (0, vec![[1.04, -0.04], [1.04, 0.11]]),
-        ]);
-        let arc = d.strokes.layer.len() - 1;
-        d.strokes.layer[arc] = 0;
-        let p = plan(&d, all);
+        let on_walls = |more: &[(u16, Vec<[f64; 2]>)]| {
+            let mut lines = vec![
+                (0, vec![[0.0, 0.0], [0.0, 1.0], [0.05, 1.0], [0.05, 0.0]]),
+                (0, vec![[1.0, 0.0], [1.04, 0.0]]),
+                (0, vec![[1.04, -0.04], [6.0, -0.04]]),
+                (0, vec![[1.04, 0.11], [6.0, 0.11]]),
+                (0, vec![[1.04, -0.04], [1.04, 0.11]]),
+            ];
+            lines.extend_from_slice(more);
+            let mut d = door(&lines);
+            let arc = d.strokes.layer.len() - 1;
+            d.strokes.layer[arc] = 0;
+            d
+        };
+        let p = plan(&on_walls(&[]), all);
         assert_eq!(p.swings[0].leaf, Some(1));
+        // A wall facing the open leaf a little past its end is no jamb.
+        assert_eq!(plan(&on_walls(&[(0, vec![[-5.0, 1.05], [6.0, 1.05]])]), all).swings[0].leaf, Some(1));
         // The walls stay; the leaf's edges and the swing go.
         assert_eq!(
             p.lines,

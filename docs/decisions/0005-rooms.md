@@ -656,3 +656,10 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now the walls are looked up in cells as wide as the widest opening, as the openings' search does: no finer index is built, and no line it holds is left out.
 - Results on 33 drawings: no change.
 - Test: the niche case turned 45°, the wall's face beside the niche 60 m long: the niche stays in the room.
+
+## Update, 13 Dec 2026: a wall facing the open leaf is no jamb
+
+- The review of the jamb search above found it looked for jambs at both ends of the swing as far out, and so also at the leaf's own end: a wall facing the open leaf a little past it (a door of 0.9 m opening into a space 0.91 to 1.0 m deep) counted as a jamb there, and the leaf went unread, which the change was made to stop.
+- Now lines found only by the wider search (outside the swing's own square) count for the end where the door shuts, never against the leaf's end. Inside the square, as before.
+- Results on 33 drawings: no change.
+- Test: the door with its jamb just past the swing, and a wall facing its open leaf 5 cm past it: read.
