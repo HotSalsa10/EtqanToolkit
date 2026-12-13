@@ -228,19 +228,21 @@ pub(crate) const LEAF_M: [f64; 2] = [0.5, 1.6];
 /// on "0", joined the rooms either side through it). A line between two
 /// corners already joined would only cut across them (a take-off's
 /// outline), and is left. A line this short closes nothing anyone walks
-/// through, so nothing listed as an opening to check goes silent.
+/// through, so nothing listed as an opening to check goes silent. `max` is
+/// the widest opening, as for [`close`]: the walls are looked up in cells
+/// that size, no finer than the openings' own search, so no wall line is
+/// left out of it and no finer index is built.
 pub(crate) fn walls_on_zero(
     lines: &[[[f64; 2]; 2]],
     loose: &[[[f64; 2]; 2]],
-    tol: f64,
-    longest: f64,
+    [tol, longest, max]: [f64; 3],
 ) -> Vec<[[f64; 2]; 2]> {
     let short: Vec<[[f64; 2]; 2]> =
         loose.iter().copied().filter(|&[a, b]| super::dist(a, b) > tol && super::dist(a, b) < longest).collect();
     if short.is_empty() || lines.is_empty() {
         return Vec::new();
     }
-    let grid = Grid::new(lines, longest.max(tol * 10.0));
+    let grid = Grid::new(lines, max.max(tol * 10.0));
     let meeting = |p: [f64; 2]| grid.around(p, tol).filter(move |&i| seg_dist(p, lines[i][0], lines[i][1]) <= tol);
     let at_end =
         |p: [f64; 2]| meeting(p).any(|i| super::dist(lines[i][0], p) <= tol || super::dist(lines[i][1], p) <= tol);

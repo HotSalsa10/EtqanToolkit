@@ -191,7 +191,8 @@ impl Hole {
 /// Rooms in `plan`, measured with `s`.
 pub fn find(plan: &Plan, s: &Settings) -> Found {
     let zero = if s.unit_m > 0.0 {
-        openings::walls_on_zero(&plan.lines, &plan.loose, s.gap_m / s.unit_m, openings::LEAF_M[0] / s.unit_m)
+        let limits = [s.gap_m, openings::LEAF_M[0], s.max_opening_m].map(|m| m / s.unit_m);
+        openings::walls_on_zero(&plan.lines, &plan.loose, limits)
     } else {
         Vec::new()
     };
@@ -1903,6 +1904,21 @@ mod tests {
             ..Plan::default()
         };
         let found = find(&one, &Settings::new(1.0));
+        assert!(found.rooms.len() == 1 && (found.rooms[0].area_m2 - 12.2).abs() < 0.05, "{:?}", found.rooms);
+        // The same turned 45°, the wall's face left of the niche running on
+        // 60 m: a line that long is still seen meeting the corner.
+        let turn = |p: [f64; 2]| {
+            let h = std::f64::consts::FRAC_1_SQRT_2;
+            [h * (p[0] - p[1]), h * (p[0] + p[1])]
+        };
+        let mut long = one.clone();
+        for l in long.lines.iter_mut().filter(|l| **l == [[0.0, 3.0], [1.0, 3.0]]) {
+            l[0] = [-60.0, 3.0];
+        }
+        long.lines = long.lines.iter().map(|l| l.map(turn)).collect();
+        long.loose = long.loose.iter().map(|l| l.map(turn)).collect();
+        long.labels[0].at = turn(long.labels[0].at);
+        let found = find(&long, &Settings::new(1.0));
         assert!(found.rooms.len() == 1 && (found.rooms[0].area_m2 - 12.2).abs() < 0.05, "{:?}", found.rooms);
     }
 

@@ -649,3 +649,10 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now the face beside each end is measured through drafting breaks (no wider than `join`), and the ends are taken as walls turning away only where nothing runs toward the paired face where that face starts either. A nib's face starts at its wall's face, which runs on toward the face it pairs with; a corridor wall's jamb ends at its wall's other face, which runs back.
 - Results on 33 drawings: no change (D09's lobby and closet stay whole).
 - Tests: the stub test now also closes the doorway from nibs 0.15 and 0.1 long, and from the stub with a broken face, with the floor's edge and without it.
+
+## Update, 13 Dec 2026: the layer-0 lines' lookup
+
+- The review of the layer-0 rule above found its lookup of the walls built in cells half a metre across. A line covering more than 4096 cells is left out of such a lookup (a border), and at that size that is a wall's face 45 m long drawn at 45° (60 m at 30°): next to it, a corner already joined looked free, and a take-off's line across a niche's mouth would have been read as a wall. And on a millimetre drawing tried as metres (as the unit is guessed), the half-metre cells are half a millimetre: an index of the whole floor many times larger than the openings' own.
+- Now the walls are looked up in cells as wide as the widest opening, as the openings' search does: no finer index is built, and no line it holds is left out.
+- Results on 33 drawings: no change.
+- Test: the niche case turned 45°, the wall's face beside the niche 60 m long: the niche stays in the room.
