@@ -72,7 +72,8 @@ pub(crate) fn close(lines: &[[[f64; 2]; 2]], tol: f64, join: f64, max: f64, wall
 /// end with (D04: a doorway from a wall's end down to the face of a wall
 /// turning off). Header lines run along both the end's faces, from the end
 /// to that face, dashed or not; most of the way, as dashes leave gaps. A
-/// line goes from each face's end to the face across. Limits as for
+/// line goes from each face's end to the face across. Not where header
+/// lines run between the faces too: those are a pattern's. Limits as for
 /// [`close`].
 pub(crate) fn headed(
     lines: &[[[f64; 2]; 2]],
@@ -109,17 +110,46 @@ pub(crate) fn headed(
     };
     // The longest stretch of the way header lines run along, a dashed
     // line's dashes joined across gaps up to twice the shorter dash.
+    //
+    // A dashed line shorter than its linetype's pattern comes in as one dash
+    // over two thirds of it, from where it was drawn: the pattern is fitted
+    // a whole number of times, at least once, and ends in a gap (D23: 0.83
+    // of a 1.25 m doorway). AutoCAD draws such a line whole. So one dash
+    // alone, from one end of the way, over at least 0.6 of it, marks all of
+    // it. Dashes joined, or one stopping short of both ends, are lines drawn
+    // part way.
     let marked = |p: [f64; 2], u: [f64; 2], h: f64| {
         let mut best: f64 = 0.0;
-        let mut run: Option<(f64, f64, f64)> = None;
+        let mut run: Option<(f64, f64, f64, usize)> = None;
         for (s, e) in along(p, u, h) {
             run = match run {
-                Some((rs, re, last)) if s - re <= tol.max(2.0 * last.min(e - s)) => Some((rs, re.max(e), e - s)),
-                _ => Some((s, e, e - s)),
+                Some((rs, re, last, k)) if s - re <= tol.max(2.0 * last.min(e - s)) => {
+                    Some((rs, re.max(e), e - s, k + 1))
+                }
+                _ => Some((s, e, e - s, 1)),
             };
-            best = best.max(run.map_or(0.0, |(rs, re, _)| re - rs));
+            if let Some((rs, re, _, k)) = run {
+                let whole = k == 1 && (rs <= tol || h - re <= tol) && re - rs >= 0.6 * h;
+                best = best.max(if whole { h } else { re - rs });
+            }
         }
         best
+    };
+    // Header lines between the faces of a wall's end too, along its way:
+    // lines of a pattern (a floor's planks laid out along the walls), not a
+    // header's.
+    let between = |p: [f64; 2], u: [f64; 2], h: f64, q: [f64; 2]| {
+        let n = [-u[1], u[0]];
+        let side = dot([q[0] - p[0], q[1] - p[1]], n);
+        let corners = [p, q, [p[0] + u[0] * h, p[1] + u[1] * h], [q[0] + u[0] * h, q[1] + u[1] * h]];
+        let lo = corners.iter().fold([f64::INFINITY; 2], |m, c| [m[0].min(c[0]), m[1].min(c[1])]);
+        let hi = corners.iter().fold([f64::NEG_INFINITY; 2], |m, c| [m[0].max(c[0]), m[1].max(c[1])]);
+        heads.near(lo, hi).any(|i| {
+            let [ra, rb] = headers[i].map(|x| [x[0] - p[0], x[1] - p[1]]);
+            let (oa, ob) = (dot(ra, n) / side, dot(rb, n) / side);
+            let (s, e) = (dot(ra, u).min(dot(rb, u)).max(0.0), dot(ra, u).max(dot(rb, u)).min(h));
+            (0.1..=0.9).contains(&oa) && (0.1..=0.9).contains(&ob) && e > s + tol
+        })
     };
     // Each end of a line that header lines run on from, as far as the first
     // wall across their way: the end, its way and how far.
@@ -175,6 +205,7 @@ pub(crate) fn headed(
                     let at = |x: [f64; 2], y: [f64; 2]| super::dist(x, y) <= tol;
                     (at(c, p) && at(e, q)) || (at(e, p) && at(c, q))
                 })
+                && !between(p, u, h, q)
         });
         if paired {
             out.push([p, [p[0] + u[0] * h, p[1] + u[1] * h]]);
@@ -2246,6 +2277,40 @@ mod tests {
         longer.extend([[[0.0, 1.15], [0.0, 0.0]], [[0.15, 1.15], [0.15, 0.0]]]);
         longer.extend(on);
         assert!(headed(&longer, &along_wall, limits).is_empty(), "{:?}", headed(&longer, &along_wall, limits));
+    }
+
+    #[test]
+    fn a_header_line_shorter_than_its_pattern_comes_as_one_dash_and_still_marks_the_doorway() {
+        // A stub 0.55 long, 0.2 thick, from an outer wall's face (x = 0); a
+        // partition's face 1.25 across at x = 1.8, its end level with the
+        // stub's lower face.
+        let walls = vec![
+            [[0.0, -0.3], [0.0, 0.0]],
+            [[0.0, 0.2], [0.0, 2.2]],
+            [[0.0, 0.0], [0.55, 0.0]],
+            [[0.0, 0.2], [0.55, 0.2]],
+            [[0.55, 0.2], [0.55, 0.0]],
+            [[1.8, 0.0], [1.8, 2.2]],
+            [[1.8, 0.0], [2.0, 0.0]],
+            [[2.0, 0.0], [2.0, 4.2]],
+        ];
+        let limits = [0.005, 0.1, 6.0, 1.0];
+        let pair = |from: f64, to: f64| vec![[[from, 0.0], [to, 0.0]], [[from, 0.2], [to, 0.2]]];
+        // One fitted dash over two thirds of each line, drawn from the partition.
+        let one = pair(1.8, 1.8 - 1.25 * 2.0 / 3.0);
+        let out = headed(&walls, &one, limits);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().any(|&c| near(c, [[0.55, 0.0], [1.8, 0.0]])));
+        assert!(out.iter().any(|&c| near(c, [[0.55, 0.2], [1.8, 0.2]])));
+        // Under 0.6 of the way; two thirds touching neither end; or two
+        // dashes joined: lines drawn part way, left as drawn.
+        assert!(headed(&walls, &pair(1.8, 1.8 - 0.55 * 1.25), limits).is_empty());
+        assert!(headed(&walls, &pair(1.7, 1.7 - 1.25 * 2.0 / 3.0), limits).is_empty());
+        let two = [pair(1.8, 1.4), pair(1.35, 1.0)].concat();
+        assert!(headed(&walls, &two, limits).is_empty());
+        // A third line between the faces: a pattern's lines, not a header's.
+        let planks = [one.clone(), vec![[[1.8, 0.1], [1.0, 0.1]]]].concat();
+        assert!(headed(&walls, &planks, limits).is_empty());
     }
 
     #[test]

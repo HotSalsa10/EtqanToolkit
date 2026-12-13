@@ -123,10 +123,15 @@ pub fn is_area_line_layer(name: &str) -> bool {
 
 /// Whether lines on layer `name` are hidden or overhead lines ("hidden",
 /// "A-DETL-HDLN", "A-OVHD"): what stands above the cut, a door's header
-/// among them.
+/// among them. Or a layer named just "Hatch": some offices draw a doorway's
+/// header lines there (D23, D08), with the floor patterns. Its patterns
+/// bound nothing; its lines are read only as headers, which a wall's two
+/// faces must both carry ([`crate::openings::headed`]). Layers merely
+/// holding the word ("A-HATCH", "Wall Hatch") hold hatching drawn as lines.
 pub fn is_header_layer(name: &str) -> bool {
     let n = name.to_uppercase();
     ["HIDDEN", "HDLN", "OVHD", "OVERHEAD", "LINTEL", "HEADER"].iter().any(|w| n.contains(w))
+        || own_layer_name(&n).trim() == "HATCH"
 }
 
 pub fn is_tag_layer(name: &str) -> bool {
@@ -1578,6 +1583,18 @@ mod tests {
                 [[1.04, -0.04], [1.04, 0.11]]
             ]
         );
+    }
+
+    #[test]
+    fn a_layer_named_hatch_carries_header_lines() {
+        for yes in
+            ["Hatch", "HATCH", "hatch", "Base Plan$0$Hatch", "A-HIDDEN LINE DOOR-WIN OPERABLE", "A-DETL-____-HDLN"]
+        {
+            assert!(is_header_layer(yes), "{yes}");
+        }
+        for no in ["A-HATCH", "wall hatch", "OD-External Wall Hatch", "A-WALLHATCH", "S-HATCH", "hatchy", "A-WALL"] {
+            assert!(!is_header_layer(no), "{no}");
+        }
     }
 
     #[test]
