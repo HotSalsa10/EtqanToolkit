@@ -608,3 +608,10 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - The lines are read in `find`, where the unit is known; the plan keeps the candidates (`Plan::loose`).
 - Results on 33 drawings: only D03's second plan changes. Wash 3.04 + Living Area 16.01 m² on both copies; the side passage beside them closes too and is listed as a space, with its three doorless openings (to a wash room, the men's sitting room, the dining room) as openings to check (6 more spots on the sheet). The short caps on "0" in D07's wall sections and D13 change nothing.
 - Tests: the two rooms with the stub's faces on "0" (two rooms), faces stopping short (one), a line from corner to corner across a niche (the niche stays in the room); and which lines the plan keeps.
+
+## Update, 13 Dec 2026: a door's jamb just past its swing
+
+- D03's houses: a door on the walls' layer, its leaf drawn as a box, its block 2.4 cm short of the partition it hangs in. Where a door's leaf line is not on a layer of its own, the leaf is read from the jambs: the end of the swing with a jamb at it is where it shuts. The jamb was looked for only inside the swing's own square, and this one starts just outside it: the leaf went unread, its lines stayed as walls, and a hole of 0.70 m² was cut out of the living room (16.01 m², ×2).
+- Now the jamb is looked for as far as the swing's radius and its slack (0.12 of the radius) reach; the leaf's own lines are still looked for within the square, as before.
+- Results on 33 drawings: D03's living rooms 16.01 → 16.57 m² (×2). D01, D25 and D37's living rooms 16.57 → 16.42 m² (×4, ×2, ×2): the same door, read now, shuts at the living room's face, and the doorway's depth inside the wall is closed at both faces, as every other doorway is. Unread, it had been left in the living room. No room count changes; no spot is flagged or cleared.
+- Test: a door on the walls' layer with its jamb 4 cm past the swing is read, and its leaf and swing leave the walls.

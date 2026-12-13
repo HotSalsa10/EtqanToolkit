@@ -524,7 +524,12 @@ fn leaf_end(d: &Drawing, bound: &[bool], hinge: [f64; 2], ends: [[f64; 2]; 2], r
     }
     let on_circle = |p: [f64; 2]| (crate::dist(p, hinge) - r).abs() <= near;
     let (mut leaf, mut jamb) = ([false; 2], [false; 2]);
-    for i in d.strokes_in(Rect { min: [hinge[0] - r, hinge[1] - r], max: [hinge[0] + r, hinge[1] + r] }) {
+    // As far as a jamb is looked for: a jamb standing just past the swing,
+    // a frame's depth off, starts outside the swing's own square (D03: a
+    // door's block 2.4 cm short of the partition it hangs in).
+    let reach = r + near;
+    for i in d.strokes_in(Rect { min: [hinge[0] - reach, hinge[1] - reach], max: [hinge[0] + reach, hinge[1] + reach] })
+    {
         if !bound[s.layer[i] as usize] || s.flags[i] & BOUNDS_NOTHING != 0 {
             continue;
         }
@@ -1544,6 +1549,35 @@ mod tests {
         let mut short = lines.clone();
         short.push([[-1.0, 1.0], [5.0, 1.0 + 6.0 * 0.05]]);
         assert_eq!(without_strays(short.clone()), short);
+    }
+
+    #[test]
+    fn a_door_on_a_layer_of_walls_is_read_when_its_jamb_stands_just_past_its_swing() {
+        let all = Rect::new([-10.0, -10.0], [10.0, 10.0]);
+        // The leaf and the swing on the walls' layer, a frame's piece where
+        // it shuts; the partition it hangs in starts 4 cm past the swing.
+        let mut d = door(&[
+            (0, vec![[0.0, 0.0], [0.0, 1.0], [0.05, 1.0], [0.05, 0.0]]),
+            (0, vec![[1.0, 0.0], [1.04, 0.0]]),
+            (0, vec![[1.04, -0.04], [6.0, -0.04]]),
+            (0, vec![[1.04, 0.11], [6.0, 0.11]]),
+            (0, vec![[1.04, -0.04], [1.04, 0.11]]),
+        ]);
+        let arc = d.strokes.layer.len() - 1;
+        d.strokes.layer[arc] = 0;
+        let p = plan(&d, all);
+        assert_eq!(p.swings[0].leaf, Some(1));
+        // The walls stay; the leaf's edges and the swing go.
+        assert_eq!(
+            p.lines,
+            [
+                [[-5.0, 0.0], [0.0, 0.0]],
+                [[1.0, 0.0], [1.04, 0.0]],
+                [[1.04, -0.04], [6.0, -0.04]],
+                [[1.04, 0.11], [6.0, 0.11]],
+                [[1.04, -0.04], [1.04, 0.11]]
+            ]
+        );
     }
 
     #[test]
