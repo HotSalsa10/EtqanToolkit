@@ -804,6 +804,15 @@ fn close_parallel(
 /// end a line runs through, or it is a doorway too (D04's lift: its door's
 /// jambs level with a column's edges in the wall across the shaft).
 ///
+/// Nor where at both ends a line runs back, away from the face it pairs
+/// with, further than the piece beside that end is long, and none runs
+/// toward that face: the pieces are the edges of walls turning away, the
+/// lines running back their faces, and no wall's end stands there. Two walls
+/// of a corridor whose doors' jambs line up across it, a wall's thickness
+/// from another wall's door (D09: a lobby between three doors, cut out of
+/// the living room). A short wall's own end turns off shorter than the wall
+/// runs, and still ends an opening (D04: a lobby's doorway from a stub).
+///
 /// And where the faces are no further apart than `join`, long lines beside
 /// the gap are no wall's faces but an expansion joint's: two lines a few
 /// centimetres apart through the building, which the room's walls stop at
@@ -837,6 +846,12 @@ fn across_a_room(
         return through(back0, on0) && through(back1, on1);
     }
     let (t0, t1) = (through(back0, on0), through(back1, on1));
+    let turns_away = |i: usize, back: f64| {
+        back > join.max(super::dist(ends[i], far[i])) && grid.reach(lines, ends[i], toward, tol).1 <= tol
+    };
+    if turns_away(0, back0) && turns_away(1, back1) {
+        return true;
+    }
     let hole = |e: [f64; 2]| {
         let past = [e[0] + toward[0] * apart, e[1] + toward[1] * apart];
         let ((back, on), (back_p, on_p)) = (grid.reach(lines, e, toward, tol), grid.reach(lines, past, toward, tol));
@@ -1579,6 +1594,76 @@ mod tests {
         // The door is closed: the pier is one of a row of posts, not a
         // column standing alone in front of nothing.
         assert!(has(&out, [[0.0, 0.0], [0.0, 1.0]]), "{out:?}");
+    }
+
+    #[test]
+    fn jambs_lined_up_across_a_corridor_are_no_wall() {
+        // A corridor 1.2 wide runs east from a bedroom's door. A door in each
+        // of its walls, one to a bath, one to a roof, both with their east
+        // jambs at x = 1, a metre from the bedroom wall's face; the corridor
+        // goes on past them.
+        let lines = vec![
+            // The bedroom's wall, 0.2 thick, its door from 0.1 to 1.1.
+            [[-0.2, 0.0], [-0.2, 0.1]],
+            [[-0.2, 1.1], [-0.2, 3.95]],
+            [[0.0, -0.3], [0.0, 0.1]],
+            [[0.0, 1.1], [0.0, 1.2]],
+            [[0.0, 1.4], [0.0, 3.95]],
+            [[-0.2, 0.1], [0.0, 0.1]],
+            [[-0.2, 1.1], [0.0, 1.1]],
+            // The south wall, 0.3 thick, the roof's door from 0 to 1.
+            [[-0.65, 0.0], [-0.2, 0.0]],
+            [[-0.65, -0.3], [0.0, -0.3]],
+            [[1.0, 0.0], [2.45, 0.0]],
+            [[1.0, -0.3], [2.15, -0.3]],
+            [[1.0, -0.3], [1.0, 0.0]],
+            [[2.15, -0.9], [2.15, -0.3]],
+            [[2.45, -0.9], [2.45, 0.0]],
+            // The north wall, 0.2 thick, the bath's door from 0.2 to 1.
+            [[0.0, 1.2], [0.2, 1.2]],
+            [[0.0, 1.4], [0.2, 1.4]],
+            [[0.2, 1.2], [0.2, 1.4]],
+            [[1.0, 1.2], [2.0, 1.2]],
+            [[1.0, 1.4], [1.8, 1.4]],
+            [[1.0, 1.2], [1.0, 1.4]],
+            [[1.8, 1.4], [1.8, 3.95]],
+            [[2.0, 1.2], [2.0, 3.95]],
+        ];
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert!(
+            !out.iter().any(|l| (l[0][0] - 1.0).abs() < 1e-6
+                && (l[1][0] - 1.0).abs() < 1e-6
+                && (l[0][1] - l[1][1]).abs() > 1.0),
+            "{out:?}"
+        );
+        // The bedroom's door is still closed.
+        assert!(has(&out, [[0.0, 0.1], [0.0, 1.1]]) || has(&out, [[-0.2, 0.1], [-0.2, 1.1]]), "{out:?}");
+    }
+
+    #[test]
+    fn a_doorway_from_a_short_walls_end_is_closed() {
+        // A lobby 1.4 deep: a stub 0.2 thick stands 0.4 out of its floor's
+        // edge at x = 1, and the lobby opens from the stub's end to the wall
+        // across, 1 m. That wall has a door from x = 0 to 1, and a metre
+        // back from the stub a wall's jambs are level with x = 0.
+        let lines = vec![
+            [[-1.65, 0.0], [1.0, 0.0]],
+            [[1.0, 0.0], [1.0, 0.404]],
+            [[1.0, 0.404], [1.2, 0.404]],
+            [[1.2, -0.2], [1.2, 0.404]],
+            [[-1.65, 1.404], [0.0, 1.404]],
+            [[1.0, 1.404], [3.583, 1.404]],
+            [[-1.65, 1.604], [0.0, 1.604]],
+            [[1.0, 1.604], [3.583, 1.604]],
+            [[0.0, 1.404], [0.0, 1.604]],
+            [[1.0, 1.404], [1.0, 1.604]],
+            [[-1.65, -0.2], [0.0, -0.2]],
+            [[0.2, -0.2], [1.2, -0.2]],
+            [[0.0, -0.4], [0.0, -0.2]],
+            [[0.2, -0.4], [0.2, -0.2]],
+        ];
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        assert!(has(&out, [[1.0, 0.404], [1.0, 1.404]]), "{out:?}");
     }
 
     #[test]

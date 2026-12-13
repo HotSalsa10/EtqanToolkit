@@ -592,3 +592,11 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now a line counts as running across a gap only where it crosses more than the joining tolerance from both its ends: a post's own edge meets the gap's end and runs across nothing.
 - Results on 33 drawings: D07's copy splits again (DINING 64.25 + GUESTS WASH 13.41 m², as its twin); D09's front yard closes its gates on the plot wall's inner face like its twin (232.36 → 231.32 m² on two copies, the gates' wall thickness out); nothing else in the rooms changes.
 - A test draws a door beside a pier, the pier's edge facing an opening drawn 0.4 mm past the face and off square: the door is closed.
+
+## Update, 13 Dec 2026: door jambs lined up across a corridor are no wall
+
+- D09's flats: a corridor 1.2 m wide runs from the living room to three doors, a bedroom's at its end and a bath's and a roof's in its two walls. The bath's and the roof's east jambs stand level, a metre from the bedroom wall's face, and a metre is the thickest wall: the two gaps were paired as one wall's faces, and a closing line across the corridor cut a lobby of 1.5 m² out of the living room (flagged, 11 copies). A closet open off a bedroom's door alcove was cut off the same way, between the bedroom door's and the bath door's jambs (1.08 m², flagged, 9 copies).
+- A pair is now refused where at both ends of the gap a line runs back, away from the face it pairs with, further than the piece beside that end is long, and nothing runs toward that face: the pieces are the edges of walls turning away (a door's jamb, the wall's thickness), the lines running back are those walls' faces, and no wall's end stands at the gap.
+- The length matters: a short wall's own end turns off shorter than the wall runs. D04's lobby opens from the end of a stub 0.4 m long, its end 0.2 across, to the wall opposite, and that doorway is still closed and listed.
+- Results on 33 drawings: only D09 changes; living rooms get their lobby back (+1.5 m², 11 copies) and bedrooms their closet (+1.08 m², 9 copies); the closing lines and their flags go.
+- Tests draw the corridor with its three doors (no line across it, the bedroom's door closed) and the lobby's doorway from a stub (closed).
