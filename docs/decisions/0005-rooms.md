@@ -615,3 +615,12 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now the jamb is looked for as far as the swing's radius and its slack (0.12 of the radius) reach; the leaf's own lines are still looked for within the square, as before.
 - Results on 33 drawings: D03's living rooms 16.01 → 16.57 m² (×2). D01, D25 and D37's living rooms 16.57 → 16.42 m² (×4, ×2, ×2): the same door, read now, shuts at the living room's face, and the doorway's depth inside the wall is closed at both faces, as every other doorway is. Unread, it had been left in the living room. No room count changes; no spot is flagged or cleared.
 - Test: a door on the walls' layer with its jamb 4 cm past the swing is read, and its leaf and swing leave the walls.
+
+## Update, 13 Dec 2026: a door wider than its opening
+
+- D03's houses: a kitchen door whose block (leaf 0.95 m) is wider than the opening its walls leave (0.75 m). Hinged at one jamb, it shuts 0.27 m past the other. Reading doors took the opening's two closing lines as this door's (each runs along the door, from side to side of it), but listing doubts asked the other way round, whether the door fits inside the closing line, and listed the opening as closed with no door drawn (×2).
+- Now listing doubts also takes a door as the one drawn in an opening when the closing line runs along the door, as reading doors does, provided the door hangs in that opening: hinged on the closing line, within a frame's depth, or no space lying between the line and the hinge. A doorway inside a wall is too small to be a space; a corridor between a door and a doorless opening facing it is one, so a wide door across a corridor hides nothing.
+- A reviewer's version took the hinge as hung in the opening when it lay between the closing line and a closing line on the wall's other face. But across a corridor narrower than the thickest wall, the door's own closing line stands where that other face would, and a doorless opening facing the door went unlisted (a test now).
+- Results on 33 drawings: D03's second plan lists 12 spots, not 14; nothing else changes.
+- Known gap, wider than before: a closing line that stops short of where a wider door shuts is taken as that door's. A leftover of 0.5 m or more beside it is tested alone and still listed; a smaller one is closed, or the rooms join and the door is listed as standing in one room.
+- Tests: a door 1.3 m in an opening 1 m wide lists nothing; a wide door hides neither a doorless opening beside it in the same wall nor one facing it across a corridor 0.7 m wide.

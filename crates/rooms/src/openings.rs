@@ -288,16 +288,7 @@ pub(crate) fn at_doors(
         let w = super::dist(p, q);
         let d = [(q[0] - p[0]) / w, (q[1] - p[1]) / w];
         // Closed already, where closing lines run along the door from side to side of it.
-        let along_door = |g: &[[f64; 2]; 2]| {
-            let len = super::dist(g[0], g[1]);
-            len >= 0.5 * w
-                && ((g[1][0] - g[0][0]) * d[0] + (g[1][1] - g[0][1]) * d[1]).abs() >= 0.95 * len
-                && g.iter().all(|e| {
-                    let v = [e[0] - p[0], e[1] - p[1]];
-                    let (t, off) = (v[0] * d[0] + v[1] * d[1], (v[0] * d[1] - v[1] * d[0]).abs());
-                    t >= -frame && t <= w + frame && off <= wall
-                })
-        };
+        let along_door = |g: &[[f64; 2]; 2]| runs_along(*g, [p, q], frame, wall);
         let mut found: Vec<[[f64; 2]; 2]> = gaps.iter().copied().filter(along_door).collect();
         if found.is_empty() {
             found = opening(lines, &grid, p, d, w, [tol, wall, frame]).unwrap_or_default();
@@ -392,15 +383,29 @@ pub(crate) fn doubts(
         let along = |h: [f64; 2], e: [f64; 2]| {
             within(e) && ((e[0] - h[0]) * d[0] + (e[1] - h[1]) * d[1]).abs() >= 0.95 * super::dist(h, e)
         };
-        let shuts_along = |s: &Swing| match s.leaf {
-            Some(leaf) => along(s.hinge, shuts_at(lines, &grid, s, leaf, frame)),
-            None => s.ends.iter().any(|e| along(s.hinge, *e)),
-        };
         // Listed already at the wall's other face: a line beside this one.
         let beside = |o: &[[f64; 2]; 2]| {
             let m = [(o[0][0] + o[1][0]) / 2.0, (o[0][1] + o[1][1]) / 2.0];
             within(m)
                 && ((o[1][0] - o[0][0]) * d[0] + (o[1][1] - o[0][1]) * d[1]).abs() >= 0.95 * super::dist(o[0], o[1])
+        };
+        // Hung in this opening: hinged on the closing line, or within the
+        // wall's thickness, no space between the line and the hinge (a
+        // doorway inside a wall is too small for one).
+        let hung_in = |h: [f64; 2]| {
+            let off = (h[0] - c[0][0]) * d[1] - (h[1] - c[0][1]) * d[0];
+            off.abs() <= frame || space_at([h[0] - d[1] * off / 2.0, h[1] + d[0] * off / 2.0]).is_none()
+        };
+        let shuts_along = |s: &Swing| match s.leaf {
+            Some(leaf) => {
+                let shut = shuts_at(lines, &grid, s, leaf, frame);
+                // A door wider than the opening its walls leave shuts past the
+                // far jamb (D03: a 0.95 m leaf in a 0.75 m opening). Hung in
+                // the opening, it is the door there when the line runs along
+                // it, as [`at_doors`] takes it.
+                along(s.hinge, shut) || (hung_in(s.hinge) && runs_along(c, [s.hinge, shut], frame, wall))
+            }
+            None => s.ends.iter().any(|e| along(s.hinge, *e)),
         };
         if !no_door.iter().any(beside) && !doors.iter().any(|s| within(s.hinge) && shuts_along(s)) {
             no_door.push(c);
@@ -449,6 +454,23 @@ pub(crate) fn doubts(
         }
     }
     [no_door, door_open]
+}
+
+/// Whether closing line `g` runs along the door from `p` to `q`, from side to
+/// side of it: at least half as long as the door, in line with it, its ends
+/// within a frame's depth of the door's ends and a wall's thickness of its
+/// line.
+fn runs_along(g: [[f64; 2]; 2], [p, q]: [[f64; 2]; 2], frame: f64, wall: f64) -> bool {
+    let w = super::dist(p, q);
+    let d = [(q[0] - p[0]) / w, (q[1] - p[1]) / w];
+    let len = super::dist(g[0], g[1]);
+    len >= 0.5 * w
+        && ((g[1][0] - g[0][0]) * d[0] + (g[1][1] - g[0][1]) * d[1]).abs() >= 0.95 * len
+        && g.iter().all(|e| {
+            let v = [e[0] - p[0], e[1] - p[1]];
+            let (t, off) = (v[0] * d[0] + v[1] * d[1], (v[0] * d[1] - v[1] * d[0]).abs());
+            t >= -frame && t <= w + frame && off <= wall
+        })
 }
 
 /// Where a door shuts whose leaf is drawn at end `leaf` of its swing: at the
@@ -1905,6 +1927,73 @@ mod tests {
         let inside_only = |p: [f64; 2]| side(p).filter(|s| *s == 0);
         assert_eq!(doubts(&lines, &[], &closures, (inside_only, 2), LIMITS), NOTHING);
         assert_eq!(doubts(&lines, &[], &closures, (side, 0), LIMITS), NOTHING);
+    }
+
+    #[test]
+    fn a_door_wider_than_its_opening_is_the_door_drawn_in_it() {
+        // The door's leaf is 1.3 m, the opening in the walls 1 m; hinged at
+        // one jamb, it shuts 0.35 m past the other.
+        let lines = two_rooms_and_an_opening();
+        let closures = close(&lines, 0.005, 0.1, 6.0, 1.0);
+        let door = swing([5.05, 1.05], [5.05, 2.35], [3.75, 1.05]);
+        // The opening's two lines are taken as this door's: none is added.
+        let door = [door];
+        assert_eq!(closed(&lines, &door).len(), 2);
+        assert_eq!(doubts(&lines, &door, &closures, (side, 2), LIMITS), NOTHING);
+    }
+
+    #[test]
+    fn a_wide_door_hides_no_doorless_opening_beside_it_or_across_from_it() {
+        // One wall 0.2 thick with two openings 0.2 apart: y 1..2 with no
+        // door, y 2.2..3.1 with a 1.2 m door hinged at its lower jamb,
+        // shutting past the upper.
+        let mut lines = vec![
+            [[0.0, 0.0], [10.0, 0.0]],
+            [[0.0, 6.0], [10.0, 6.0]],
+            [[0.0, 0.0], [0.0, 6.0]],
+            [[10.0, 0.0], [10.0, 6.0]],
+        ];
+        for x in [5.0, 5.2] {
+            for [a, b] in [[0.0, 1.0], [2.0, 2.2], [3.1, 6.0]] {
+                lines.push([[x, a], [x, b]]);
+            }
+        }
+        for y in [1.0, 2.0, 2.2, 3.1] {
+            lines.push([[5.0, y], [5.2, y]]);
+        }
+        let closures: Vec<[[f64; 2]; 2]> =
+            [[1.0, 2.0], [2.2, 3.1]].iter().flat_map(|&[a, b]| [5.0, 5.2].map(|x| [[x, a], [x, b]])).collect();
+        let door = swing([5.05, 2.25], [5.05, 3.45], [3.85, 2.25]);
+        let [no_door, door_open] = doubts(&lines, &[door], &closures, (side, 2), LIMITS);
+        assert_eq!(no_door, [[[5.0, 1.0], [5.0, 2.0]]]);
+        assert!(door_open.is_empty(), "{door_open:?}");
+
+        // Across a corridor 0.7 wide: a door 0.95 wide hinged in the middle
+        // of its wall, and facing it a partition 0.1 thick with an opening
+        // 0.7 wide and no door. Both of the partition's faces lie within a
+        // wall's thickness of the hinge, yet the door hangs in neither.
+        let mut lines = vec![
+            [[0.0, 0.0], [10.0, 0.0]],
+            [[0.0, 6.0], [10.0, 6.0]],
+            [[0.0, 0.0], [0.0, 6.0]],
+            [[10.0, 0.0], [10.0, 6.0]],
+        ];
+        for (x, top) in [(5.0, 1.95), (5.2, 1.95), (5.9, 1.7), (6.0, 1.7)] {
+            lines.extend([[[x, 0.0], [x, 1.0]], [[x, top], [x, 6.0]]]);
+        }
+        lines.extend([[[5.0, 1.0], [5.2, 1.0]], [[5.0, 1.95], [5.2, 1.95]]]);
+        lines.extend([[[5.9, 1.0], [6.0, 1.0]], [[5.9, 1.7], [6.0, 1.7]]]);
+        let closures: Vec<[[f64; 2]; 2]> =
+            [(5.0, 1.95), (5.2, 1.95), (5.9, 1.7), (6.0, 1.7)].map(|(x, top)| [[x, 1.0], [x, top]]).to_vec();
+        let three = |p: [f64; 2]| match p[0] {
+            x if x < 5.0 => Some(0),
+            x if x > 5.2 && x < 5.9 => Some(1),
+            x if x > 6.0 => Some(2),
+            _ => None,
+        };
+        let door = swing([5.1, 1.0], [5.1, 1.95], [4.15, 1.0]);
+        let [no_door, _] = doubts(&lines, &[door], &closures, (three, 3), LIMITS);
+        assert_eq!(no_door, [[[5.9, 1.0], [5.9, 1.7]]]);
     }
 
     #[test]
