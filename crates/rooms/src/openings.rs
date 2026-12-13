@@ -648,10 +648,11 @@ const OPEN: f64 = 2.0 / 3.0;
 type Span = (f64, f64, f64, [f64; 2], [f64; 2]);
 
 /// A gap in a straight line: its offset, from and to along, the longer of
-/// the two pieces of the line beside it, the pieces' ends either side, and
+/// the two pieces of the line beside it, the pieces' ends either side,
 /// whether each piece has another gap beyond it, open (one of a row of
-/// posts).
-type Gap = (f64, f64, f64, f64, [[f64; 2]; 2], [bool; 2], [(f64, f64); 2], [[f64; 2]; 2]);
+/// posts), where each piece runs along, its far ends, and where the face
+/// beside each end starts, through drafting breaks.
+type Gap = (f64, f64, f64, f64, [[f64; 2]; 2], [bool; 2], [(f64, f64); 2], [[f64; 2]; 2], [[f64; 2]; 2]);
 
 /// The end of a piece of line a few centimetres short of a line across its
 /// way: the line's offset, the end's place along it, whether the piece runs
@@ -728,6 +729,19 @@ fn close_parallel(
             !grid.near(lo, hi).any(|i| proper_cross(p, q, lines[i][0], lines[i][1]))
         };
         let posts = |k: usize| gap_after(k) && open(k);
+        // Where the face beside a gap starts, through drafting breaks.
+        let run_from = |mut j: usize| {
+            while j > 0 && pieces[j].0 - pieces[j - 1].1 <= join {
+                j -= 1;
+            }
+            pieces[j].2
+        };
+        let run_to = |mut j: usize| {
+            while j + 1 < pieces.len() && pieces[j + 1].0 - pieces[j].1 <= join {
+                j += 1;
+            }
+            pieces[j].3
+        };
         for (k, w) in pieces.windows(2).enumerate() {
             if gap_after(k) {
                 let row = [k > 0 && posts(k - 1), posts(k + 1)];
@@ -741,6 +755,7 @@ fn close_parallel(
                     row,
                     spans,
                     [w[0].2, w[1].3],
+                    [run_from(k), run_to(k + 1)],
                 ));
             }
         }
@@ -748,7 +763,7 @@ fn close_parallel(
     }
 
     // Gaps sorted by offset, so a wall's other face is a short search away.
-    for (k, &(offset, from, to, piece, ends, row, spans, far)) in gaps.iter().enumerate() {
+    for (k, &(offset, from, to, piece, ends, row, spans, far, run)) in gaps.iter().enumerate() {
         let width = to - from;
         if width <= join {
             out.push(ends);
@@ -764,7 +779,7 @@ fn close_parallel(
             .filter_map(|i| grid.standing_free(lines, ends[i], wall, tol))
             .map(|pts| pts.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &p| (lo.min(dot(p, n)), hi.max(dot(p, n)))))
             .collect();
-        let paired = gaps.iter().enumerate().filter(|&(m, &(o, f, t, _, _, _, other, _))| {
+        let paired = gaps.iter().enumerate().filter(|&(m, &(o, f, t, _, _, _, other, _, _))| {
             let apart = (o - offset).abs();
             let overlap = to.min(t) - from.max(f);
             // How far the pieces beside each end run along each other on the
@@ -778,7 +793,7 @@ fn close_parallel(
                 && !across_a_room(
                     grid,
                     lines,
-                    [ends, far],
+                    [ends, far, run],
                     [n[0] * (o - offset).signum(), n[1] * (o - offset).signum()],
                     facing,
                     [piece, apart, wall, join, tol],
@@ -886,13 +901,16 @@ fn close_parallel(
 /// jambs level with a column's edges in the wall across the shaft).
 ///
 /// Nor where at both ends a line runs back, away from the face it pairs
-/// with, further than the piece beside that end is long, and none runs
-/// toward that face: the pieces are the edges of walls turning away, the
-/// lines running back their faces, and no wall's end stands there. Two walls
-/// of a corridor whose doors' jambs line up across it, a wall's thickness
-/// from another wall's door (D09: a lobby between three doors, cut out of
-/// the living room). A short wall's own end turns off shorter than the wall
-/// runs, and still ends an opening (D04: a lobby's doorway from a stub).
+/// with, further than the face beside that end runs (through drafting
+/// breaks, `run`), and none runs toward that face, at the end or where that
+/// face starts: the pieces are the edges of walls turning away, the lines
+/// running back their faces, and no wall's end stands there. Two walls of a
+/// corridor whose doors' jambs line up across it, a wall's thickness from
+/// another wall's door (D09: a lobby between three doors, cut out of the
+/// living room). A short wall's own end turns off shorter than the wall
+/// runs, and still ends an opening (D04: a lobby's doorway from a stub);
+/// a nib standing out less than it is thick starts where its wall's face
+/// runs on toward the face it pairs with, and ends one too.
 ///
 /// And where the faces are no further apart than `join`, long lines beside
 /// the gap are no wall's faces but an expansion joint's: two lines a few
@@ -902,7 +920,7 @@ fn close_parallel(
 fn across_a_room(
     grid: &Grid,
     lines: &[[[f64; 2]; 2]],
-    [ends, far]: [[[f64; 2]; 2]; 2],
+    [ends, far, run]: [[[f64; 2]; 2]; 3],
     toward: [f64; 2],
     facing: [f64; 2],
     [piece, apart, wall, join, tol]: [f64; 5],
@@ -928,7 +946,9 @@ fn across_a_room(
     }
     let (t0, t1) = (through(back0, on0), through(back1, on1));
     let turns_away = |i: usize, back: f64| {
-        back > join.max(super::dist(ends[i], far[i])) && grid.reach(lines, ends[i], toward, tol).1 <= tol
+        back > join.max(super::dist(ends[i], run[i]))
+            && grid.reach(lines, ends[i], toward, tol).1 <= tol
+            && grid.reach(lines, run[i], toward, tol).1 <= tol
     };
     if turns_away(0, back0) && turns_away(1, back1) {
         return true;
@@ -1745,6 +1765,40 @@ mod tests {
         ];
         let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
         assert!(has(&out, [[1.0, 0.404], [1.0, 1.404]]), "{out:?}");
+        // The same from a nib standing out less than it is thick, and from
+        // the stub with its face drawn in two with a drafting break.
+        let stub = |long: f64, face: Vec<[[f64; 2]; 2]>, edge: bool| {
+            let (a, b) = (long + 1.0, long + 1.2);
+            let mut lines = vec![
+                [[1.0, long], [1.2, long]],
+                [[1.2, -0.2], [1.2, long]],
+                [[-1.65, a], [0.0, a]],
+                [[1.0, a], [3.583, a]],
+                [[-1.65, b], [0.0, b]],
+                [[1.0, b], [3.583, b]],
+                [[0.0, a], [0.0, b]],
+                [[1.0, a], [1.0, b]],
+                [[-1.65, -0.2], [0.0, -0.2]],
+                [[0.2, -0.2], [1.2, -0.2]],
+                [[0.0, -0.4], [0.0, -0.2]],
+                [[0.2, -0.4], [0.2, -0.2]],
+            ];
+            lines.extend(face);
+            if edge {
+                lines.push([[-1.65, 0.0], [1.0, 0.0]]);
+            }
+            close(&lines, 0.005, 0.1, 6.0, 1.0)
+        };
+        for long in [0.15, 0.1] {
+            let out = stub(long, vec![[[1.0, 0.0], [1.0, long]]], true);
+            assert!(has(&out, [[1.0, long], [1.0, long + 1.0]]), "{long}: {out:?}");
+        }
+        // With the floor's edge, and without it: the stub's length counts
+        // through the break.
+        for edge in [true, false] {
+            let out = stub(0.404, vec![[[1.0, 0.0], [1.0, 0.25]], [[1.0, 0.27], [1.0, 0.404]]], edge);
+            assert!(has(&out, [[1.0, 0.404], [1.0, 1.404]]), "{edge}: {out:?}");
+        }
     }
 
     #[test]
