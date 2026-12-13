@@ -600,3 +600,11 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - The length matters: a short wall's own end turns off shorter than the wall runs. D04's lobby opens from the end of a stub 0.4 m long, its end 0.2 across, to the wall opposite, and that doorway is still closed and listed.
 - Results on 33 drawings: only D09 changes; living rooms get their lobby back (+1.5 m², 11 copies) and bedrooms their closet (+1.08 m², 9 copies); the closing lines and their flags go.
 - Tests draw the corridor with its three doors (no line across it, the bedroom's door closed) and the lobby's doorway from a stub (closed).
+
+## Update, 13 Dec 2026: a wall's line left on layer 0
+
+- D03's houses: a partition with a door between a wash room and a living room. The stub of partition between the wall's face and the door's jamb, 0.15 long, has both its faces drawn on layer "0", the default one, which bounds nothing; the wall's face is broken where the partition meets it. The two rooms joined through the stub: one space "Wash Living Area" of 19.53 m² (×2), unflagged.
+- Now a single straight line on layer "0" is a wall's line when it is shorter than a door's narrowest leaf (0.5 m), both its ends lie on walls' line ends, and at least one of them is a wall's end nothing else meets: it completes a wall that stands open. A line between two corners already joined would only cut across them (a take-off's outline, drawn on "0" from corner to corner), and is left; so are a polyline's pieces. A line that short closes nothing anyone walks through, so nothing listed as an opening to check goes silent.
+- The lines are read in `find`, where the unit is known; the plan keeps the candidates (`Plan::loose`).
+- Results on 33 drawings: only D03's second plan changes. Wash 3.04 + Living Area 16.01 m² on both copies; the side passage beside them closes too and is listed as a space, with its three doorless openings (to a wash room, the men's sitting room, the dining room) as openings to check (6 more spots on the sheet). The short caps on "0" in D07's wall sections and D13 change nothing.
+- Tests: the two rooms with the stub's faces on "0" (two rooms), faces stopping short (one), a line from corner to corner across a niche (the niche stays in the room); and which lines the plan keeps.

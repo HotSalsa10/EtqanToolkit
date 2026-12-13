@@ -190,6 +190,18 @@ impl Hole {
 
 /// Rooms in `plan`, measured with `s`.
 pub fn find(plan: &Plan, s: &Settings) -> Found {
+    let zero = if s.unit_m > 0.0 {
+        openings::walls_on_zero(&plan.lines, &plan.loose, s.gap_m / s.unit_m, openings::LEAF_M[0] / s.unit_m)
+    } else {
+        Vec::new()
+    };
+    let joined;
+    let plan = if zero.is_empty() {
+        plan
+    } else {
+        joined = Plan { lines: [&plan.lines[..], &zero[..]].concat(), ..plan.clone() };
+        &joined
+    };
     let base = detect(plan, &[], s);
     let lines_drawn = plan.splits.is_empty() && plan.area_lines.is_empty() && plan.zones.is_empty();
     let mut found =
@@ -1720,6 +1732,50 @@ mod tests {
         let mut roof = plan;
         roof.labels[2].text = "ROOF".into();
         assert_eq!(find(&roof, &Settings::new(1.0)).rooms.len(), 3);
+    }
+
+    #[test]
+    fn a_stub_of_wall_with_its_faces_on_layer_0_closes_the_rooms_either_side() {
+        // Two rooms either side of a partition 0.15 thick, its doorway shut;
+        // between the partition's end and the wall's face, a stub 0.15 long
+        // whose two faces are on layer "0". The wall's face is broken where
+        // the partition meets it.
+        let mut lines = rect(-0.2, 0.0, 4.0, 4.0);
+        lines.extend([
+            [[0.0, 0.0], [0.0, 2.0]],
+            [[0.0, 2.15], [0.0, 4.0]],
+            [[1.0, 2.0], [4.0, 2.0]],
+            [[1.0, 2.15], [4.0, 2.15]],
+            [[1.0, 2.0], [1.0, 2.15]],
+            [[0.15, 2.0], [0.15, 2.15]],
+            [[0.15, 2.0], [1.0, 2.0]],
+            [[0.15, 2.15], [1.0, 2.15]],
+        ]);
+        let labels = vec![label("Wash", 2.0, 3.0), label("Living", 2.0, 1.0)];
+        let plan =
+            |loose: Vec<[[f64; 2]; 2]>| Plan { lines: lines.clone(), labels: labels.clone(), loose, ..Plan::default() };
+        let rooms = |loose| find(&plan(loose), &Settings::new(1.0)).rooms;
+        assert_eq!(rooms(vec![]).len(), 1);
+        let split = rooms(vec![[[0.0, 2.0], [0.15, 2.0]], [[0.0, 2.15], [0.15, 2.15]]]);
+        let mut areas: Vec<f64> = split.iter().map(|r| r.area_m2).collect();
+        areas.sort_by(f64::total_cmp);
+        assert!(areas.len() == 2 && (areas[0] - 7.4).abs() < 0.05 && (areas[1] - 8.0).abs() < 0.05, "{areas:?}");
+        // Lines stopping short of the stub's end are no wall's.
+        assert_eq!(rooms(vec![[[0.0, 2.0], [0.13, 2.0]], [[0.0, 2.15], [0.13, 2.15]]]).len(), 1);
+        // Nor is a line from corner to corner, both joined already: it would
+        // shut a niche 0.4 wide off the room.
+        let mut niche = rect(0.0, 0.0, 4.0, 3.0);
+        niche.retain(|l| l[0][1] != 3.0 || l[1][1] != 3.0);
+        niche.extend([[[0.0, 3.0], [1.0, 3.0]], [[1.4, 3.0], [4.0, 3.0]]]);
+        niche.extend([[[1.0, 3.0], [1.0, 3.5]], [[1.4, 3.0], [1.4, 3.5]], [[1.0, 3.5], [1.4, 3.5]]]);
+        let one = Plan {
+            lines: niche,
+            labels: vec![label("Room", 2.0, 1.5)],
+            loose: vec![[[1.0, 3.0], [1.4, 3.0]]],
+            ..Plan::default()
+        };
+        let found = find(&one, &Settings::new(1.0));
+        assert!(found.rooms.len() == 1 && (found.rooms[0].area_m2 - 12.2).abs() < 0.05, "{:?}", found.rooms);
     }
 
     #[test]

@@ -35,6 +35,10 @@ pub struct Plan {
     /// drawn along a wall's faces across an opening, they mark its header
     /// ([`crate::openings::headed`]).
     pub headers: Vec<[[f64; 2]; 2]>,
+    /// Single straight lines on layer "0", the default one: the short ones
+    /// that join walls' ends are walls' lines left there
+    /// ([`crate::openings::walls_on_zero`]).
+    pub loose: Vec<[[f64; 2]; 2]>,
 }
 
 impl Plan {
@@ -147,8 +151,29 @@ pub fn plan(d: &Drawing, area: Rect) -> Plan {
         leads,
         swings,
         area_lines: area_lines(d, area),
+        loose: loose_in(d, area),
         ..Plan::default()
     }
+}
+
+/// The single straight lines on layer "0" reaching into `area`
+/// ([`Plan::loose`]). A polyline's pieces are left: an outline drawn on the
+/// default layer (a take-off's) runs from corner to corner of the walls.
+fn loose_in(d: &Drawing, area: Rect) -> Vec<[[f64; 2]; 2]> {
+    let zero: Vec<bool> = d.layers.iter().map(|l| own_layer_name(&l.name) == "0").collect();
+    let s = &d.strokes;
+    (0..s.len())
+        .filter(|&i| zero[s.layer[i] as usize] && s.flags[i] & (BOUNDS_NOTHING | flags::CLOSED) == 0)
+        .filter_map(|i| match (s.points(i), s.segs(i)) {
+            (&[a, b], [] | [Seg::Line { .. }]) => {
+                let mut r = Rect::EMPTY;
+                r.include(a);
+                r.include(b);
+                r.intersects(&area).then_some([a, b])
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The lines on layers of area boundaries ([`is_area_line_layer`]) reaching
@@ -679,7 +704,8 @@ pub fn plan_named(d: &Drawing, area: Rect, chosen: Option<&str>, max_lines: usiz
     }
     let area_lines = area_lines(d, area);
     let headers = headers_in(d, area);
-    (Plan { lines, labels, leads, swings, area_lines, elsewhere, headers, ..Plan::default() }, names)
+    let loose = loose_in(d, area);
+    (Plan { lines, labels, leads, swings, area_lines, elsewhere, headers, loose, ..Plan::default() }, names)
 }
 
 /// Room names on layers not named for tags, read where the tags leave a
@@ -1518,6 +1544,28 @@ mod tests {
         let mut short = lines.clone();
         short.push([[-1.0, 1.0], [5.0, 1.0 + 6.0 * 0.05]]);
         assert_eq!(without_strays(short.clone()), short);
+    }
+
+    #[test]
+    fn single_straight_lines_on_layer_0_are_kept_loose() {
+        let d = Drawing::from_polylines(
+            &[
+                ("0", [255, 255, 255]),
+                ("X$0$0", [255, 255, 255]),
+                ("A-FURN", [255, 255, 255]),
+                ("A-WALL", [255, 255, 255]),
+            ],
+            &[
+                (0, vec![[0.0, 0.0], [0.15, 0.0]]),
+                (1, vec![[1.0, 0.0], [1.15, 0.0]]),
+                (0, vec![[2.0, 0.0], [2.2, 0.0], [2.2, 0.2]]),
+                (2, vec![[3.0, 0.0], [3.1, 0.0]]),
+                (3, vec![[4.0, 0.0], [5.0, 0.0]]),
+            ],
+        );
+        let p = plan(&d, Rect::new([-10.0, -10.0], [10.0, 10.0]));
+        assert_eq!(p.loose, [[[0.0, 0.0], [0.15, 0.0]], [[1.0, 0.0], [1.15, 0.0]]]);
+        assert_eq!(p.lines, [[[4.0, 0.0], [5.0, 0.0]]]);
     }
 
     #[test]

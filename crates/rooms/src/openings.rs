@@ -189,6 +189,34 @@ const SAME_ANGLE: f64 = 1e-4;
 /// A door's leaf is this wide, in metres.
 pub(crate) const LEAF_M: [f64; 2] = [0.5, 1.6];
 
+/// The lines of `loose` (single straight lines on layer "0") that are walls'
+/// lines left on the default layer: longer than `tol`, shorter than
+/// `longest` (a door's narrowest leaf), each end on an end of one of
+/// `lines`, and one of the two a wall's end that nothing else meets (D03: a
+/// partition's stub between a wall's face and a door's jamb, both its faces
+/// on "0", joined the rooms either side through it). A line between two
+/// corners already joined would only cut across them (a take-off's
+/// outline), and is left. A line this short closes nothing anyone walks
+/// through, so nothing listed as an opening to check goes silent.
+pub(crate) fn walls_on_zero(
+    lines: &[[[f64; 2]; 2]],
+    loose: &[[[f64; 2]; 2]],
+    tol: f64,
+    longest: f64,
+) -> Vec<[[f64; 2]; 2]> {
+    let short: Vec<[[f64; 2]; 2]> =
+        loose.iter().copied().filter(|&[a, b]| super::dist(a, b) > tol && super::dist(a, b) < longest).collect();
+    if short.is_empty() || lines.is_empty() {
+        return Vec::new();
+    }
+    let grid = Grid::new(lines, longest.max(tol * 10.0));
+    let meeting = |p: [f64; 2]| grid.around(p, tol).filter(move |&i| seg_dist(p, lines[i][0], lines[i][1]) <= tol);
+    let at_end =
+        |p: [f64; 2]| meeting(p).any(|i| super::dist(lines[i][0], p) <= tol || super::dist(lines[i][1], p) <= tol);
+    let free = |p: [f64; 2]| meeting(p).count() == 1;
+    short.into_iter().filter(|&[a, b]| at_end(a) && at_end(b) && (free(a) || free(b))).collect()
+}
+
 /// A swing's ends stand no further than this from the walls its door hangs
 /// in, in metres: the depth of a frame.
 const FRAME_M: f64 = 0.15;
