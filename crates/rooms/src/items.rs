@@ -443,7 +443,7 @@ pub fn short_text(text: &str, max: usize) -> String {
 }
 
 /// An Arabic-Indic or Persian digit as its ASCII digit.
-fn ascii_digit(c: char) -> Option<char> {
+pub(crate) fn ascii_digit(c: char) -> Option<char> {
     match c {
         '\u{660}'..='\u{669}' => char::from_digit(c as u32 - 0x660, 10),
         '\u{6F0}'..='\u{6F9}' => char::from_digit(c as u32 - 0x6F0, 10),

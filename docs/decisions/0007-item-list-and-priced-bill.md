@@ -78,3 +78,13 @@ Status: accepted, 11 Dec 2026 (M5). The screens are DESIGN §5.2f.
 - Dates aren't rendered: no styles are read. A date beside a header label is left empty with a notice.
 - A band with its translation in the next cell, in a sheet with no line typed the office's way, reads as a project line.
 - Reader: UTF-16 parts read as damaged; a cell without a reference after a dropped empty one takes the wrong column; time offsets in ISO date cells are ignored; a hand-built file with thousands of namespace declarations reads slowly.
+
+## Update, 17 Dec 2026: what the engineer changes by hand survives an export
+
+A review of the branch found three ways a bill written again lost what was typed in the one it replaces, without a word:
+
+- **A quantity formula changed by hand.** Any quantity formula naming the take-off sheet was taken for the app's own and dropped, so `=ROUND('…'!$I$5,2)*1.05` (waste added) went unnoticed. Now only the app's own formula is, however Excel spaces or anchors it. Changed in any other way it is the engineer's: kept where the app doesn't measure the item, and named in the notes where it does and the formula comes back. Kept, it is the number it gave, not the formula, since the take-off sheet is written again and its rows are other items' now.
+- **An amount typed over the formula.** With no quantity or price on its row (a lump sum on a general item), it was read as nothing and came back as 0. Now it is kept as one at that price, so the amount stays and the formula is back. And any amount typed over the formula turns red, not only one that differs from quantity × price: the red rule adds `NOT(ISFORMULA(F))`.
+- **Rows that share a key.** Rows were known by the number as finishes match it, so 7-1-أ and 7-1-ب were both 7-1, and rows numbered with a mark ("-", "أ") were all that mark: the first one's price went to all. Now a row's number keeps its letters, and a mark is taken with the row's words. The office's list has neither (its two "-" rows are clauses, with no price), but a row the engineer adds may.
+
+Not changed: two rows of the list with the very same number still share what was typed on the first; the office's list has none.

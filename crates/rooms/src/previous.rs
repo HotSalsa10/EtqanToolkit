@@ -96,6 +96,14 @@ impl OldBill {
                 in_general = true;
                 continue;
             }
+            // An amount typed over the formula, with no quantity or price: a
+            // lump sum, kept as one at that price.
+            let (c, e) = match (c, e, cell(r, 5)) {
+                (Cell::Empty, Cell::Empty, Cell::Number(amount)) if amount != 0.0 => {
+                    (Cell::Number(1.0), Cell::Number(amount))
+                }
+                (c, e, _) => (c, e),
+            };
             if in_general {
                 typed_in.general.push([cell(r, 0), cell(r, 1), c, cell(r, 3), e]);
                 continue;
@@ -106,7 +114,7 @@ impl OldBill {
             if e != Cell::Empty {
                 typed_in.prices.entry(key.clone()).or_insert(e);
             }
-            let measured = matches!(&c, Cell::Formula(formula, _) if formula.contains(TAKE_OFF_SHEET));
+            let measured = matches!(&c, Cell::Formula(formula, _) if own_quantity(formula));
             if c != Cell::Empty && !measured {
                 typed_in.quantities.entry(key).or_insert(c);
             }
@@ -160,6 +168,18 @@ pub fn same_place(a: [f64; 4], b: [f64; 4]) -> bool {
     let shared = size([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]);
     let smaller = size(a).min(size(b));
     smaller > 0.0 && shared >= smaller / 2.0
+}
+
+/// Whether `formula` is the app's own for a measured quantity,
+/// `=ROUND('<take-off>'!$I$5,2)`, however it is spaced or anchored. Changed
+/// in any other way ("…*1.05"), it is the engineer's.
+fn own_quantity(formula: &str) -> bool {
+    let bare = |s: &str| s.chars().filter(|c| *c != '$' && !c.is_whitespace()).collect::<String>();
+    let head = bare(&format!("=ROUND('{TAKE_OFF_SHEET}'!I"));
+    bare(formula)
+        .strip_prefix(&head)
+        .and_then(|rest| rest.strip_suffix(",2)"))
+        .is_some_and(|row| !row.is_empty() && row.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A cell's text without the marks that only set its direction, trimmed.
@@ -345,6 +365,85 @@ mod tests {
         let new = crate::bill::lay_out(&found(), &[], &setup(), &Previous::default(), &options);
         assert_eq!(new.carried, crate::bill::Carried::default());
         assert!(!new.notes.iter().any(|n| n.contains("فلم تُنقل")));
+    }
+
+    /// A bill as the engineer left it: `rows` under the headings, A to F.
+    fn by_hand(rows: &[[Cell; 6]]) -> OldBill {
+        use rust_xlsxwriter::{DocProperties, Formula, Workbook};
+        let mut book = Workbook::new();
+        book.set_properties(&DocProperties::new().set_custom_property(OWN_BILL, "1"));
+        let sheet = book.add_worksheet().set_name(BILL_SHEET).unwrap();
+        for (col, heading) in HEADINGS.iter().enumerate() {
+            sheet.write_string(HEADINGS_ROW - 1, col as u16, *heading).unwrap();
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let r = HEADINGS_ROW + i as u32;
+            for (col, cell) in (0u16..).zip(row) {
+                match cell {
+                    Cell::Empty => continue,
+                    Cell::Text(s) => sheet.write_string(r, col, s),
+                    Cell::Number(x) => sheet.write_number(r, col, *x),
+                    Cell::Formula(f, _) => {
+                        sheet.write_formula(r, col, Formula::new(f).set_result(cell.n().to_string()))
+                    }
+                }
+                .unwrap();
+            }
+        }
+        read_back(&book.save_to_buffer().unwrap())
+    }
+
+    #[test]
+    fn what_the_engineer_changed_by_hand_reads_back() {
+        let (t, n, e) = (Cell::text, Cell::Number, || Cell::Empty);
+        let f = |s: &str, x: f64| Cell::Formula(s.into(), Value::Number(x));
+        let amount = |r: u32| f(&format!("=ROUND(N(C{r})*N(E{r}),2)"), 0.0);
+        let rows = [
+            // The app's quantity, spaced and anchored otherwise: the app's.
+            [t("4-1"), t("بلاط"), f("=ROUND( 'حصر الكميات'!I7 , 2 )", 93.0), t("م2"), n(10.0), amount(10)],
+            // The app's quantity with waste added: the engineer's.
+            [t("4-2"), t("وزرة"), f("=ROUND('حصر الكميات'!$I$5,2)*1.05", 31.5), t("م.ط"), e(), amount(11)],
+            [t("4-3"), t("سيراميك"), f("=ROUND('حصر الكميات'!I8*1.05,2)", 10.5), t("م2"), e(), amount(12)],
+            // An amount typed over the formula, alone on its row: one at
+            // that price. Nought is nothing.
+            [t("7-1"), t("باب"), e(), t("عدد"), e(), n(5000.0)],
+            [t("7-2"), t("شباك"), e(), t("عدد"), e(), n(0.0)],
+            // Letters tell numbers apart, and words the rows of a mark.
+            [t("7-1-أ"), t("باب خشب"), e(), t("عدد"), n(450.0), amount(15)],
+            [t("7-1-ب"), t("باب حديد"), e(), t("عدد"), n(500.0), amount(16)],
+            [t("-"), t("دهان"), e(), t("م2"), n(3.0), amount(17)],
+            [t("-"), t("لياسة"), e(), t("م2"), n(4.0), amount(18)],
+            [e(), t(GENERAL), e(), e(), e(), e()],
+            [t("1"), t("تجهيز الموقع"), e(), t("مقطوعية"), e(), n(2500.0)],
+        ];
+        let typed = by_hand(&rows).typed;
+        let q = |number: &str, text: &str, unit: &str| typed.quantities.get(&RowKey::of(number, text, unit)).cloned();
+        let p = |number: &str, text: &str, unit: &str| typed.prices.get(&RowKey::of(number, text, unit)).cloned();
+        assert_eq!(typed.quantities.len(), 3, "{:?}", typed.quantities);
+        assert_eq!(q("4-3", "", "م2"), Some(rows[2][2].clone()));
+        assert_eq!(q("4-1", "", "م2"), None);
+        assert_eq!(q("4-2", "", "م.ط"), Some(rows[1][2].clone()));
+        assert_eq!((q("7-1", "", "عدد"), p("7-1", "", "عدد")), (Some(n(1.0)), Some(n(5000.0))));
+        assert_eq!((q("7-2", "", "عدد"), p("7-2", "", "عدد")), (None, None));
+        assert_eq!([p("7-1-أ", "", "عدد"), p("7-1-ب", "", "عدد")], [Some(n(450.0)), Some(n(500.0))]);
+        assert_eq!([p("-", "دهان", "م2"), p("-", "لياسة", "م2")], [Some(n(3.0)), Some(n(4.0))]);
+        // However its digits and separators are typed.
+        assert_eq!(RowKey::of("٤.١-أ", "", "عدد"), RowKey::of("4-1-أ", "", "عدد"));
+        assert_eq!(RowKey::of(" 4-1- ", "", "عدد"), RowKey::of("4-1", "", "عدد"));
+        assert_eq!(typed.general, [[t("1"), t("تجهيز الموقع"), n(1.0), t("مقطوعية"), n(2500.0)]]);
+
+        // Written again where 4-2 isn't measured: what it gave, as the
+        // take-off sheet has no row of it now. And the lump sum adds up.
+        let bill = crate::bill::lay_out(&found(), &[], &setup(), &typed, &Options::default());
+        let row = |number: &str| &bill.rows.iter().find(|r| r.cells[0] == t(number)).unwrap().cells;
+        assert_eq!(row("4-2")[2], n(31.5));
+        assert_eq!(row("7-1")[2..5], [n(1.0), t("عدد"), n(5000.0)]);
+        assert_eq!(row("7-1")[5].n(), 5000.0);
+        // A typed formula that keeps off that sheet stays.
+        let mut kept = typed.clone();
+        kept.quantities.insert(key("4-2", "م.ط"), f("=12*2.5", 30.0));
+        let bill = crate::bill::lay_out(&found(), &[], &setup(), &kept, &Options::default());
+        assert_eq!(bill.rows.iter().find(|r| r.cells[0] == t("4-2")).unwrap().cells[2], f("=12*2.5", 30.0));
     }
 
     #[test]

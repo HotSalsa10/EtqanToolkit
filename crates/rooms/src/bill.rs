@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::boq::{Binding, Check, Line, Measure, Part, Setup, TakeOff, natural, take_off};
-use crate::items::{BillRow, ItemKey, ItemList, UnitKind, item_key, item_label, short_text, unit_kind};
+use crate::items::{BillRow, ItemKey, ItemList, UnitKind, ascii_digit, item_key, item_label, short_text, unit_kind};
 use crate::repeats::Repeat;
 use crate::{Found, Label, Room};
 
@@ -191,9 +191,29 @@ pub struct RowKey {
 impl RowKey {
     /// The key of a row with `number` in A, `text` in B and `unit` in D.
     pub fn of(number: &str, text: &str, unit: &str) -> RowKey {
-        let key = item_key(number).unwrap_or_else(|| ItemKey::Text(joined(text)));
+        let key = match item_key(number) {
+            // With its letters: 7-1-أ is not 7-1.
+            Some(ItemKey::Number(_)) => ItemKey::Number(whole_number(number)),
+            // A mark many rows have ("-", "أ"): with the row's words.
+            Some(ItemKey::Text(mark)) => ItemKey::Text(joined(&format!("{mark} {text}"))),
+            None => ItemKey::Text(joined(text)),
+        };
         RowKey { key, kind: unit_kind(unit) }
     }
+}
+
+/// An item's number as typed, letters and all, however its digits and
+/// separators were typed: "٤-١-أ" and "4.1-أ" are "4-1-أ".
+fn whole_number(number: &str) -> String {
+    let number: String = number
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '.' | '/' | '–' | '—' => '-',
+            c => ascii_digit(c).unwrap_or(c),
+        })
+        .collect();
+    number.trim_end_matches('-').to_string()
 }
 
 /// What the engineer typed in the bill being replaced, kept in the new one.
@@ -568,7 +588,13 @@ impl Layout<'_> {
             }
             None => {
                 self.carried.quantities += usize::from(typed.is_some());
-                typed.unwrap_or_default()
+                match typed {
+                    // On the take-off sheet, which is written again without
+                    // this item: what it gave stays, not a row of that sheet
+                    // that is now another item's.
+                    Some(Cell::Formula(f, Value::Number(x))) if f.contains(TAKE_OFF_SHEET) => Cell::Number(x),
+                    typed => typed.unwrap_or_default(),
+                }
             }
         };
         let price = self.price(key).or(price.map(Cell::Number)).unwrap_or_default();

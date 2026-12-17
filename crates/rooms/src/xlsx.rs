@@ -275,11 +275,14 @@ fn bill_sheet(book: &mut Workbook, bill: &Bill, options: &Options) -> Result<(),
     }
     // What the bill turns red, down to the total, so a row inserted right
     // above it is inside. An amount that isn't its row's quantity times its
-    // price: a row inserted without the formula, or an amount typed over it.
+    // price, or is typed over the formula: a row inserted without the
+    // formula, or an amount typed in.
     let (first, last) = (HEADINGS_ROW + 1, bill.total_row());
     let red = Format::new().set_background_color(Color::Theme(5, 3)).set_font_color(Color::Theme(5, 5));
-    let rule =
-        format!("=AND(ISNUMBER($C{first}),ISNUMBER($E{first}),ABS(N($F{first})-ROUND($C{first}*$E{first},2))>0.004)");
+    let (c, e, f) = (format!("$C{first}"), format!("$E{first}"), format!("$F{first}"));
+    let rule = format!(
+        "=OR(AND(ISNUMBER({c}),ISNUMBER({e}),ABS(N({f})-ROUND({c}*{e},2))>0.004),AND(ISNUMBER({f}),NOT(ISFORMULA({f}))))"
+    );
     let wrong = ConditionalFormatFormula::new().set_rule(rule.as_str()).set_format(&red);
     sheet.add_conditional_format(first - 1, 5, last - 1, 5, &wrong)?;
     // A quantity or a price that is a number stored as text, which the
@@ -930,7 +933,7 @@ mod tests {
         // Down to the total, so a row inserted right above it is inside.
         assert!(sheet.contains(&format!(r#"<conditionalFormatting sqref="F10:F{total}">"#)), "{sheet}");
         assert!(sheet.contains(
-            "<formula>AND(ISNUMBER($C10),ISNUMBER($E10),ABS(N($F10)-ROUND($C10*$E10,2))&gt;0.004)</formula>"
+            "<formula>OR(AND(ISNUMBER($C10),ISNUMBER($E10),ABS(N($F10)-ROUND($C10*$E10,2))&gt;0.004),AND(ISNUMBER($F10),NOT(_xlfn.ISFORMULA($F10))))</formula>"
         ));
         // The quantities and the prices, each cell by what it holds.
         assert!(sheet.contains(&format!(r#"<conditionalFormatting sqref="C10:C{total} E10:E{total}">"#)), "{sheet}");
