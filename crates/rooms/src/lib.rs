@@ -207,10 +207,55 @@ pub fn find(plan: &Plan, s: &Settings) -> Found {
     let lines_drawn = plan.splits.is_empty() && plan.area_lines.is_empty() && plan.zones.is_empty();
     let mut found =
         if lines_drawn || plan.lines.is_empty() || !(s.unit_m > 0.0) { base } else { divide(plan, s, base) };
+    names_beside_numbers(plan, &mut found);
     let more = numbers_beside_names(plan, &mut found);
     found.doubts.extend(shared(plan, &found.rooms));
     found.doubts.extend(more);
     found
+}
+
+/// A tag is read whole. A name written beside a room's number, but just
+/// across a line from it (above a niche's mouth, say), names that room:
+/// when it is the only number beside the name, it is in a room numbered
+/// without it or in no space at all, and the number's room has no name of
+/// its own. Made on the rooms as divided, so the engineer's lines keep it.
+fn names_beside_numbers(plan: &Plan, found: &mut Found) {
+    let spare = spares(plan);
+    let text = |i: usize| plan.labels[i].text.trim();
+    let numbered = |i: usize| !spare[i] && is_room_number(text(i));
+    let worded = |i: usize| !spare[i] && !numbered(i) && text(i).chars().filter(|c| c.is_alphabetic()).count() >= 2;
+    let room_of = |i: usize| found.rooms.iter().position(|r| r.labels.contains(&i));
+    let numbers: Vec<usize> = (0..plan.labels.len()).filter(|&i| numbered(i)).collect();
+    let mut moves = Vec::new();
+    for li in (0..plan.labels.len()).filter(|&i| worded(i) && !is_void(text(i))) {
+        let near: Vec<usize> =
+            numbers.iter().copied().filter(|&m| plan::beside(&plan.labels[li], &plan.labels[m])).collect();
+        let [m] = near[..] else { continue };
+        let Some(to) = room_of(m) else { continue };
+        let here = room_of(li);
+        // Not out of a space of its own: a void's, or one listed unnamed.
+        let numbered_here = match here {
+            Some(h) => found.rooms[h].labels.iter().any(|&k| numbered(k)),
+            None => !found.untagged.iter().any(|u| contains(&u.outline, plan.tag_at(li))),
+        };
+        if numbered_here && !found.rooms[to].labels.iter().any(|&k| worded(k)) {
+            moves.push((li, here, to));
+        }
+    }
+    for (li, from, to) in moves {
+        match from {
+            Some(h) => {
+                let room = &mut found.rooms[h];
+                room.labels.retain(|&k| k != li);
+                (room.number, room.name) = names(plan, &room.labels);
+            }
+            None => found.open_tags.retain(|&k| k != li),
+        }
+        let room = &mut found.rooms[to];
+        room.labels.push(li);
+        room.labels.sort_unstable();
+        (room.number, room.name) = names(plan, &room.labels);
+    }
 }
 
 /// Room numbers outside every space whose name is written beside them in a
@@ -419,39 +464,6 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
             Some(i) => tags_of[i].push(li),
             None => open_tags.push(li),
         }
-    }
-    // A tag is read whole. A name written beside a room's number, but just
-    // across a line from it (above a niche's mouth, say), names that room:
-    // when it is the only number beside the name, nothing numbered beside
-    // the name shares its space, that space is numbered without it, and the
-    // number's room has no name of its own.
-    let numbered = |li: usize| !spare[li] && is_room_number(plan.labels[li].text.trim());
-    let worded = |li: usize| {
-        !spare[li] && !numbered(li) && plan.labels[li].text.chars().filter(|c| c.is_alphabetic()).count() >= 2
-    };
-    let numbers: Vec<usize> = (0..plan.labels.len()).filter(|&li| numbered(li)).collect();
-    let mut moves = Vec::new();
-    for li in (0..plan.labels.len()).filter(|&li| worded(li)) {
-        let here = space_of[li];
-        let near: Vec<usize> =
-            numbers.iter().copied().filter(|&m| plan::beside(&plan.labels[li], &plan.labels[m])).collect();
-        let ([m], false) = (&near[..], near.iter().any(|&m| space_of[m] == here)) else {
-            continue;
-        };
-        let Some(to) = space_of[*m] else {
-            continue;
-        };
-        let named_here = here.is_none_or(|h| tags_of[h].iter().any(|&k| numbered(k)));
-        if named_here && !tags_of[to].iter().any(|&k| worded(k)) {
-            moves.push((li, here, to));
-        }
-    }
-    for (li, from, to) in moves {
-        match from {
-            Some(h) => tags_of[h].retain(|&k| k != li),
-            None => open_tags.retain(|&k| k != li),
-        }
-        tags_of[to].push(li);
     }
     // A space no tag names takes its name from one written in it on another
     // layer: a single name (its lines beside each other), in a space with no
@@ -1704,6 +1716,19 @@ mod tests {
         let name = |n: &str| found.rooms.iter().find(|r| r.number == n).map(|r| r.name.clone());
         assert_eq!(name("G-1").as_deref(), Some("Hall"));
         assert_eq!(name("G-2").as_deref(), Some("Niche"));
+        // So too where the rooms are divided again: by the drawing's area
+        // lines, or the engineer's, here clear of both rooms.
+        let far = vec![[[-5.0, 20.0], [15.0, 20.0]]];
+        for plan in [
+            Plan { area_lines: far.clone(), ..plan.clone() },
+            Plan { splits: far.clone(), ..plan.clone() },
+            Plan { zones: vec![vec![[-5.0, 20.0], [15.0, 20.0], [15.0, 25.0], [-5.0, 25.0]]], ..plan.clone() },
+        ] {
+            let found = find(&plan, &Settings::new(1.0));
+            let name = |n: &str| found.rooms.iter().find(|r| r.number == n).map(|r| r.name.clone());
+            assert_eq!(name("G-1").as_deref(), Some("Hall"));
+            assert_eq!(name("G-2").as_deref(), Some("Niche"), "{:?}", found.rooms);
+        }
 
         // Not when the niche has a name of its own, nor when the hall is
         // numbered only beside it: then it is the hall's.
@@ -1717,6 +1742,25 @@ mod tests {
         let found = find(&plan, &Settings::new(1.0));
         let name = |n: &str| found.rooms.iter().find(|r| r.number == n).map(|r| r.name.clone());
         assert_eq!(name("G-2").as_deref(), Some(""));
+
+        // Nor out of a room it alone names, nor out of a space listed
+        // unnamed: a void. Out of no space at all, it is; but no void's name.
+        // Nor beside a second number, whichever is read first.
+        let with = |labels: Vec<Label>| {
+            let found = find(&Plan { labels, ..plan.clone() }, &Settings::new(1.0));
+            let name = found.rooms.iter().find(|r| r.number == "G-2").map(|r| r.name.clone());
+            (name, found.open_tags.len())
+        };
+        let (number, niche) = (label("G-2", 5.0, -0.5), label("Niche", 5.0, 0.2));
+        assert_eq!(with(vec![number.clone(), niche.clone()]).0.as_deref(), Some(""));
+        assert_eq!(with(vec![number.clone(), label("VOID", 5.0, 4.0), niche.clone()]).0.as_deref(), Some(""));
+        let first = vec![number, niche, label("G-1", 5.0, 0.6), label("Hall", 5.0, 6.5)];
+        assert_eq!(with(first).0.as_deref(), Some(""));
+        let hall = [label("G-1", 5.0, 6.0), label("Hall", 5.0, 6.5), label("G-2", 5.0, -1.0)];
+        for (text, named, open) in [("Niche", "Niche", 0), ("VOID", "", 1)] {
+            let labels = [&hall[..], &[label(text, 5.0, -1.6)]].concat();
+            assert_eq!(with(labels), (Some(named.to_string()), open), "{text}");
+        }
     }
 
     #[test]
