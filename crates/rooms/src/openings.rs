@@ -765,6 +765,7 @@ fn close_parallel(
     }
 
     // Gaps sorted by offset, so a wall's other face is a short search away.
+    let drawn: &[Span] = &spans;
     for (k, &(offset, from, to, piece, ends, row, spans, far, run)) in gaps.iter().enumerate() {
         let width = to - from;
         if width <= join {
@@ -787,10 +788,27 @@ fn close_parallel(
             // How far the pieces beside each end run along each other on the
             // two faces: a wall carried on past that end has both.
             let facing = [0, 1].map(|i| spans[i].1.min(other[i].1) - spans[i].0.max(other[i].0));
+            // A wall's face between the two, drawn as one line along both
+            // gaps and on past them further than a wall is thick: the gaps
+            // lead into that wall from either side, not through one wall
+            // (D03: a nib beside a wash room's door and a wall's end on the
+            // living room's side, 0.4 m apart; columns standing proud of a
+            // double wall's two faces). Glass in a window runs jamb to jamb,
+            // and drawn in line with a wall's line it is still a line of its
+            // own (D01). The lines are in order of offset, so only those
+            // between are read.
+            let walled = || {
+                let (lo, hi) = (from.max(f), to.min(t));
+                drawn[drawn.partition_point(|x| x.0 <= offset.min(o))..]
+                    .iter()
+                    .take_while(|x| x.0 < offset.max(o))
+                    .any(|&(_, s, e, _, _)| s <= lo + tol && e >= hi - tol && (lo - s).max(e - hi) > wall)
+            };
             m != k
                 && apart > 2.0 * tol
                 && apart <= wall
                 && overlap >= OPEN * width
+                && !walled()
                 && !free.iter().any(|&(lo, hi)| lo <= offset.min(o) + join && hi >= offset.max(o) - join)
                 && !across_a_room(
                     grid,
@@ -1459,6 +1477,91 @@ mod tests {
                     .any(|&[p, q]| (p[1] - y).abs() < 1e-9 && (q[1] - y).abs() < 1e-9 && (p[0] - q[0]).abs() > 3.0),
                 "{out:?}"
             );
+        }
+    }
+
+    /// A room's left wall, 0.2 thick (faces x = 0.1 and 0.3, y = 0.15 to 6),
+    /// with a bottom wall crossing it and standing out 0.1 either side (x = 0
+    /// to 0.4, y = 0 to 0.15), a nib at y = 1.95 to 2.1 out to a door's jamb
+    /// at x = 0.4, and another wall's end at x = 0 (y = 5.5 to 5.65) on the
+    /// far side. Drawn mirrored in y with `flip` -1.
+    fn nib_across_a_wall(flip: f64) -> Vec<[[f64; 2]; 2]> {
+        let lines = vec![
+            // Bottom wall, and its doorway's far jamb at x = 1.2.
+            [[0.0, 0.0], [0.4, 0.0]],
+            [[0.0, 0.15], [0.1, 0.15]],
+            [[0.3, 0.15], [0.4, 0.15]],
+            [[0.0, 0.0], [0.0, 0.15]],
+            [[0.4, 0.0], [0.4, 0.15]],
+            [[1.2, 0.0], [4.0, 0.0]],
+            [[1.2, 0.15], [4.0, 0.15]],
+            [[1.2, 0.0], [1.2, 0.15]],
+            // The nib and the partition beyond its door.
+            [[0.3, 1.95], [0.4, 1.95]],
+            [[0.3, 2.1], [0.4, 2.1]],
+            [[0.4, 1.95], [0.4, 2.1]],
+            [[1.1, 1.95], [4.0, 1.95]],
+            [[1.1, 2.1], [4.0, 2.1]],
+            [[1.1, 1.95], [1.1, 2.1]],
+            // The wall's end on the far side.
+            [[0.0, 5.5], [0.1, 5.5]],
+            [[0.0, 5.65], [0.1, 5.65]],
+            [[0.0, 5.5], [0.0, 5.65]],
+            // The room's other walls.
+            [[4.0, 0.0], [4.0, 6.0]],
+            [[0.1, 6.0], [4.0, 6.0]],
+            // The wall between: its faces.
+            [[0.1, 0.15], [0.1, 6.0]],
+            [[0.3, 0.15], [0.3, 1.95]],
+            [[0.3, 2.1], [0.3, 6.0]],
+        ];
+        lines.into_iter().map(|l| l.map(|[x, y]| [x, y * flip])).collect()
+    }
+
+    #[test]
+    fn gaps_either_side_of_a_wall_are_no_opening_through_it() {
+        let at = |x: f64| move |&[p, q]: &[[f64; 2]; 2]| (p[0] - x).abs() < 1e-9 && (q[0] - x).abs() < 1e-9;
+        for flip in [1.0, -1.0] {
+            let out = close(&nib_across_a_wall(flip), 0.002, 0.1, 6.0, 1.0);
+            assert!(!out.iter().any(at(0.4)), "{flip}: {out:?}");
+            assert!(!out.iter().any(at(0.0)), "{flip}: {out:?}");
+            // The doorway at the bottom is closed on both faces still.
+            for y in [0.0, 0.15] {
+                assert!(out.iter().any(|&l| near(l, [[0.4, y * flip], [1.2, y * flip]])), "{flip}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn glass_between_a_windows_faces_leaves_it_an_opening() {
+        // Glass jamb to jamb, or run 5 cm into the jambs as a frame is.
+        for run in [0.0, 0.05] {
+            let mut lines = wall_with_door();
+            lines.extend([0.09, 0.11].map(|y| [[2.0 - run, y], [2.9 + run, y]]));
+            // Walls either side, beyond the two faces, are not between them.
+            lines.extend([-3.0, 3.0].map(|y| [[0.0, y], [6.0, y]]));
+            let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+            for y in [0.0, 0.2] {
+                assert!(out.iter().any(|&l| near(l, [[2.0, y], [2.9, y]])), "{run}: {out:?}");
+            }
+        }
+        // Nor glass drawn in line with a wall's middle line, the two meeting
+        // at the jambs (D01: a window's glass and its wall's finish line).
+        let mut lines = wall_with_door();
+        lines.extend([[[0.0, 0.1], [2.0, 0.1]], [[2.0, 0.1], [2.9, 0.1]], [[2.9, 0.1], [6.0, 0.1]]]);
+        let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+        for y in [0.0, 0.2] {
+            assert!(out.iter().any(|&l| near(l, [[2.0, y], [2.9, y]])), "{out:?}");
+        }
+        // Nor is a line between that runs on past one end of the gap but
+        // stops part of the way along it.
+        for line in [[[-3.0, 0.1], [2.5, 0.1]], [[2.4, 0.1], [9.0, 0.1]]] {
+            let mut lines = wall_with_door();
+            lines.push(line);
+            let out = close(&lines, 0.002, 0.1, 6.0, 1.0);
+            for y in [0.0, 0.2] {
+                assert!(out.iter().any(|&l| near(l, [[2.0, y], [2.9, y]])), "{line:?}: {out:?}");
+            }
         }
     }
 

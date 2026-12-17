@@ -677,3 +677,10 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now the lookup leaves out what stands in an untagged space and is measured apart (a plan with its walls, as the space's floor already leaves it out), as it leaves out a room's holes.
 - Results on 33 drawings: no change.
 - Test: two rooms either side of a wall 0.35 thick, a door 1.3 wide in its 1 m opening hinged by one face, the plan in a sheet's frame: nothing listed.
+
+## Update, 17 Dec 2026: gaps either side of a wall are no opening through it
+
+- D03: a wash room's side wall, 0.2 thick, has a nib standing out 0.1 m from it beside the wash room's door, and the wall below it stands out 0.1 m on the living room's side. The gap in the nib's face (1.8 m, from the nib to the wall below) was paired with the gap in the face of the wall's end on the other side, 0.4 m off, as an opening through one wall, and closed: a false 1.8 m line cut a 0.1 m strip off the wash room (2.63 m² on both copies, unflagged).
+- Now two gaps are not paired where a wall's face runs between them, drawn as one line along both and on past them further than the thickest wall: the gaps lead into that wall from either side. Glass in a window runs jamb to jamb; drawn in line with a line of its wall, it is still a line of its own, and the window stays an opening (D01: a living room's window, whose glass meets the wall's finish line at the jambs). Only the lines between the two faces are read, so a drawing packed with lines costs no more.
+- Results on 33 drawings: D03's wash rooms 2.63 → 2.81 m². The same rule takes off two more false lines of one kind: columns standing 5 cm proud of a double wall's faces were read as the ends of an opening, the line from column to column cut that strip off the rooms either side (D03: two mirrored rooms 23.72 → 24.00 m²; D09: a room 5.30 → 5.40 m²). No other room changes.
+- Tests: the wash room's wall, and the same drawn mirrored; a window with glass jamb to jamb or 5 cm into the jambs, walls beyond both faces; glass drawn in line with the wall's middle line; a line between that runs past one end of the opening and stops part way along it.
