@@ -114,6 +114,11 @@ pub fn add_bill(bills: &mut Vec<ExportedBill>, bill: ExportedBill) {
     bills.truncate(BILLS_MAX);
 }
 
+/// The newest of `bills` measured where `area` is and exported as `floor`.
+pub fn bill_named<'a>(bills: &'a [ExportedBill], area: [f64; 4], floor: &str) -> Option<&'a ExportedBill> {
+    bills.iter().find(|b| b.floor == floor && etk_rooms::previous::same_place(b.area, area))
+}
+
 /// The newest of `bills` measured where `area` is.
 pub fn bill_of(bills: &[ExportedBill], area: [f64; 4]) -> Option<&ExportedBill> {
     bills.iter().find(|b| etk_rooms::previous::same_place(b.area, area))
@@ -417,6 +422,13 @@ mod tests {
         add_bill(&mut bills, bill("Ground floor", 0.0, "/p/D01 quantities Ground.xlsx"));
         assert_eq!(bills.len(), 2);
         assert_eq!(bills[0].floor, "Ground floor");
+        // Exported later as "GF" to another file: that floor's name still
+        // finds its own file.
+        add_bill(&mut bills, bill("GF", 0.0, "/p/GF.xlsx"));
+        assert_eq!(bill_of(&bills, [0.0, 0.0, 100.0, 50.0]).map(|b| b.floor.as_str()), Some("GF"));
+        let named = |floor: &str| bill_named(&bills, [0.0, 0.0, 100.0, 50.0], floor).map(|b| b.file.clone());
+        assert_eq!(named("Ground floor"), Some(PathBuf::from("/p/D01 quantities Ground.xlsx")));
+        assert_eq!(named("First"), None);
         // Only the newest are kept.
         for i in 0..30 {
             add_bill(&mut bills, bill("F", 1000.0 * f64::from(i), &format!("/p/{i}.xlsx")));

@@ -150,6 +150,8 @@ pub(crate) struct Replaced {
     /// For a new file: the name of the drawing's last bill, which what was
     /// typed came from instead.
     pub last: Option<String>,
+    /// Why the file replaced couldn't be read: nothing typed in it was kept.
+    pub unreadable: Option<String>,
 }
 
 /// Why an export wrote nothing: the file it would replace couldn't be
@@ -233,6 +235,10 @@ pub(crate) fn kept_lines(replaced: &Replaced) -> Vec<String> {
         lines.push(format!("Took {took} from {last}, this drawing's last bill."));
         return lines;
     }
+    if let Some(why) = &replaced.unreadable {
+        lines.push(format!("The old file couldn't be read: {why}. Nothing typed in it was kept.{copy}"));
+        return lines;
+    }
     match &replaced.kept {
         Some(Kept::Nothing { drawing }) => lines.push(format!(
             "The old file was exported from another drawing ({drawing}); nothing was kept from it.{copy}"
@@ -307,7 +313,7 @@ pub(crate) fn open_export_dialog(
             export(name, window, cx);
         }
     });
-    let [cancel, go] = [cx.focus_handle(), cx.focus_handle()];
+    let [cancel, go, import] = [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()];
     let first_frame = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         // On the first frame, as for the room tag's dialog (rooms.rs).
@@ -321,8 +327,14 @@ pub(crate) fn open_export_dialog(
         // Enter runs the dialog's OK before the focused button sees it, so
         // OK does what the focused button does.
         let ok = {
-            let (export, cancel) = (export.clone(), cancel.clone());
+            let (export, cancel, import) = (export.clone(), cancel.clone(), import.clone());
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                if import.is_focused(window) {
+                    // As its button does, which closes the dialog itself.
+                    window.close_dialog(cx);
+                    window.dispatch_action(Box::new(ImportItemList), cx);
+                    return false;
+                }
                 if !cancel.is_focused(window) {
                     export(window, cx);
                 }
@@ -399,14 +411,18 @@ pub(crate) fn open_export_dialog(
                                 )
                             })
                             .when(ask.import, |this| {
-                                this.child(h_flex().child(
-                                    Button::new("export-import-list").small().label("Import item list…").on_click(
-                                        |_, window, cx| {
-                                            window.close_dialog(cx);
-                                            window.dispatch_action(Box::new(ImportItemList), cx);
-                                        },
+                                this.child(
+                                    h_flex().child(
+                                        Button::new("export-import-list")
+                                            .small()
+                                            .label("Import item list…")
+                                            .track_focus(&import)
+                                            .on_click(|_, window, cx| {
+                                                window.close_dialog(cx);
+                                                window.dispatch_action(Box::new(ImportItemList), cx);
+                                            }),
                                     ),
-                                ))
+                                )
                             }),
                     ),
             )
@@ -563,7 +579,7 @@ mod tests {
         let none = Replaced::default();
         assert_eq!(kept_lines(&none), [""; 0]);
         let carried = Carried { prices: 61, quantities: 22, ..Carried::default() };
-        let all = Replaced { carried, kept: Some(Kept::All), backup: Some("copy.xlsx".into()), last: None };
+        let all = Replaced { carried, kept: Some(Kept::All), backup: Some("copy.xlsx".into()), ..Replaced::default() };
         assert_eq!(kept_lines(&all), ["Kept 61 prices and 22 typed quantities from the old file."]);
         let one = Replaced { carried: Carried { prices: 1, ..Carried::default() }, ..all.clone() };
         assert_eq!(kept_lines(&one), ["Kept 1 price from the old file."]);
@@ -578,8 +594,7 @@ mod tests {
         let part = Replaced {
             carried: Carried { prices: 3, ..Carried::default() },
             kept: Some(Kept::NotQuantities),
-            backup: None,
-            last: None,
+            ..Replaced::default()
         };
         assert_eq!(
             kept_lines(&part),
@@ -607,21 +622,33 @@ mod tests {
             replaced: mixed.carried.replaced[..4].to_vec(),
             ..Carried::default()
         };
-        let lines = kept_lines(&Replaced { carried: single, kept: Some(Kept::All), backup: None, last: None });
+        let lines = kept_lines(&Replaced { carried: single, kept: Some(Kept::All), ..Replaced::default() });
         // A new file that started from the drawing's last bill says only
         // what it took: that bill is another floor's.
         let unmatched = vec!["9-6".to_string()];
         let from_last = Replaced {
             carried: Carried { prices: 61, unmatched, ..Carried::default() },
             kept: Some(Kept::NotQuantities),
-            backup: None,
             last: Some("D01 quantities Ground.xlsx".into()),
+            ..Replaced::default()
         };
         assert_eq!(
             kept_lines(&from_last),
             ["Took 61 prices from D01 quantities Ground.xlsx, this drawing's last bill."]
         );
         assert_eq!(kept_lines(&Replaced { carried: Carried::default(), ..from_last }), [""; 0]);
+        // An old file that couldn't be read: nothing of it was kept.
+        let locked = Replaced {
+            unreadable: Some("it is protected with a password".into()),
+            backup: Some("copy.xlsx".into()),
+            ..Replaced::default()
+        };
+        assert_eq!(
+            kept_lines(&locked),
+            [
+                "The old file couldn't be read: it is protected with a password. Nothing typed in it was kept. A copy is in backups."
+            ]
+        );
         assert_eq!(lines[3], "1 typed quantity was replaced the same way (listed in the bill's notes).");
         assert_eq!(
             lines[4],

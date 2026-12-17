@@ -88,3 +88,11 @@ A review of the branch found three ways a bill written again lost what was typed
 - **Rows that share a key.** Rows were known by the number as finishes match it, so 7-1-أ and 7-1-ب were both 7-1, and rows numbered with a mark ("-", "أ") were all that mark: the first one's price went to all. Now a row's number keeps its letters, and a mark is taken with the row's words. The office's list has neither (its two "-" rows are clauses, with no price), but a row the engineer adds may.
 
 Not changed: two rows of the list with the very same number still share what was typed on the first; the office's list has none.
+
+## Update, 17 Dec 2026: the export says when it couldn't read the old bill
+
+- An old file that can't be read (a password, damage) was replaced without a word about what was typed in it. Now the note says "The old file couldn't be read: <why>. Nothing typed in it was kept." with "Show old copy".
+- A new file took prices only from the newest remembered bill; deleted or offline, nothing was carried. Now it takes them from the newest that can still be read.
+- A floor's file is the newest bill of that place under that floor's name, not the newest of the place only when its name matches.
+- Enter on "Import item list…" in the export dialog imports, as clicking it does; it exported.
+- Not changed: the note after importing a list judges the finishes by what is measured, so before detection it says nothing of them (the Room types tab does).

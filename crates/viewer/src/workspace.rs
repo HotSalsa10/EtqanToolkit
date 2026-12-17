@@ -968,8 +968,7 @@ impl Workspace {
         let before = rooms
             .measured()
             .filter(|_| bill)
-            .and_then(|m| persist::bill_of(&open.bills, area_of(m)))
-            .filter(|b| b.floor == floor)
+            .and_then(|m| persist::bill_named(&open.bills, area_of(m), &floor))
             .and_then(|b| {
                 Some((b.file.parent().filter(|dir| dir.is_dir())?.to_path_buf(), file_name(&b.file).to_string()))
             });
@@ -1015,9 +1014,10 @@ impl Workspace {
         // In the name of the copy made of a file this export replaces.
         let stamp = now.format("%Y-%m-%d %H%M%S").to_string();
         let backups = persist::backups_dir(cx);
-        // A new file starts from the drawing's last bill: its prices at
-        // least, typed once for every floor.
-        let last = open.bills.iter().map(|b| b.file.clone()).find(|file| !persist::same_path(file, &path));
+        // A new file starts from the drawing's last bill that can be read:
+        // its prices at least, typed once for every floor.
+        let others: Vec<PathBuf> =
+            open.bills.iter().map(|b| b.file.clone()).filter(|file| !persist::same_path(file, &path)).collect();
         let drawing = open.path.clone();
         let write = cx.background_spawn({
             let path = path.clone();
@@ -1034,22 +1034,30 @@ impl Workspace {
                 // in the new one (ADR-0007).
                 let old = std::fs::read(&path).ok();
                 let mut previous = etk_rooms::bill::Previous::default();
-                if setup.is_some()
-                    && let Some(mut book) = old.as_deref().and_then(|bytes| etk_rooms::xlsx_read::open(bytes).ok())
-                    && let Ok(Some(bill)) = etk_rooms::previous::OldBill::read(&mut book)
-                {
-                    let (typed, kept) = bill.kept_for(&source, Some(area));
-                    (previous, replaced.kept) = (typed, Some(kept));
-                } else if setup.is_some()
-                    && old.is_none()
-                    && let Some(last) = &last
-                    && let Ok(bytes) = std::fs::read(last)
-                    && let Ok(mut book) = etk_rooms::xlsx_read::open(&bytes)
-                    && let Ok(Some(bill)) = etk_rooms::previous::OldBill::read(&mut book)
-                {
-                    let (typed, kept) = bill.kept_for(&source, Some(area));
-                    (previous, replaced.kept) = (typed, Some(kept));
-                    replaced.last = Some(file_name(last).to_string());
+                let read = |bytes: &[u8]| {
+                    let mut book = etk_rooms::xlsx_read::open(bytes)?;
+                    etk_rooms::previous::OldBill::read(&mut book)
+                };
+                if setup.is_some() {
+                    match old.as_deref().map(read) {
+                        Some(Ok(Some(bill))) => {
+                            let (typed, kept) = bill.kept_for(&source, Some(area));
+                            (previous, replaced.kept) = (typed, Some(kept));
+                        }
+                        // Not one of the app's bills: nothing typed in it is
+                        // this bill's.
+                        Some(Ok(None)) => {}
+                        Some(Err(why)) => replaced.unreadable = Some(why.to_string()),
+                        None => {
+                            let last =
+                                others.iter().find_map(|last| Some((last, read(&std::fs::read(last).ok()?).ok()??)));
+                            if let Some((last, bill)) = last {
+                                let (typed, kept) = bill.kept_for(&source, Some(area));
+                                (previous, replaced.kept) = (typed, Some(kept));
+                                replaced.last = Some(file_name(last).to_string());
+                            }
+                        }
+                    }
                 }
                 // Whatever is there is copied first, and without the copy
                 // nothing is written. A read-only file is refused below.
@@ -1103,7 +1111,8 @@ impl Workspace {
                         let folder = path.clone();
                         let lines = kept_lines(&replaced);
                         let lost = !matches!(replaced.kept, None | Some(etk_rooms::previous::Kept::All))
-                            || !replaced.carried.unmatched.is_empty();
+                            || !replaced.carried.unmatched.is_empty()
+                            || replaced.unreadable.is_some();
                         let old_copy = replaced.backup.filter(|_| lost);
                         Notification::success(format!("Exported to {name}"))
                             .id::<ExportNote>()
