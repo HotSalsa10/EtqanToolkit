@@ -324,6 +324,12 @@ const NEWS: &[(&str, &[(&str, &str)])] = &[(
     "0.2.0",
     &[
         (
+            "Rooms found more reliably",
+            "Hatching and dimension lines are no longer taken for walls, and a door drawn in an opening closes it, \
+             so the rooms either side are measured apart. Where the app is unsure, the Rooms panel lists openings \
+             to check; F8 goes to the next one.",
+        ),
+        (
             "A bill you can price",
             "Import the office's item list (Rooms > Import item list…). The export is then the office's bill, \
              with the measured quantities filled in and the totals adding up as prices are typed.",
