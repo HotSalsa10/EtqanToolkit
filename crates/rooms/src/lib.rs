@@ -304,7 +304,8 @@ fn numbers_beside_names(plan: &Plan, found: &mut Found) -> Vec<Doubt> {
     };
     let letters = |t: &str| t.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_uppercase();
     let mut doubts = Vec::new();
-    let mut doubted: Vec<&str> = Vec::new();
+    // One spot for each room and number: a tag drawn twice is one.
+    let mut doubted: Vec<(usize, &str)> = Vec::new();
     for n in found.open_tags.clone() {
         if !number(n) || plan.leads.iter().any(|(j, _)| *j == n) {
             continue;
@@ -348,8 +349,8 @@ fn numbers_beside_names(plan: &Plan, found: &mut Found) -> Vec<Doubt> {
             in_room(&others).or_else(|| in_room(&|k| word(k) && !tag.iter().any(|&t| t == k || same_spot(k, t))));
         match other {
             Some(k) => {
-                if !doubted.contains(&text(n)) {
-                    doubted.push(text(n));
+                if !doubted.contains(&(r, text(n))) {
+                    doubted.push((r, text(n)));
                     doubts.push(Doubt { kind: DoubtKind::Shared, at: [plan.tag_at(n), plan.tag_at(k)] });
                 }
             }
@@ -1918,11 +1919,27 @@ mod tests {
 
         // A room with its own number and name in the same space: the strip's
         // number stays out, and the two rooms in one space are a spot to check.
-        let mut lines = rect(0.0, 0.0, 8.0, 3.0);
-        lines.extend(rect(0.0, -0.075, 8.0, 0.0));
-        let labels =
-            vec![label("Room", 2.0, 0.6), label("17", 2.0, -0.04), label("Store", 6.0, 1.6), label("16", 6.0, 1.0)];
-        let found = find(&Plan { lines, labels, ..Plan::default() }, &Settings::new(1.0));
+        let strip = |dx: f64| {
+            let mut lines = rect(dx, 0.0, dx + 8.0, 3.0);
+            lines.extend(rect(dx, -0.075, dx + 8.0, 0.0));
+            let labels = vec![
+                label("Room", dx + 2.0, 0.6),
+                label("17", dx + 2.0, -0.04),
+                label("Store", dx + 6.0, 1.6),
+                label("16", dx + 6.0, 1.0),
+            ];
+            Plan { lines, labels, ..Plan::default() }
+        };
+        // Two floors in one view: a spot on each. One drawn twice: one spot.
+        for (dx, spots) in [(20.0, 2), (0.0, 1)] {
+            let (mut plan, more) = (strip(0.0), strip(dx));
+            plan.lines.extend(more.lines);
+            plan.labels.extend(more.labels);
+            let found = find(&plan, &Settings::new(1.0));
+            let shared = found.doubts.iter().filter(|d| d.kind == DoubtKind::Shared).count();
+            assert_eq!(shared, spots, "{:?}", found.doubts);
+        }
+        let found = find(&strip(0.0), &Settings::new(1.0));
         assert!(found.rooms.len() == 1 && found.rooms[0].number == "16", "{:?}", found.rooms);
         assert_eq!(found.open_tags, vec![1]);
         assert_eq!(found.doubts.len(), 1);

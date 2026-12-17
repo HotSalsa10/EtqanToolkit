@@ -301,14 +301,9 @@ pub(crate) fn at_doors(
     let mut doors: Vec<[[f64; 2]; 2]> = Vec::new();
     for i in 0..leaves.len() {
         for j in i + 1..leaves.len() {
-            let ((h, s, r), (h2, s2, r2)) = (leaves[i], leaves[j]);
-            if super::dist(s, s2) > 0.1 * (r + r2) {
-                continue;
-            }
-            let in_line = ((s[0] - h[0]) * (h2[0] - s2[0]) + (s[1] - h[1]) * (h2[1] - s2[1])) / (r * r2);
-            if in_line >= 0.95 {
+            if shut_on_each_other(leaves[i], leaves[j]) {
                 (paired[i], paired[j]) = (true, true);
-                doors.push([h, h2]);
+                doors.push([leaves[i].0, leaves[j].0]);
             }
         }
     }
@@ -455,7 +450,9 @@ pub(crate) fn doubts(
     }
     let state = |line: [[f64; 2]; 2]| {
         let sides = across(line);
-        let first = sides[0].first().copied().flatten();
+        // The room on the first side walked into: a line drawn right along
+        // it on either side is the same.
+        let first = sides.iter().flatten().next().copied().flatten();
         if sides.iter().flatten().any(|s| *s != first || s.is_none_or(|s| s >= rooms)) {
             Side::Closed
         } else if sides.iter().any(|s| s.is_empty()) {
@@ -480,9 +477,14 @@ pub(crate) fn doubts(
             None => s.ends.iter().any(|e| at_a_line(*e)) && s.ends.iter().all(|e| state([s.hinge, *e]) == Side::Open),
         };
         let at = [s.hinge, s.leaf.map_or(s.ends[0], |leaf| shuts_at(lines, &grid, s, leaf, frame))];
-        // The two leaves of one door are one spot.
-        let r = super::dist(at[0], at[1]);
-        if open && !door_open.iter().any(|o| super::dist(o[0], at[0]) <= 2.5 * r) {
+        // The two leaves of one door are one spot, and so is a door drawn
+        // twice; doors side by side are spots of their own.
+        let leaf = |[h, shut]: [[f64; 2]; 2]| (h, shut, super::dist(h, shut));
+        let listed = |o: &[[f64; 2]; 2]| {
+            shut_on_each_other(leaf(*o), leaf(at))
+                || (super::dist(o[0], at[0]) <= frame && super::dist(o[1], at[1]) <= frame)
+        };
+        if open && !door_open.iter().any(listed) {
             door_open.push(at);
         }
     }
@@ -504,6 +506,13 @@ fn runs_along(g: [[f64; 2]; 2], [p, q]: [[f64; 2]; 2], frame: f64, wall: f64) ->
             let (t, off) = (v[0] * d[0] + v[1] * d[1], (v[0] * d[1] - v[1] * d[0]).abs());
             t >= -frame && t <= w + frame && off <= wall
         })
+}
+
+/// Whether two leaves, each its hinge, where it shuts and its width, are the
+/// two leaves of one door: they shut on each other, in line.
+fn shut_on_each_other((h, s, r): ([f64; 2], [f64; 2], f64), (h2, s2, r2): ([f64; 2], [f64; 2], f64)) -> bool {
+    super::dist(s, s2) <= 0.1 * (r + r2)
+        && ((s[0] - h[0]) * (h2[0] - s2[0]) + (s[1] - h[1]) * (h2[1] - s2[1])) / (r * r2) >= 0.95
 }
 
 /// Where a door shuts whose leaf is drawn at end `leaf` of its swing: at the
@@ -2206,6 +2215,49 @@ mod tests {
         // A swing drawn away from the walls is no door.
         let loose = swing([2.0, 1.0], [2.0, 2.0], [1.0, 1.0]);
         assert_eq!(doubts(&lines, &[loose], &[], (one, 1), LIMITS), NOTHING);
+        // A line drawn right along its leaf, on either side of it.
+        for y in [0.98, 1.02] {
+            let mut along = lines.clone();
+            along.push([[4.0, y], [4.9, y]]);
+            assert_eq!(doubts(&along, &door, &[], (one, 1), LIMITS)[1].len(), 1, "{y}");
+        }
+    }
+
+    #[test]
+    fn doors_side_by_side_are_spots_of_their_own() {
+        // A wall 0.2 thick with two openings 0.8 wide, 0.2 apart, neither
+        // closed: one room runs through both.
+        let room = vec![
+            [[0.0, 0.0], [10.0, 0.0]],
+            [[0.0, 4.0], [10.0, 4.0]],
+            [[0.0, 0.0], [0.0, 4.0]],
+            [[10.0, 0.0], [10.0, 4.0]],
+        ];
+        let wall = |pieces: &[[f64; 2]], caps: &[f64]| {
+            let mut lines = room.clone();
+            for x in [5.0, 5.2] {
+                lines.extend(pieces.iter().map(|&[a, b]| [[x, a], [x, b]]));
+            }
+            lines.extend(caps.iter().map(|&y| [[5.0, y], [5.2, y]]));
+            lines
+        };
+        let lines = wall(&[[0.0, 1.0], [1.8, 2.0], [2.8, 4.0]], &[1.0, 1.8, 2.0, 2.8]);
+        let one = |_: [f64; 2]| Some(0);
+        let doors = [swing([5.0, 1.0], [5.0, 1.8], [4.2, 1.0]), swing([5.0, 2.0], [5.0, 2.8], [4.2, 2.0])];
+        let [_, door_open] = doubts(&lines, &doors, &[], (one, 1), LIMITS);
+        assert_eq!(door_open, [[[5.0, 1.0], [5.0, 1.8]], [[5.0, 2.0], [5.0, 2.8]]]);
+        // A door drawn twice is one spot.
+        let twice = [doors[0].clone(), doors[0].clone()];
+        assert_eq!(doubts(&lines, &twice, &[], (one, 1), LIMITS)[1].len(), 1);
+        // So are the two leaves of one door: an opening 1.6 wide, a stop
+        // drawn where they meet.
+        let lines = wall(&[[0.0, 1.0], [2.6, 4.0]], &[1.0, 1.8, 2.6]);
+        let leaves = [swing([5.0, 1.0], [5.0, 1.8], [4.2, 1.0]), swing([5.0, 2.6], [5.0, 1.8], [4.2, 2.6])];
+        assert_eq!(doubts(&lines, &leaves, &[], (one, 1), LIMITS)[1], [[[5.0, 1.0], [5.0, 1.8]]]);
+        // Two doors shutting at a room's corner, at right angles: two doors.
+        let leaf = |h: [f64; 2], s: [f64; 2]| (h, s, crate::dist(h, s));
+        assert!(shut_on_each_other(leaf([5.0, 1.0], [5.0, 1.8]), leaf([5.0, 2.6], [5.0, 1.8])));
+        assert!(!shut_on_each_other(leaf([5.0, 1.0], [5.0, 1.8]), leaf([5.8, 1.8], [5.0, 1.8])));
     }
 
     /// A corridor 2 m wide between two walls 0.2 m thick, a door 1 m wide in

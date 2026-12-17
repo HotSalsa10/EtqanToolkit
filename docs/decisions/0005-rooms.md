@@ -698,3 +698,12 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now each untagged space keeps what stands in it (`Space::islands`), and dividing takes it out again, as finding does. The same rings tell where a point is: a name in no space inside a plan that stands in a sheet's frame or a plot's yard is not in that yard, so it still moves to its number across a line (17 Dec).
 - Results on 33 drawings: no change to rooms, names or untagged spaces (no sample divides a space with rooms standing in it).
 - Tests: the hall and its store with an area line or an engineer's line drawn away from both, 71 m²; the niche's name in its back wall, the plan in a frame, with and without a line that divides.
+
+## Update, 17 Dec 2026: spots to check are listed wherever they are
+
+The review of the branch found three ways a spot the app is unsure of went unlisted (each found by reading the code; no sample has one):
+
+- **A line along an open door's leaf.** A line drawn right along the leaf counts as drawn on either side of it, but the check took the room on one side only, so the same door was listed with the line on its right and not with it on its left: mirrored twins could disagree.
+- **Doors side by side.** Open doors were made one spot when their hinges were within two and a half leaves of each other, meant for the two leaves of one door; two cubicle doors 1 m apart, or two doors facing across a corridor, gave one spot. Now two leaves are one spot only when they shut on each other, in line, as the door rule pairs them (`shut_on_each_other`), or when a door is drawn twice.
+- **Two floors in one view.** A number fallen beside a room holding another number was flagged once per number text in the whole view, so the second floor's copy of the same spot went unflagged. Now it is once per room and number.
+- Results on 33 drawings: no change to rooms, names or the counts of spots to check.
