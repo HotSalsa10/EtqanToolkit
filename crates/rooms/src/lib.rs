@@ -101,6 +101,10 @@ pub struct Room {
 pub struct Space {
     pub outline: Vec<[f64; 2]>,
     pub area_m2: f64,
+    /// What stands in it and is measured apart, not its floor: a block of
+    /// rooms with its walls, a plan in a sheet's frame or in its plot's
+    /// yard. A point inside one of these rings is not in the space.
+    pub islands: Vec<Vec<[f64; 2]>>,
 }
 
 /// A spot where the result rests on a guess.
@@ -236,7 +240,7 @@ fn names_beside_numbers(plan: &Plan, found: &mut Found) {
         // Not out of a space of its own: a void's, or one listed unnamed.
         let numbered_here = match here {
             Some(h) => found.rooms[h].labels.iter().any(|&k| numbered(k)),
-            None => !found.untagged.iter().any(|u| contains(&u.outline, plan.tag_at(li))),
+            None => !found.untagged.iter().any(|u| in_space(u, plan.tag_at(li))),
         };
         if numbered_here && !found.rooms[to].labels.iter().any(|&k| worded(k)) {
             moves.push((li, here, to));
@@ -690,12 +694,11 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
         if floor * m2 < 1.0 || 2.0 * floor / around * s.unit_m < 0.5 {
             continue;
         }
-        untagged.push((Space { outline: q.contour.iter().map(world).collect(), area_m2: floor * m2 }, stand));
+        untagged.push(Space { outline: q.contour.iter().map(world).collect(), area_m2: floor * m2, islands: stand });
     }
     rooms.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
-    untagged.sort_by(|a, b| b.0.area_m2.total_cmp(&a.0.area_m2));
-    let (untagged, islands): (Vec<Space>, Vec<Vec<Contour>>) = untagged.into_iter().unzip();
-    let spaces = Spaces::new(&rooms, (&untagged, &islands), 4.0 / s.unit_m);
+    untagged.sort_by(|a, b| b.area_m2.total_cmp(&a.area_m2));
+    let spaces = Spaces::new(&rooms, &untagged, 4.0 / s.unit_m);
     let [no_door, door_open] =
         openings::doubts(&plan.lines, &plan.swings, &closures, (|p| spaces.at(p), rooms.len()), limits);
     let doubts = (no_door.into_iter().map(|at| Doubt { kind: DoubtKind::NoDoor, at }))
@@ -709,16 +712,12 @@ fn detect(plan: &Plan, extra: &[[[f64; 2]; 2]], s: &Settings) -> Found {
 struct Spaces<'a> {
     rooms: &'a [Room],
     untagged: &'a [Space],
-    /// What stands in each untagged space, measured apart: a plan in a
-    /// sheet's frame or in its plot's yard, with its walls. A point inside
-    /// it is not in the space round it.
-    islands: &'a [Vec<Contour>],
     cell: f64,
     cells: HashMap<(i64, i64), Vec<u32>>,
 }
 
 impl<'a> Spaces<'a> {
-    fn new(rooms: &'a [Room], (untagged, islands): (&'a [Space], &'a [Vec<Contour>]), cell: f64) -> Self {
+    fn new(rooms: &'a [Room], untagged: &'a [Space], cell: f64) -> Self {
         let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
         let outer = |r: &'a Room| r.outline.first().map_or(&[][..], |o| &o[..]);
         for (i, outline) in rooms.iter().map(outer).chain(untagged.iter().map(|u| &u.outline[..])).enumerate() {
@@ -739,17 +738,14 @@ impl<'a> Spaces<'a> {
                 }
             }
         }
-        Spaces { rooms, untagged, islands, cell, cells }
+        Spaces { rooms, untagged, cell, cells }
     }
 
     fn at(&self, p: [f64; 2]) -> Option<usize> {
         let ids = self.cells.get(&((p[0] / self.cell).floor() as i64, (p[1] / self.cell).floor() as i64))?;
         ids.iter().map(|&i| i as usize).find(|&i| match self.rooms.get(i) {
             Some(r) => contains(&r.outline[0], p) && !r.outline[1..].iter().any(|hole| contains(hole, p)),
-            None => {
-                let k = i - self.rooms.len();
-                contains(&self.untagged[k].outline, p) && !self.islands[k].iter().any(|ring| contains(ring, p))
-            }
+            None => in_space(&self.untagged[i - self.rooms.len()], p),
         })
     }
 }
@@ -842,13 +838,21 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
             }
         }
     }
-    // Untagged spaces, out to the lines' centres as rooms are.
+    // Untagged spaces, out to the lines' centres as rooms are, without what
+    // stands in them and is measured apart, as `detect` measures them.
     let half = s.gap_m / s.unit_m / 2.0;
-    let to_centres = |c: &Vec<[f64; 2]>| -> Vec<Vec<Contour>> {
-        let region: Contour = c.iter().rev().map(local).collect();
-        grid.outline(&[region], half)
+    let to_centres = |u: &Space| -> Vec<Vec<Contour>> {
+        let region: Contour = u.outline.iter().rev().map(local).collect();
+        let grown = grid.outline(&[region], half);
+        let stand: Vec<Contour> =
+            u.islands.iter().flat_map(|ring| grid.outline(&[to_local(ring)], -half)).flatten().collect();
+        if stand.is_empty() {
+            grown
+        } else {
+            grid.overlay(&grown.concat(), &stand, OverlayRule::Difference, FillRule::EvenOdd)
+        }
     };
-    let mut spaces: Vec<Vec<Contour>> = base.untagged.iter().flat_map(|u| to_centres(&u.outline)).collect();
+    let mut spaces: Vec<Vec<Contour>> = base.untagged.iter().flat_map(to_centres).collect();
     if !splits.is_empty() {
         let extra: Vec<[[f64; 2]; 2]> = plan.area_lines.iter().chain(&plan.splits).copied().collect();
         let closed = detect(plan, &extra, s);
@@ -859,12 +863,8 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
         // A space already known holds any point of this one's outline: rooms
         // and spaces here reach out to the lines' centres, half a line past it.
         let known = |p: [f64; 2]| shapes.iter().chain(&spaces).any(|sh| contains(&sh[0], p));
-        let new: Vec<Vec<Contour>> = closed
-            .untagged
-            .iter()
-            .filter(|u| !known(local(&u.outline[0])))
-            .flat_map(|u| to_centres(&u.outline))
-            .collect();
+        let new: Vec<Vec<Contour>> =
+            closed.untagged.iter().filter(|u| !known(local(&u.outline[0]))).flat_map(to_centres).collect();
         spaces.extend(new);
     }
 
@@ -931,7 +931,12 @@ fn divide(plan: &Plan, s: &Settings, base: Found) -> Found {
     }
     for sh in spaces.into_iter().filter(listed) {
         let area = sh.iter().map(|c| signed_area(c)).sum::<f64>().abs();
-        found.untagged.push(Space { outline: sh[0].iter().map(world).collect(), area_m2: area * m2 });
+        let ring = |c: &Contour| c.iter().map(world).collect();
+        found.untagged.push(Space {
+            outline: ring(&sh[0]),
+            area_m2: area * m2,
+            islands: sh[1..].iter().map(ring).collect(),
+        });
     }
     found.open_tags =
         (0..plan.labels.len()).filter(|&i| !spare[i] && !found.rooms.iter().any(|r| r.labels.contains(&i))).collect();
@@ -1398,6 +1403,12 @@ pub(crate) fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 /// Even-odd point in polygon.
+/// Whether `p` is in untagged space `u`: in its outline and in none of
+/// its islands.
+fn in_space(u: &Space, p: [f64; 2]) -> bool {
+    contains(&u.outline, p) && !u.islands.iter().any(|ring| contains(ring, p))
+}
+
 pub fn contains(c: &[[f64; 2]], p: [f64; 2]) -> bool {
     let mut inside = false;
     let mut j = c.len().wrapping_sub(1);
@@ -1678,9 +1689,18 @@ mod tests {
         let mut lines = rect(0.0, 0.0, 10.0, 8.0);
         lines.extend(rect(2.0, 2.0, 5.0, 5.0));
         lines.extend(rect(7.0, 5.0, 7.8, 5.8));
-        let found = find(&Plan { lines, labels: vec![label("G-2", 3.5, 3.5)], ..Plan::default() }, &Settings::new(1.0));
+        let plan = Plan { lines, labels: vec![label("G-2", 3.5, 3.5)], ..Plan::default() };
+        let found = find(&plan, &Settings::new(1.0));
         let areas: Vec<f64> = found.untagged.iter().map(|u| (u.area_m2 * 100.0).round() / 100.0).collect();
         assert_eq!(areas, [71.0], "{areas:?}");
+        // So too where the rooms are divided again, by a line drawn away
+        // from both: the store is not counted twice.
+        let far = vec![[[20.0, 20.0], [30.0, 20.0]]];
+        for plan in [Plan { area_lines: far.clone(), ..plan.clone() }, Plan { splits: far, ..plan }] {
+            let found = find(&plan, &Settings::new(1.0));
+            let areas: Vec<f64> = found.untagged.iter().map(|u| (u.area_m2 * 100.0).round() / 100.0).collect();
+            assert_eq!(areas, [71.0], "{areas:?}");
+        }
     }
 
     #[test]
@@ -1760,6 +1780,21 @@ mod tests {
         for (text, named, open) in [("Niche", "Niche", 0), ("VOID", "", 1)] {
             let labels = [&hall[..], &[label(text, 5.0, -1.6)]].concat();
             assert_eq!(with(labels), (Some(named.to_string()), open), "{text}");
+        }
+        // Nor is a name in no space inside a plan in the space round it: the
+        // niche's back wall drawn 0.2 thick, the name in it, and the plan in
+        // a frame. Its yard is a space; the plan stands in it, measured apart.
+        let mut lines = plan.lines.clone();
+        lines.extend([[[4.0, -1.3], [4.0, -1.5]], [[4.0, -1.5], [6.0, -1.5]], [[6.0, -1.5], [6.0, -1.3]]]);
+        lines.extend(rect(-5.0, -5.0, 15.0, 13.0));
+        let labels = [&hall[..], &[label("Niche", 5.0, -1.4)]].concat();
+        // Also with the rooms divided by a line away from them.
+        for area_lines in [vec![], vec![[[20.0, 20.0], [30.0, 20.0]]]] {
+            let plan = Plan { lines: lines.clone(), labels: labels.clone(), area_lines, ..Plan::default() };
+            let found = find(&plan, &Settings::new(1.0));
+            assert!(!found.untagged.is_empty(), "the yard is listed");
+            let name = found.rooms.iter().find(|r| r.number == "G-2").map(|r| r.name.as_str());
+            assert_eq!(name, Some("Niche"), "{:?}", found.rooms);
         }
     }
 

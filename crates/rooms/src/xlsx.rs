@@ -555,7 +555,7 @@ mod tests {
     fn a_sheet_is_written() {
         let found = Found {
             rooms: vec![Room { name: "بهو".into(), ..room("G-1", 40.0, 28.0) }],
-            untagged: vec![Space { outline: vec![], area_m2: 3.5 }],
+            untagged: vec![Space { outline: vec![], area_m2: 3.5, islands: vec![] }],
             ..Found::default()
         };
         let labels = vec![Label { text: "مستودع".into(), at: [0.0, 0.0], height: 0.3 }];

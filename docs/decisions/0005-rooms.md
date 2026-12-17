@@ -691,3 +691,10 @@ Status: accepted, 7 Dec 2026 (M1 step 1). The screen is DESIGN §5.2a.
 - Now the move is made on the rooms as found and divided, as the room-number pass is, on the same conditions: the only number beside the name; the name in a room numbered without it, or in no space at all (not in a space listed unnamed, such as a void); the number's room with no name of its own. A void's name never moves.
 - Results on 33 drawings: no change (no sample has a name moved and lines that divide its rooms).
 - Tests: the niche's name stays with its number when the rooms are divided by an area line, an engineer's line or an outline away from them; it does not move out of a room it alone names, out of a void, nor where a second number is beside it; out of no space it moves, and is no longer listed as not measured.
+
+## Update, 17 Dec 2026: what stands in a space stays out of it when rooms are divided
+
+- The review of the branch found the rule of 12 Dec (what stands in an untagged space and holds rooms of its own is not its floor) held only while spaces were found. Dividing rooms by area lines, or by the engineer's lines and outlines, rebuilt each untagged space from its outline alone, so a block of rooms standing in it was counted in its area again: a hall of 80 m² with a store of 9 m² in it read 71 m², then 80 m² as soon as any line was drawn in view. That total goes into the bill's note on spaces with no number or name.
+- Now each untagged space keeps what stands in it (`Space::islands`), and dividing takes it out again, as finding does. The same rings tell where a point is: a name in no space inside a plan that stands in a sheet's frame or a plot's yard is not in that yard, so it still moves to its number across a line (17 Dec).
+- Results on 33 drawings: no change to rooms, names or untagged spaces (no sample divides a space with rooms standing in it).
+- Tests: the hall and its store with an area line or an engineer's line drawn away from both, 71 m²; the niche's name in its back wall, the plan in a frame, with and without a line that divides.

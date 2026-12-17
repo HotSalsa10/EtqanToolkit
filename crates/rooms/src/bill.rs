@@ -1491,7 +1491,10 @@ mod tests {
     fn only_the_basis_and_the_repeats_warning_print() {
         let (mut found, setup) = setup(&PLASTER_AND_TILES, Some(list()));
         found.rooms.push(room("G-3", "مخزن", 6.0, 10.0));
-        found.untagged = vec![Space { outline: vec![], area_m2: 2.5 }, Space { outline: vec![], area_m2: 1.25 }];
+        found.untagged = vec![
+            Space { outline: vec![], area_m2: 2.5, islands: vec![] },
+            Space { outline: vec![], area_m2: 1.25, islands: vec![] },
+        ];
         found.open_tags = vec![0];
         let labels = [Label { text: "مستودع".into(), at: [0.0, 0.0], height: 0.3 }];
         let repeats = [Repeat { number: "G-2".into(), times: 2 }];

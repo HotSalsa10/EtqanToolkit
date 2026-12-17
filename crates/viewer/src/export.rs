@@ -481,7 +481,10 @@ mod tests {
     fn what_counts_nowhere_is_listed_before_the_items_checks() {
         let mut found = Found {
             rooms: vec![room("G-1", "Office"), room("G-2", "Store"), room("", "Shaft")],
-            untagged: vec![Space { outline: vec![], area_m2: 2.5 }, Space { outline: vec![], area_m2: 1.25 }],
+            untagged: vec![
+                Space { outline: vec![], area_m2: 2.5, islands: vec![] },
+                Space { outline: vec![], area_m2: 1.25, islands: vec![] },
+            ],
             open_tags: vec![0],
             ..Found::default()
         };

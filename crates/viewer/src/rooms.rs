@@ -1740,7 +1740,8 @@ mod tests {
         let m = measured(stopped.clone(), 10.0);
         assert!(m.stopped_crowded() && !m.tiny_in_unit() && !m.shows_rows());
         // An outline without a name is a space to name: the stop note gives way.
-        let space = etk_rooms::Space { outline: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], area_m2: 1.0 };
+        let space =
+            etk_rooms::Space { outline: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], area_m2: 1.0, islands: vec![] };
         let m = measured(Found { untagged: vec![space], ..stopped.clone() }, 10.0);
         assert!(!m.stopped_crowded() && m.shows_rows());
         assert!(!measured(Found::default(), 10.0).stopped_crowded());
